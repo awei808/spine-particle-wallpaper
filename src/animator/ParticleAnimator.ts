@@ -1825,6 +1825,39 @@ export class ParticleAnimator {
 
     const add = meshConfig.blend === 'add';
 
+    /**
+     * 画幅裁剪（`ParticleMeshConfig.clipToDesignFrame`）：把本系统渲染限制到原游戏
+     * 设计画幅在本 z 平面的世界矩形（见 `initScene.designFrame`）。几何顶点是相对
+     * `mesh.position` 的本地坐标 ⇒ 把世界矩形平移到 mesh 本地坐标后交给片元 discard。
+     */
+    let clipOn = 0;
+    const clipRect = new THREE.Vector4(0, 0, 0, 0);
+    if (meshConfig.clipToDesignFrame) {
+      const df = Scene.designFrame.rectAtZ(meshConfig.position?.z ?? 0);
+      const mx = meshConfig.position?.x ?? 0;
+      const my = meshConfig.position?.y ?? 0;
+      if (df) {
+        const x0 = df.left - mx;
+        const x1 = df.right - mx;
+        const y0 = df.bottom - my;
+        const y1 = df.top - my;
+        if (isFinite(x0) && isFinite(x1) && isFinite(y0) && isFinite(y1)) {
+          clipOn = 1;
+          clipRect.set(x0, x1, y0, y1);
+        } else {
+          console.warn(
+            '[particle] clipToDesignFrame 矩形非有限，已忽略:',
+            meshConfig.name
+          );
+        }
+      } else {
+        console.warn(
+          '[particle] clipToDesignFrame 需要 initScene 先完成设计画幅初始化；已忽略:',
+          meshConfig.name
+        );
+      }
+    }
+
     const material = new THREE.ShaderMaterial({
       uniforms: {
         uMap: { value: texture },
@@ -1837,6 +1870,10 @@ export class ParticleAnimator {
         },
         /** 1 = 走 `UVliudong`（加色、alpha 恒 1）；0 = 走 `UVliudong_Blended`（真实 alpha） */
         uAdditive: { value: add ? 1 : 0 },
+        /** 画幅裁剪：0 = 关闭（缺省）；1 = 按 uClipRect（mesh 本地 xy 矩形）discard */
+        uClipOn: { value: clipOn },
+        /** (xmin, xmax, ymin, ymax) mesh 本地坐标 */
+        uClipRect: { value: clipRect },
       },
       vertexShader: [
         'attribute float aAlpha;',
@@ -1847,11 +1884,13 @@ export class ParticleAnimator {
         'varying vec2 vMaskUv;',
         'varying float vAlpha;',
         'varying vec4 vStartCol;',
+        'varying vec2 vClipLocal;',
         'void main() {',
         '  vTexUv = uv;',
         '  vMaskUv = aMaskUv;',
         '  vAlpha = aAlpha;',
         '  vStartCol = aStartCol;',
+        '  vClipLocal = position.xy;',
         '  gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);',
         '}',
       ].join('\n'),
@@ -1868,11 +1907,17 @@ export class ParticleAnimator {
         'uniform float uHasMask;',
         'uniform float uAlphe;',
         'uniform float uAdditive;',
+        'uniform float uClipOn;',
+        'uniform vec4 uClipRect;',
         'varying vec2 vTexUv;',
         'varying vec2 vMaskUv;',
         'varying float vAlpha;',
         'varying vec4 vStartCol;',
+        'varying vec2 vClipLocal;',
         'void main() {',
+        '  if (uClipOn > 0.5 && (vClipLocal.x < uClipRect.x || vClipLocal.x > uClipRect.y || vClipLocal.y < uClipRect.z || vClipLocal.y > uClipRect.w)) {',
+        '    discard;',
+        '  }',
         '  vec4 tex = texture2D(uMap, vTexUv);',
         '  if (uAdditive > 0.5) {',
         // ── UVliudong：mask 的 rgb 塑形 + 预乘 + 加色 + alpha 恒 1 ──

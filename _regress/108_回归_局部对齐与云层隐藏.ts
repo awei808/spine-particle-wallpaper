@@ -1,17 +1,16 @@
 /**
- * 108 · 回归：**Local 对齐（alignment=2）消费 nodeRotZ** + **S9 屏幕外云层不再被画出来**
+ * 108 · 回归：**Local 对齐（alignment=2）消费 nodeRotZ** + **S9 云层保留（mesh renderer +
+ * clipToDesignFrame 画幅裁剪）**
  *
  * ## 背景（Bug 2：S9 盛夏游乐场 · yun 云层）
  *
  * 1. `Asuna_S9_Background` 的 `Layer_01/FX/Effect/yun` 在原游戏里是**设计画幅之外**的
- *    上层云带（prefab 中心 y=432 > 画幅顶，且 RenderMode=Mesh + FX_Model_ZC_Plane13
- *    + startSize 21×7 + localScale 7.87）；原游戏可见范围内只露到贴图底部
- *    v≈0..0.03 的全透明区 ⇒ 屏幕上没有云。壁纸的 `fitAspect:"width"` 在 16:9/16:10
- *    会把纵向可见范围放大到设计画幅之外，于是这条云带被画进标题栏上方区域；
- *    若还带着 `renderer.mesh`，它从设计画幅顶部一直铺到摩天轮旁，其网格右边缘
- *    （设计 x≈1329/1700）正好落在摩天轮区域，`_UV_t.x=-0.008` 把贴图滚到网格边
- *    时（且 FX_cf_yun011 左右边不连续、Repeat 回卷）就会出现"云飘到摩天轮旁硬切
- *    消失"。原游戏看不到它 ⇒ S9 配置直接不再包含这个屏幕外系统（两份配置同步）。
+ *    上层云带（原游戏屏幕不可见）。壁纸的 `fitAspect:"width"` 在 16:9/16:10 会把纵向
+ *    可见范围放大到设计画幅之外，于是这条云带被画进标题栏上方区域。
+ *    ⇒ 最终方案：**保留 yun**（不再从 config 删除），补齐 prefab 的 `renderer.mesh`
+ *    （FX_Model_ZC_Plane13、renderMode=4、alignment=2）并用 `clipToDesignFrame: true`
+ *    把渲染裁剪到「原游戏设计画幅」在云层 z 平面的世界矩形（还原原游戏可见范围；
+ *    原游戏只露出底部约 6px 全透明区）。`DT` 从两份 S9 配置同步校验。
  * 2. 引擎侧真 bug：prefab 给 yun 标了 `renderer.alignment = 2 (Local)` 且节点
  *    `nodeRotZ = -15.912°`；旧实现的 `p.rot` 只取 `startRotation`（+ tilt），
  *    把 Local 当成 View 处理（注释误称前四档投影等价）。Unity 的 Local 语义是
@@ -300,9 +299,9 @@ function main() {
       mapC.wrapT === THREE.ClampToEdgeWrapping
   );
 
-  /* ── ③ S9 配置：屏幕外 yun 不再出现在两份配置里 ── */
+  /* ── ③ S9 配置：保留 yun（mesh renderer + clipToDesignFrame） ── */
   console.log('');
-  console.log('[3] S9 配置：移除屏幕外云层 yun（原游戏屏幕上看不到）');
+  console.log('[3] S9 配置：保留 yun 云层（mesh renderer + clipToDesignFrame）');
   const cfgs: Array<[string, string]> = [];
   if (fs.existsSync(REAL_CFG)) cfgs.push(['demo (tracked)', REAL_CFG]);
   if (fs.existsSync(PUB_CFG)) cfgs.push(['public', PUB_CFG]);
@@ -313,7 +312,25 @@ function main() {
       (m: any) => m.type === 'particle'
     );
     const yun = ps.find((m: any) => m.name === 'yun');
-    chk(`${label}: 不含 yun 粒子（屏幕外云层已移除）`, !yun);
+    chk(`${label}: 保留 yun 粒子（不再从配置删除）`, !!yun);
+    const rd = yun && yun.renderer;
+    chk(
+      `${label}: yun 为 Mesh 渲染器（renderMode=4 / alignment=2 / mesh 顶点-UV-索引齐全）`,
+      !!rd &&
+        rd.renderMode === 4 &&
+        rd.alignment === 2 &&
+        !!rd.mesh &&
+        Array.isArray(rd.mesh.positions) &&
+        rd.mesh.positions.length >= 32 &&
+        Array.isArray(rd.mesh.uv0) &&
+        rd.mesh.uv0.length >= 32 &&
+        Array.isArray(rd.mesh.indices) &&
+        rd.mesh.indices.length >= 3
+    );
+    chk(
+      `${label}: yun 开启 clipToDesignFrame（裁剪到原游戏可见范围）`,
+      !!yun && yun.clipToDesignFrame === true
+    );
     chk(
       `${label}: 其余 7 组粒子仍在`,
       ['qiqiu', 'niao', 'motianl', 'chexiang', 'star', 'saoguang'].every((n) =>
@@ -325,14 +342,57 @@ function main() {
       ps.map((m: any) => m.name).join(',')
     );
     chk(
-      `${label}: 其余粒子组 driftX/driftY 均 0（无云层残留漂移）`,
-      ps.every(
+      `${label}: 除 yun 外其余粒子组 driftX/driftY 均 0`,
+      ps.filter((m: any) => m.name !== 'yun').every(
         (m: any) =>
           !m.uv ||
           ((!m.uv.driftX || m.uv.driftX === 0) &&
             (!m.uv.driftY || m.uv.driftY === 0))
       )
     );
+  }
+
+  /* ── ④ 画幅裁剪：按 designFrame.rectAtZ 计算 mesh 本地矩形并片元 discard ── */
+  console.log('');
+  console.log('[4] clipToDesignFrame：设计画幅矩形 → mesh 本地坐标 → 片元 discard');
+  const SceneMod = require(path.join(ROOT, 'src', 'initScene'));
+  const origRect = SceneMod.designFrame.rectAtZ;
+  try {
+    SceneMod.designFrame.rectAtZ = (_z: number) => ({
+      left: -1000,
+      right: 1600,
+      bottom: -500,
+      top: 700,
+    });
+    const CL = makeBase();
+    CL.position = { x: 100, y: 200, z: -1454 };
+    CL.clipToDesignFrame = true;
+    const RClip = run(CL);
+    const un = RClip.anim.mesh.material.uniforms;
+    chk('clipToDesignFrame ⇒ uClipOn = 1', un.uClipOn.value === 1);
+    const cr = un.uClipRect.value;
+    chk(
+      'uClipRect = 设计画幅世界矩形 − mesh.position（xmin,xmax,ymin,ymax）',
+      near(cr.x, -1100, 1e-3) &&
+        near(cr.y, 1500, 1e-3) &&
+        near(cr.z, -700, 1e-3) &&
+        near(cr.w, 500, 1e-3),
+      `(${cr.x}, ${cr.y}, ${cr.z}, ${cr.w})`
+    );
+    chk(
+      '片元着色器含 uClipOn 判定 + discard',
+      /uClipOn\s*>\s*0\.5[\s\S]*discard/.test(
+        RClip.anim.mesh.material.fragmentShader
+      )
+    );
+    const CL2 = makeBase();
+    const RClip2 = run(CL2);
+    chk(
+      '缺省 clipToDesignFrame=false ⇒ uClipOn = 0（旧工程零影响）',
+      RClip2.anim.mesh.material.uniforms.uClipOn.value === 0
+    );
+  } finally {
+    SceneMod.designFrame.rectAtZ = origRect;
   }
 
   console.log('');

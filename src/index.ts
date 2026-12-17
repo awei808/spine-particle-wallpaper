@@ -3086,11 +3086,17 @@ const main = async () => {
       //   只减一个 frameMs ⇒ 余量保留，平均节奏精确等于目标（不会像简单比较那样丢帧）。
       capAccumMs += nowPerf - lastTickMs;
       lastTickMs = nowPerf;
-      if (capAccumMs < frameMs) {
+      // 挂起的 resize 必须在这一帧应用并重画（setSize 清空缓冲后立刻 render），
+      // 不能因为限帧/空闲降帧把整帧吞掉 —— 否则合成器可能先显示清空后的黑画布。
+      const resizePending = !!(fitApi && fitApi.hasPendingResize());
+      if (capAccumMs < frameMs && !resizePending) {
         requestAnimationFrame(render);
         return;
       }
       capAccumMs -= frameMs;
+      if (resizePending && capAccumMs < 0) {
+        capAccumMs = 0;
+      }
       // 长时间卡顿（或标签页刚回来）后不要连发：最多欠一帧
       if (capAccumMs > frameMs) {
         capAccumMs = frameMs;
@@ -3099,6 +3105,11 @@ const main = async () => {
       // 不限帧：只推进时钟，不攒额度
       lastTickMs = nowPerf;
       capAccumMs = 0;
+    }
+
+    // ★ resize 的相机/渲染器应用必须紧挨 render 同一帧：见 `initScene.applyPendingResize`
+    if (fitApi && fitApi.applyPendingResize) {
+      fitApi.applyPendingResize();
     }
 
     const now = nowMs / 1000;

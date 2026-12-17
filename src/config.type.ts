@@ -2239,6 +2239,19 @@ export type ParticleMeshConfig = MeshConfig & {
   type: 'particle';
   /** 系统名（= prefab 里的节点名），仅用于调试/HUD */
   name: string;
+  /**
+   * 把本粒子系统的渲染**裁剪到原游戏可见范围**（设计画幅 `config.width × config.height`
+   * 对应的原始取景矩形，投影到本系统 `position.z` 平面）。
+   *
+   * 用途：内容原本位于原游戏画布之外，但壁纸在更「高」的视口（16:9 / 16:10 的
+   * `fitAspect:'width'`）会多露出设计画幅上方/下方区域 ⇒ 开启本开关后，超出设计画幅的
+   * 片元被 discard，还原原游戏可见范围。典型：S9 `yun` 云层（位于设计画幅上方、原游戏
+   * 仅露出底部约 6px 全透明区；`renderer.mesh` 补齐后才与 prefab 几何一致）。
+   *
+   * 实现：`ParticleAnimator` 片元着色器按 mesh 本地坐标矩形裁剪，矩形由
+   * `initScene.designFrame.rectAtZ(position.z)` 给出。缺省 `false` ⇒ 旧工程逐位不变。
+   */
+  clipToDesignFrame?: boolean;
   textureFileName: string;
   /**
    * `_mask` 槽的贴图名；**空槽 = 采样返回 (1,1,1,1)**（Unity 默认白图），
@@ -2682,8 +2695,9 @@ export type ParticleMeshConfig = MeshConfig & {
      *   · `repeat`：`FX_cf_yun011` 原资产 `m_WrapU/V=0`（Repeat）；`_UV_t.x=-0.008`
      *     × 1000 s 寿命会让 UV 走 8 个周期，而该贴图左右边缘差 29.98（**不可平铺**）
      *     ⇒ 周期性硬接缝是原资产数据本身的性质（不是适配开关引起的）。
-     *     ⚠️ S9 的 yun 原本位于设计画幅上方（原游戏屏幕外），壁纸若把它渲染进来
-     *     就会在画幅外/边缘看到这条云带及接缝 —— config 侧的处理见 demo S9 配置。
+     *     ⚠️ S9 的 yun 位于设计画幅上方（原游戏屏幕外），需配合 `renderer.mesh` +
+     *     `clipToDesignFrame` 把渲染裁剪回设计画幅（还原原游戏可见范围）；若直接
+     *     全屏渲染，会在 16:9/16:10 露出的画幅上方看到这条云带与接缝。
      */
     wrap: 'clamp' | 'repeat';
 

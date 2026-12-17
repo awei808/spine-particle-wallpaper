@@ -26,6 +26,28 @@ export let cursorX: number = 0;
 export let cursorY: number = 0;
 export let camera: THREE.PerspectiveCamera = null;
 
+export type DesignFrameRect = {
+  left: number;
+  right: number;
+  bottom: number;
+  top: number;
+};
+
+/**
+ * 原游戏可见范围（设计画幅 `config.width × config.height`）在给定深度 `z` 平面上的
+ * 世界矩形（`z` 为负，取 `|z|`）。由 `initScene` 装配；未初始化（纯 ts-node 单测
+ * 未调 `initScene`）时 `rectAtZ()` 返回 `null`。
+ *
+ * 用途：某些层的内容原本位于设计画布之外，但壁纸在更「高」的视口（16:9 / 16:10 的
+ * `fitAspect:'width'`）会多露出设计画幅上下方区域。开启
+ * `ParticleMeshConfig.clipToDesignFrame` 的粒子系统按本矩形做片元裁剪，还原原游戏
+ * 可见范围 —— 典型是 S9 `yun` 云层（位于设计画幅上方，原游戏只露出底部约 6px 的
+ * 全透明区）。
+ */
+export const designFrame = {
+  rectAtZ: (_z: number): DesignFrameRect | null => null,
+};
+
 /**
  * 最近一次**光标位置更新**的时刻（ms）。
  *
@@ -472,8 +494,33 @@ export const initScene = (configs: Configs) => {
       );
     };
 
-    return { calc, warn };
+    /**
+     * 设计画幅（原游戏可见范围）在深度 z 处的世界矩形：fov 固定为设计态
+     * （`tanHalfDesign`）、垂直锚点用设计态 `camY`，不随当前视口比例变化。
+     * 与 `calc()` 使用同一组 `base` / `aspectD` / `camX`，避免第二份取景数学。
+     */
+    const designHalfHAtBase = isFinite(base.z)
+      ? Math.abs(base.z) * tanHalfDesign
+      : 0;
+    const designCamY =
+      isFinite(base.z) && designHalfHAtBase + base.bottom > 0
+        ? designHalfHAtBase + base.bottom
+        : 0;
+    const designFrameRectAtZ = (z: number): DesignFrameRect => {
+      const halfH = Math.abs(z) * tanHalfDesign;
+      const halfW = halfH * aspectD;
+      return {
+        left: camX - halfW,
+        right: camX + halfW,
+        bottom: designCamY - halfH,
+        top: designCamY + halfH,
+      };
+    };
+
+    return { calc, warn, designFrameRectAtZ };
   })();
+
+  designFrame.rectAtZ = fit.designFrameRectAtZ;
 
   const fit0 = fit.calc();
   //#endregion
@@ -520,8 +567,32 @@ export const initScene = (configs: Configs) => {
 
   //#region event register
   window.addEventListener('resize', onWindowResize, false);
+  /**
+   * 挂起的窗口尺寸变更（见 `applyPendingResize`）。
+   *
+   * ★ 为什么不在 resize 事件里直接 `camera.* + renderer.setSize`：
+   *   `renderer.setSize()` 会重置 canvas 的 drawingBuffer（清空成透明/黑），而真正的
+   *   `renderer.render()` 要等到下一次 rAF；这中间浏览器合成器完全可能把「已清空、
+   *   还没重画」的 canvas 合成上屏 ⇒ 拖拽窗口/改画幅时出现**黑屏频闪**（本机 NVIDIA
+   *   ANGLE D3D11 / 独显直连下尤其明显；实测连续改视口 104 帧里有 11~12 帧近黑）。
+   *   改为在 resize 回调里只记录 pending，等渲染帧内 `render()` 之前统一应用
+   *   （setSize 后立刻 render，同一个 JS 任务里完成），并且挂起期间强制不丢帧。
+   */
+  let pendingFit: FitResult | null = null;
   function onWindowResize() {
-    const v = fit.calc();
+    pendingFit = fit.calc();
+  }
+
+  /**
+   * 把挂起的尺寸/取景变更应用到相机与渲染器（**必须在渲染帧内、渲染之前调用**）。
+   * @returns 是否应用了挂起的 resize
+   */
+  function applyPendingResize(): boolean {
+    const v = pendingFit;
+    if (!v) {
+      return false;
+    }
+    pendingFit = null;
     camera.aspect = v.w / v.h;
     camera.fov = v.fov;
     camera.position.y = v.camY;
@@ -530,6 +601,7 @@ export const initScene = (configs: Configs) => {
     renderer.setPixelRatio(v.dpr);
     renderer.setSize(v.w, v.h);
     fit.warn(v);
+    return true;
   }
 
   document.addEventListener('mousemove', onMouseMove, false);
@@ -552,7 +624,14 @@ export const initScene = (configs: Configs) => {
    *
    * 只给 `index.ts` 用来把 `touch.zones[].design`（设计画幅像素）投影成当前视口的
    * 归一化矩形 —— **不复制取景数学**，`calc()` 仍是唯一真相。
-   * 纯读：`calc()` 不写 DOM、不改相机（应用由 `onWindowResize` 负责），重复调用无副作用。
+   * 纯读：`calc()` 不写 DOM、不改相机（尺寸变更由 `applyPendingResize` 在渲染帧内统一
+   * 应用），重复调用无副作用。
    */
-  return fit;
+  return {
+    calc: fit.calc,
+    warn: fit.warn,
+    designFrameRectAtZ: fit.designFrameRectAtZ,
+    applyPendingResize,
+    hasPendingResize: () => pendingFit !== null,
+  };
 };

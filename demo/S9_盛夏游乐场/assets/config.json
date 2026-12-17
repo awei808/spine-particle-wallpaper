@@ -655,6 +655,374 @@
     },
     {
       "type": "particle",
+      "name": "yun",
+      "clipToDesignFrame": true,
+      "textureFileName": "FX_cf_yun011.png",
+      "maskFileName": null,
+      "blend": "normal",
+      "alphe": 1.05,
+      "startColor": [
+        1.0,
+        1.0,
+        1.0,
+        1.0
+      ],
+      "unitScale": 2.205135,
+      "localScale": 7.870966,
+      "sizeScale": 1.0,
+      "startDelay": 0.0,
+      "nodeRotZ": -15.912398,
+      "emitDir": [
+        0.0,
+        1.0
+      ],
+      "cycleSec": 1.0,
+      "maxNumParticles": 1,
+      "prewarm": false,
+      "startLifetime": {
+        "mode": 0,
+        "a": 1000.0,
+        "b": 5.0,
+        "keysA": [],
+        "keysB": []
+      },
+      "startSpeed": {
+        "mode": 0,
+        "a": 0.0,
+        "b": 5.0,
+        "keysA": [],
+        "keysB": []
+      },
+      "startSize": {
+        "mode": 0,
+        "a": 21.0,
+        "b": 1.0,
+        "keysA": [],
+        "keysB": []
+      },
+      "startSizeY": {
+        "mode": 0,
+        "a": 7.0,
+        "b": 1.0,
+        "keysA": [],
+        "keysB": []
+      },
+      "startSizeZ": {
+        "mode": 0,
+        "a": 1.0,
+        "b": 1.0,
+        "keysA": [],
+        "keysB": []
+      },
+      "size3D": true,
+      "startRotation": {
+        "mode": 0,
+        "a": 0.0,
+        "b": 0.0,
+        "keysA": [],
+        "keysB": []
+      },
+      "rotationEnabled": false,
+      "rotationCurve": {
+        "mode": 0,
+        "a": 0.05235987529158592,
+        "b": 0.7853981852531433,
+        "keysA": [],
+        "keysB": []
+      },
+      "velocity": {
+        "enabled": false,
+        "x": {
+          "mode": 0,
+          "a": 0.0,
+          "b": 0.0,
+          "keysA": [],
+          "keysB": []
+        },
+        "y": {
+          "mode": 0,
+          "a": 0.0,
+          "b": 0.0,
+          "keysA": [],
+          "keysB": []
+        },
+        "speedModifier": 1.0
+      },
+      "sizeModule": {
+        "enabled": false,
+        "curve": {
+          "mode": 1,
+          "a": 1.0,
+          "b": 1.0,
+          "keysA": [
+            [
+              0.0,
+              0.0
+            ],
+            [
+              1.0,
+              1.0
+            ]
+          ],
+          "keysB": []
+        }
+      },
+      "colorModule": {
+        "enabled": false,
+        "alphaKeys": [
+          [
+            0.0,
+            1.0
+          ],
+          [
+            1.0,
+            1.0
+          ]
+        ],
+        "alphaSource": "constant"
+      },
+      "uv": {
+        "enabled": false,
+        "tilesX": 1,
+        "tilesY": 1,
+        "cycles": 1.0,
+        "animationType": 0,
+        "frameOverTime": {
+          "mode": 1,
+          "a": 0.9998999834060669,
+          "b": 0.9998999834060669,
+          "keysA": [
+            [
+              0.0,
+              0.0
+            ],
+            [
+              1.0,
+              1.0
+            ]
+          ],
+          "keysB": []
+        },
+        "driftX": -0.008,
+        "driftY": 0.0,
+        "wrap": "repeat"
+      },
+      "customData": {
+        "enabled": false,
+        "offon": 0.0,
+        "curve": {
+          "mode": 0,
+          "a": 0.0,
+          "b": 0.0,
+          "keysA": [],
+          "keysB": []
+        }
+      },
+      "emission": {
+        "rateOverTime": {
+          "mode": 0,
+          "a": 0.0,
+          "b": 10.0,
+          "keysA": [],
+          "keysB": []
+        },
+        "bursts": [
+          {
+            "time": 0.0,
+            "count": {
+              "mode": 0,
+              "a": 1.0,
+              "b": 30.0,
+              "keysA": [],
+              "keysB": []
+            }
+          }
+        ]
+      },
+      "shape": {
+        "enabled": false,
+        "type": 4,
+        "angle": 25.0,
+        "radius": 1.0,
+        "length": 5.0,
+        "radiusThickness": 1.0,
+        "arc": 360.0,
+        "arcMode": 0
+      },
+      "clamp": {
+        "enabled": false,
+        "dampen": 0.0,
+        "magnitude": {
+          "mode": 0,
+          "a": 1.0,
+          "b": 1.0,
+          "keysA": [],
+          "keysB": []
+        },
+        "multiplyDragByParticleSize": true
+      },
+      "noise": {
+        "enabled": false,
+        "strength": 1.0,
+        "frequency": 0.5,
+        "damping": true,
+        "quality": 2,
+        "positionAmount": 1.0,
+        "gain": 1.0
+      },
+      "scale": 1,
+      "position": {
+        "x": -418.39,
+        "y": 1026.73,
+        "z": -1454.0
+      },
+      "groupRotation": null,
+      "renderer": {
+        "renderMode": 4,
+        "alignment": 2,
+        "pivot": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "sortingFudge": -1.0,
+        "flip": [
+          1.0,
+          0.0,
+          0.0
+        ],
+        "mesh": {
+          "name": "FX_Model_ZC_Plane13",
+          "positions": [
+            -3.7298639,
+            -1.7571697,
+            -3.9574852,
+            -1.5441129,
+            -3.9574852,
+            -1.7571697,
+            -3.7298639,
+            -1.5441129,
+            3.7298639,
+            -1.7571697,
+            -3.9574852,
+            1.5441132,
+            3.7298639,
+            -1.5441132,
+            3.9574852,
+            -1.7571697,
+            3.9574852,
+            -1.5441132,
+            -3.7298639,
+            1.5441132,
+            -3.9574852,
+            1.7571697,
+            -3.7298639,
+            1.7571697,
+            3.7298639,
+            1.5441129,
+            3.9574852,
+            1.5441129,
+            3.7298639,
+            1.7571697,
+            3.9574852,
+            1.7571697
+          ],
+          "uv0": [
+            0.971242,
+            0.0,
+            1.0,
+            0.060625,
+            1.0,
+            0.0,
+            0.971242,
+            0.060625,
+            0.028758,
+            0.0,
+            1.0,
+            0.939375,
+            0.028758,
+            0.060625,
+            0.0,
+            0.0,
+            0.0,
+            0.060625,
+            0.971242,
+            0.939375,
+            1.0,
+            1.0,
+            0.971242,
+            1.0,
+            0.028758,
+            0.939375,
+            0.0,
+            0.939375,
+            0.028758,
+            1.0,
+            0.0,
+            1.0
+          ],
+          "indices": [
+            0,
+            1,
+            2,
+            0,
+            3,
+            1,
+            4,
+            3,
+            0,
+            5,
+            1,
+            3,
+            4,
+            6,
+            3,
+            7,
+            6,
+            4,
+            7,
+            8,
+            6,
+            5,
+            3,
+            9,
+            9,
+            3,
+            6,
+            10,
+            5,
+            9,
+            10,
+            9,
+            11,
+            8,
+            12,
+            6,
+            9,
+            6,
+            12,
+            11,
+            9,
+            12,
+            8,
+            13,
+            12,
+            11,
+            12,
+            14,
+            14,
+            12,
+            13,
+            14,
+            13,
+            15
+          ],
+          "scale": 1.0
+        }
+      }
+    },
+    {
+      "type": "particle",
       "name": "niao",
       "textureFileName": "FX_cf_niao05.png",
       "maskFileName": null,

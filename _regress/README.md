@@ -55,7 +55,7 @@ npx ts-node --transpile-only _regress/<脚本名>.ts [参数...]
 | `104_回归_纯台词事件.ts`        | **无**（纯台词事件：不被拒 / 不占轨道 / `isBusy` 覆盖停留期 / 空条目仍拒 / 不补随机动画名）                     | —                         | —                                              |
 | `105_回归_手动触发记账.ts`      | **无**（`commit(manual=true)` 不涨配额、仍写 `lastAt`、互斥组写当前 tick；自动路径逐字不变）                     | —                         | —                                              |
 | `107_回归_粒子同帧替换与帧内发射时刻.ts` | `argv[2]` = `config.json`（任一含粒子组的工程；S9 的 `motianl`/`chexiang` 用于真实边界与长跑断言） | `WK_CONFIG` | `public/assets/config.json` |
-| `108_回归_局部对齐与云层隐藏.ts` | **无**（Local 对齐消费 `nodeRotZ`；`_UV_t` 漂移 / wrap 语义；S9 两份配置不含屏幕外 `yun` 云层） | — | — |
+| `108_回归_局部对齐与云层隐藏.ts` | **无**（Local 对齐消费 `nodeRotZ`；`_UV_t` 漂移 / wrap 语义；S9 保留 `yun` + mesh renderer + `clipToDesignFrame` 画幅裁剪） | — | — |
 
 > ⚠️ **编号先看现状再取号**：`docx/PLAN_自定义事件系统_2026-10-18.md` §10 把自定义事件的
 > S1~S9 排在 **83~88**（77 = 触摸热区、82 = 多格式语音均已落地；78~81 留给并行工作线）。
