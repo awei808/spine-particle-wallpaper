@@ -128,34 +128,35 @@ declare global {
  *
  * @returns 宿主 listener 对象；非 WE 环境返回 `null`（调用方应静默跳过）
  */
-export const ensureWallpaperPropertyListener = (): WallpaperPropertyListener | null => {
-  if (typeof window === 'undefined') {
-    return null;
-  }
-  // ① 宿主/壁纸已经建过（含验证脚本用 addScriptToEvaluateOnNewDocument 预注入的场景）
-  //    ⇒ 直接用它，只补字段，绝不整体替换（会丢别人早先挂的回调）。
-  if (window.wallpaperPropertyListener) {
+export const ensureWallpaperPropertyListener =
+  (): WallpaperPropertyListener | null => {
+    if (typeof window === 'undefined') {
+      return null;
+    }
+    // ① 宿主/壁纸已经建过（含验证脚本用 addScriptToEvaluateOnNewDocument 预注入的场景）
+    //    ⇒ 直接用它，只补字段，绝不整体替换（会丢别人早先挂的回调）。
+    if (window.wallpaperPropertyListener) {
+      return window.wallpaperPropertyListener;
+    }
+
+    // ② 还没建 ⇒ 先确认"是不是真的跑在 WE 里"。判据用 WE 注入脚本**专有**的全局：
+    //    普通浏览器里这两个恒为 undefined ⇒ 不会凭空造出一个 listener ⇒
+    //    isPauseSignalArmed() 作为环境判据不失真。
+    const w = window as unknown as {
+      ___wpxUnpause?: unknown;
+      wallpaperRegisterAudioListener?: unknown;
+    };
+    const isWeHost =
+      typeof w.___wpxUnpause === 'function' ||
+      typeof w.wallpaperRegisterAudioListener === 'function';
+    if (!isWeHost) {
+      // 普通浏览器预览：维持"没有宿主对象"的原状，靠 visibilitychange 兜底
+      return null;
+    }
+
+    window.wallpaperPropertyListener = {};
     return window.wallpaperPropertyListener;
-  }
-
-  // ② 还没建 ⇒ 先确认"是不是真的跑在 WE 里"。判据用 WE 注入脚本**专有**的全局：
-  //    普通浏览器里这两个恒为 undefined ⇒ 不会凭空造出一个 listener ⇒
-  //    isPauseSignalArmed() 作为环境判据不失真。
-  const w = window as unknown as {
-    ___wpxUnpause?: unknown;
-    wallpaperRegisterAudioListener?: unknown;
   };
-  const isWeHost =
-    typeof w.___wpxUnpause === 'function' ||
-    typeof w.wallpaperRegisterAudioListener === 'function';
-  if (!isWeHost) {
-    // 普通浏览器预览：维持"没有宿主对象"的原状，靠 visibilitychange 兜底
-    return null;
-  }
-
-  window.wallpaperPropertyListener = {};
-  return window.wallpaperPropertyListener;
-};
 
 /**
  * 往 `window.wallpaperPropertyListener` 上**补一个字段**，带重试（幂等）。
@@ -215,6 +216,13 @@ export type PauseListener = (isPaused: boolean) => void;
 const listeners: PauseListener[] = [];
 /** `setPaused` 是否已装上（= 我们是否已接管宿主信号） */
 let armed = false;
+/**
+ * 是否被 `armPauseSignal()` 提前装过（2026-12-17）。
+ *
+ * 提前装 = 信号要持续记录，之后即使订阅者暂时退订也不能把字段摘掉
+ * （否则"宿主在 createAudioMaster 之前下发过暂停"的记录又丢一次）。
+ */
+let earlyArmed = false;
 /** 最近一次宿主下发的暂停态（供订阅者在订阅时对齐，也供探针读） */
 let paused = false;
 
@@ -239,10 +247,60 @@ const install = (): boolean => {
 };
 
 /**
+ * ★ 提前挂上宿主 `setPaused`（幂等；不要求已有订阅者，2026-12-17）。
+ *
+ * ## 为什么需要它（P1-8 深层时序）
+ *
+ * `createAudioMaster()` 在 `index.ts` 的 `main()` 里、`await` config / events 之后才执行，
+ * 而 `setPaused` 只在首次 `subscribePause()` 时才安装（`audioMaster` 创建时）。
+ * 若 WE 在页面早期（bundle 刚跑、config 还在异步读取时）就下发 `setPaused(true)`，
+ * 那时 `wpl.setPaused` 还没装上 ⇒ 这次状态被永久丢弃，之后恢复时 BGM 会在
+ * 已暂停的壁纸上起播。
+ *
+ * 所以本项目在 `index.ts` **模块顶层**（与 `installWallpaperPropertyListener` /
+ * `installWeFpsSignal` 同一处、早于 `await`）调一次本函数：先装好字段并持续记录
+ * `paused`，后面 `createAudioMaster()` 读 `isPaused()` / `subscribePause()` 回放
+ * 当前态即可对齐。调用幂等；装入后即使订阅者退订也不摘字段（继续记录）。
+ *
+ * ⚠️ 局限：若宿主在**本函数执行之前**（bundle 尚未运行时）就调用过 `setPaused`，
+ *   那一次回调没有我们的 handler 可接，也没有"向宿主查询当前是否暂停"的通道，
+ *   无法回溯；此时靠 `audioMaster` 把 `document.hidden` 纳入初始态 + 后续信号恢复。
+ *
+ * @returns 本次是否已成功装上。宿主对象尚未就绪时返回 `false`，并按
+ *   `withWallpaperPropertyListener` 的节奏（200ms × 25）后台重试补装。
+ */
+export const armPauseSignal = (): boolean => {
+  earlyArmed = true;
+  if (armed) {
+    return true;
+  }
+  if (install()) {
+    return true;
+  }
+  // 宿主对象可能比 bundle 晚就绪（与安装 applyUserProperties / fps 同一窗口）
+  // ⇒ 不能只试一次；重试期间若 subscribePause 先装上了，这里会自然空转。
+  withWallpaperPropertyListener(
+    () => {
+      if (!armed) {
+        install();
+      }
+    },
+    200,
+    25
+  );
+  return false;
+};
+
+/**
  * 订阅 WE 的暂停 / 恢复信号。
  *
- * 幂等安装：第一个订阅者到来时装 `setPaused`，最后一个退订时摘掉
- * （摘掉的是**我们装的字段**，不是整个 listener 对象 —— 那个对象归 WE 所有）。
+ * 幂等安装：第一个订阅者到来时装 `setPaused`（若已被 `armPauseSignal()` 提前装好则不再装）。
+ * 订阅时用当前 `paused` **同步回放一次**（2026-12-17）：字段可能早于本订阅者收到过
+ * `setPaused(true/false)`，新订阅者不能停在默认的 `false` 上。
+ * 回调需按"可能立即收到当前值"编写（现有 audioMaster / index onPauseChange 均满足）。
+ *
+ * 退订：最后一个订阅者退订时摘掉**我们装的字段**（不是整个 listener 对象 ——
+ * 那个对象归 WE 所有）；但被 `armPauseSignal()` 提前装过的场景不摘（信号要持续记录）。
  *
  * @returns 退订函数（幂等）
  */
@@ -251,12 +309,14 @@ export const subscribePause = (cb: PauseListener): (() => void) => {
   if (!armed) {
     install();
   }
+  // ★ 订阅时对齐当前态（可能已由提前 arm 收到过信号）
+  cb(paused);
   return () => {
     const at = listeners.indexOf(cb);
     if (at >= 0) {
       listeners.splice(at, 1);
     }
-    if (!listeners.length && armed) {
+    if (!listeners.length && armed && !earlyArmed) {
       armed = false;
       if (typeof window !== 'undefined' && window.wallpaperPropertyListener) {
         delete window.wallpaperPropertyListener.setPaused;

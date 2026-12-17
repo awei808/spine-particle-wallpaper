@@ -60,6 +60,15 @@
  *
  * 对外的 `pause()` / `resume()` 语义**完全不变**（仍是幂等、仍记"暂停前在播"），
  * 所以现有验证脚本与设置面板链路都不受影响。
+ *
+ * ## ★ 2026-12-17 补两条边界（审查 P1-8 / P1-9）
+ *
+ * - **暂停期间不起播**：`pause()` 即使元素还没创建也记下 `suspended`；暂停期间
+ *   `start()` 只记起播意图、不调 `play()`，`resume()` 后再从头起播（从未 `start()`
+ *   过的不会被凭空唤醒）；交互解锁也走 `start()` 尊重该闸门。
+ * - **`ended` ≠ `paused`**：自然播完（尤其 `loop:false`）时 `ended` 监听与 `atEnd()`
+ *   都会清掉续播意图，`pause()` / `resume()` 不再对已播完元素调 `play()`
+ *   （否则浏览器会 seek 回 0，把整条 BGM 从头重播）——与 `voicePlayer` 同口径。
  */
 
 import { BgmConfig } from './config.type';
@@ -130,10 +139,28 @@ export const createBgmPlayer = (cfg?: BgmConfig): BgmPlayer | null => {
   let volume = initialVolume;
   /** 自动播放被拒只警告一次，避免刷屏 */
   let warnedAutoplay = false;
-  /** ★ "暂停前是否在播" —— 决定 `resume()` 该不该续播 */
+  /**
+   * ★ "暂停前是否在播" —— 决定 `resume()` 该不该续播。
+   *
+   * 它表示的是「**想起播 / 应继续播**的意图」，不是 `!el.paused`：
+   *   - `start()` 置 true（含暂停期间被延后的起播请求）；
+   *   - 自然播完（`ended`）必须清掉，否则 `loop:false` 的 BGM 恢复时会被 `play()`
+   *     当成"续播"而 seek 回 0 从头重播（P1-9）；
+   *   - `dispose()` 清掉。
+   */
   let wasPlaying = false;
   /** 是否已解锁过（首次交互后置位，避免重复重试） */
   let unlocked = false;
+  /** 一次性交互解锁监听是否已挂上（避免 `armUnlock` 重复累积监听） */
+  let unlockArmed = false;
+  /**
+   * ★ 总闸是否处于暂停态（`pause()` 之后、`resume()` 之前，2026-12-17 P1-8）。
+   *
+   * `el` 还没创建时也必须记录：若音频总闸在 `bgmPlayer.start()` 之前就收到暂停，
+   * `start()` 只记下起播意图、不调 `play()`；等 `resume()` 再从头起播。
+   * 没有这个闸门时，暂停中的壁纸会在 `start()` 那一刻把 BGM 放出来。
+   */
+  let suspended = false;
 
   const ensure = (): HTMLAudioElement => {
     if (el) {
@@ -145,25 +172,122 @@ export const createBgmPlayer = (cfg?: BgmConfig): BgmPlayer | null => {
     el.loop = loop;
     el.volume = volume;
     el.src = basePath + file;
+    /**
+     * ★★ 自然播完 ⇒ 立刻收回「续播意图」（2026-12-17 P1-9，照 voicePlayer 口径）。
+     *
+     * 不挂这个监听时，`loop:false` 的 BGM 播完后 `wasPlaying` 会一直悬着 true；
+     * 之后暂停/恢复，`resume()` 会对 `ended` 元素调 `play()` ⇒ 浏览器先 seek 回 0
+     * ⇒ 整条 BGM 从头重播。只清标记，不动 currentTime / src。
+     */
+    if (typeof (el as any).addEventListener === 'function') {
+      el.addEventListener('ended', () => {
+        wasPlaying = false;
+      });
+    }
     // 不进 DOM（Chrome/CEF 均支持无声元素播放），避免干扰页面结构
     return el;
   };
 
+  /**
+   * 是否已到末尾（= 播完了，不是"被挂起"，2026-12-17 P1-9）。
+   *
+   * 播完时 `paused === true` 与暂停同值，所以不能只看 `paused`：
+   * `ended` 是权威标记，`currentTime` 贴 `duration` 是数值表现（任一成立即算播完）。
+   *
+   * ★ 2026-12-17 复核（P2）修正两处：
+   *   ① `loop: true` 的元素到 `duration` 会无缝回绕，**永远不会**"播完"；
+   *      数值判据若不排除循环元素，暂停恰好落在末尾 50ms 会被误判成 ended
+   *      ⇒ 清掉 `wasPlaying`、甚至跳过 `pause()`，恢复后不续播/循环 BGM 不停。
+   *   ② 数值兜底 ε 从 `0.05s` 收紧到 `1e-3s`：50ms 会把"距结束不足 50ms 的暂停"
+   *      误判成已播完 ⇒ 丢掉剩余片段（`ended` 事件/标记仍是权威判据）。
+   */
+  const atEnd = (audio: HTMLAudioElement): boolean => {
+    if (!audio) {
+      return false;
+    }
+    if ((audio as any).ended === true) {
+      return true;
+    }
+    if (audio.loop) {
+      return false;
+    }
+    const d = audio.duration;
+    return isFinite(d) && d > 0 && audio.currentTime >= d - 0.001;
+  };
+
+  /**
+   * `play()` 被拒（自动播放策略 / 加载失败）的统一收尾。
+   *
+   * ★ 2026-12-17 复核（P2）：`resume()` 路径也必须走这里，不能只吞 rejection。
+   *   暂停期间 `start()` 只记起播意图、没真正 `play()` ⇒ 没有挂交互解锁监听；
+   *   恢复时如果再被 `NotAllowedError` 拒绝，必须补挂 `armUnlock()`，
+   *   否则用户之后点击/按键也永远不会重试，BGM 一直不响。
+   */
+  const onPlayRejected = (err: unknown): void => {
+    wasPlaying = false;
+    if (!warnedAutoplay) {
+      warnedAutoplay = true;
+      console.warn(
+        '[bgm] 背景音乐被浏览器拒绝（自动播放限制，需先有用户交互）: %s。' +
+          '已挂一次性交互监听，首次点击/按键后会自动重试。',
+        (err as Error)?.name ?? err
+      );
+    }
+    if (!unlocked) {
+      armUnlock();
+    }
+  };
+
+  /**
+   * 发起一次 `play()`，并处理两个异步窗口：
+   * - 落定时总闸已暂停 ⇒ 立刻补 `pause()`，保留续播意图（若此刻已播完则不留）；
+   * - 被浏览器拒绝（自动播放限制）⇒ 交给 `onReject`（start 路径会记 warn/挂解锁）。
+   */
+  const invokePlay = (
+    audio: HTMLAudioElement,
+    onReject: (err: unknown) => void
+  ) => {
+    let p: any;
+    try {
+      p = audio.play();
+    } catch (err) {
+      onReject(err);
+      return;
+    }
+    if (p && typeof p.then === 'function') {
+      p.then(
+        () => {
+          if (suspended) {
+            wasPlaying = !atEnd(audio);
+            try {
+              audio.pause();
+            } catch (e) {
+              /* ignore */
+            }
+          }
+        },
+        (err: unknown) => onReject(err)
+      );
+    } else if (p && typeof p.catch === 'function') {
+      p.catch(onReject);
+    }
+  };
+
   /** 首次用户交互时自动重试（只挂一次、只解一次锁） */
   const armUnlock = () => {
+    if (unlockArmed) {
+      return;
+    }
+    unlockArmed = true;
     const onInteract = () => {
+      unlockArmed = false;
       unlocked = true;
-      // 交互已获得 ⇒ 直接重试。成功与否都由 play() 内部判（不再重复 warn）
-      const audio = ensure();
-      const p = audio.play();
-      if (p && typeof p.catch === 'function') {
-        p.catch(() => {
-          /* 交互后仍失败（极少见）不再刷屏 */
-        });
-      }
       document.removeEventListener('pointerdown', onInteract, true);
       document.removeEventListener('keydown', onInteract, true);
       document.removeEventListener('touchstart', onInteract, true);
+      // 交互已获得 ⇒ 重试起播。**必须走 `start()`** 而不是直接 `play()`：
+      // `start()` 会尊重 `suspended`（暂停期间只记意图，不在暂停壁纸上出声）。
+      start();
     };
     document.addEventListener('pointerdown', onInteract, true);
     document.addEventListener('keydown', onInteract, true);
@@ -171,36 +295,40 @@ export const createBgmPlayer = (cfg?: BgmConfig): BgmPlayer | null => {
   };
 
   const start = () => {
+    if (suspended) {
+      // ★ 暂停期间不许起播：只记下起播意图，由 `resume()` 从头起播。
+      //   注意必须在 `ensure()` 之前 —— 不创建元素也不调 `play()`。
+      wasPlaying = true;
+      return;
+    }
     if (el && !el.paused) {
       return; // 幂等
     }
-    // ★ 不在这里订阅任何宿主信号 —— 由 `audioMaster` 统一驱动（见文件头说明）。
-    //   副作用是"此刻若正处于暂停态"，`start()` 仍会把 BGM 放起来。
-    //   这不会发生：`audioMaster.register()` 在登记时就已对齐过当前暂停态，
-    //   且 WE 暂停时 rAF 停摆 ⇒ 本函数在暂停期间根本不会被调用。
     const audio = ensure();
     wasPlaying = true;
-    const p = audio.play();
-    if (p && typeof p.catch === 'function') {
-      p.catch((err: Error) => {
-        wasPlaying = false;
-        if (!warnedAutoplay) {
-          warnedAutoplay = true;
-          console.warn(
-            '[bgm] 背景音乐被浏览器拒绝（自动播放限制，需先有用户交互）: %s。' +
-              '已挂一次性交互监听，首次点击/按键后会自动重试。',
-            err?.name ?? err
-          );
-        }
-        if (!unlocked) {
-          armUnlock();
-        }
-      });
-    }
+    invokePlay(audio, onPlayRejected);
   };
 
   const pause = () => {
+    // ★ 先记 suspended：即使 el 尚未创建也要拦住随后的 `start()`
+    suspended = true;
     if (!el) {
+      return;
+    }
+    /**
+     * ★★ 已播完 ≠ 在播（2026-12-17 P1-9）：
+     * 播完时 `paused === true`，早退会留下 wasPlaying=true，恢复时就会重播整条。
+     * 若 `ended` 了但元素意外仍在播（异常状态），仍须 pause 住，不能跳过。
+     */
+    if (atEnd(el)) {
+      wasPlaying = false;
+      if (!el.paused) {
+        try {
+          el.pause();
+        } catch (e) {
+          /* ignore */
+        }
+      }
       return;
     }
     // ★ 幂等：两路信号（WE setPaused + visibilitychange）可能都触发。
@@ -211,6 +339,7 @@ export const createBgmPlayer = (cfg?: BgmConfig): BgmPlayer | null => {
     }
     wasPlaying = true;
     try {
+      // ★ 只 pause()，**不动 currentTime** —— 这是"从暂停处续播"的关键。
       el.pause();
     } catch (e) {
       // 未加载源时 pause 一般安全，但保险起见吞掉
@@ -218,20 +347,27 @@ export const createBgmPlayer = (cfg?: BgmConfig): BgmPlayer | null => {
   };
 
   const resume = () => {
-    // ★ 只在"此前在播"时续播：避免把 enabled:false / 从未 start 的场景唤醒
-    if (!wasPlaying || !el) {
+    suspended = false;
+    // ★ 只在"此前起播过/有起播意图"时续播：避免 enabled:false / 从未 start 的场景被唤醒。
+    //   `el` 可能还没建（暂停期间先到的 `start()` 只记了意图）⇒ ensure() 后从头起播。
+    if (!wasPlaying) {
+      return;
+    }
+    const audio = ensure();
+    /**
+     * ★★ 已播完的 BGM **没有"续播"可言**（2026-12-17 P1-9）：
+     * 对 `ended` 元素调 `play()`，浏览器会先 seek 回 0 ⇒ 整条 BGM 从头重播。
+     * `ended` 监听通常已清掉意图，这里是双保险（桩/老环境可能没派发事件）。
+     */
+    if (atEnd(audio)) {
+      wasPlaying = false;
       return;
     }
     // 幂等：已在播就别再调 play()（省一次 promise + 避免重复触发解锁路径）
-    if (!el.paused) {
+    if (!audio.paused) {
       return;
     }
-    const p = el.play();
-    if (p && typeof p.catch === 'function') {
-      p.catch(() => {
-        /* 恢复被拒（如仍无交互）静默 —— 交互监听已在 armUnlock 里兜底 */
-      });
-    }
+    invokePlay(audio, onPlayRejected);
   };
 
   return {
@@ -260,6 +396,7 @@ export const createBgmPlayer = (cfg?: BgmConfig): BgmPlayer | null => {
         el = null;
       }
       wasPlaying = false;
+      suspended = false;
       // ★ 无需退订：本模块 2026-10-03 起不再自己订阅 `subscribePause`，
       //   暂停/恢复一律由 `audioMaster` 驱动（那边 `dispose()` 时统一退订）。
     },

@@ -368,8 +368,16 @@ export const createVoicePlayer = (
     if ((audio as any).ended === true) {
       return true;
     }
+    if (audio.loop) {
+      return false;
+    }
     const d = audio.duration;
-    return isFinite(d) && d > 0 && audio.currentTime >= d - 0.05;
+    /**
+     * ★ 2026-12-17 复核（P2）：ε 由 0.05s 收紧到 1e-3s。
+     *   50ms 会把"距结束不足 50ms 时暂停"误判成已播完 ⇒ 丢失末尾片段且不 pause。
+     *   `ended` 事件/标记仍是权威判据，这里只是无 ended 环境下的数值兜底。
+     */
+    return isFinite(d) && d > 0 && audio.currentTime >= d - 0.001;
   };
 
   /** 摘掉当前候选的 `error` 监听（DOM 桩可能没有这两个方法，故都做存在性判断） */
@@ -659,6 +667,13 @@ export const createVoicePlayer = (
      */
     if (atEnd(el)) {
       wasPlaying = false;
+      if (!el.paused) {
+        try {
+          el.pause();
+        } catch (e) {
+          /* 未加载源时 pause 一般安全，保险起见吞掉 */
+        }
+      }
       return;
     }
     if (el.paused) {

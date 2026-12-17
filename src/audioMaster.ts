@@ -49,6 +49,9 @@
  * ⚠️ 两路**可能都**触发（WE 将来若也发 hidden，或用户拿浏览器预览），
  * 所以 sink 的 `pause()` / `resume()` 必须**幂等** —— 本模块不额外去重，
  * 幂等是 sink 自己的责任（`bgmPlayer` / `voicePlayer` 都已满足）。
+ * 两路状态按「**任一为真即暂停**」合成（2026-12-17）：宿主仍暂停时页面切回可见
+ * 不会误恢复；创建时也会读宿主当前态与 `document.hidden` 作为初始 `paused`
+ * （见 `createAudioMaster` 内注释）。
  *
  * ## ★ 为什么"暂停"用挂起而不是 stop
  *
@@ -65,7 +68,7 @@
  * - `dispose()` 退订两条监听并清空 sink 列表，重复调用无副作用。
  */
 
-import { subscribePause } from './wePauseSignal';
+import { subscribePause, isPaused as isHostPaused } from './wePauseSignal';
 
 /** 一路可被总闸驱动的音频。每路只需保证 `pause` / `resume` **幂等**。 */
 export type AudioSink = {
@@ -114,11 +117,35 @@ export const createAudioMaster = (opts?: { log?: boolean }): AudioMaster => {
   const log = opts?.log !== false;
   /** 登记的音频。Map 而非数组：登记/移除都 O(1)，且天然按名去重 */
   const sinks = new Map<string, AudioSink>();
-  /** 最近的暂停态。`create()` 时先读一次宿主当前态，避免"带病起步" */
-  let paused = false;
+  /**
+   * ★ 2026-12-17（P1-8）：创建时**真的**读两路当前态，不再写死 `false`。
+   *
+   * - `hostPaused`：`wePauseSignal.isPaused()`（WE 的 `setPaused` 最近一次值；
+   *   配合 `index.ts` 顶层 `armPauseSignal()`，即使信号早于本对象创建也接得住）。
+   * - `hidden`：`document.hidden`（普通浏览器标签页兜底，与 `onVisibility` 同源）。
+   *
+   * 任一为真 ⇒ 初始 `paused = true`。这样 `register()` 会立刻对 sink 补挂起，
+   * 不会出现「创建总闸时已是暂停态，恢复后 BGM/语音才刚开始响」的带病起步。
+   */
+  const readHidden = (): boolean =>
+    typeof document !== 'undefined' && !!document.hidden;
+  let hostPaused = isHostPaused();
+  let hidden = readHidden();
+  let paused = hostPaused || hidden;
   let disposed = false;
 
-  const apply = (next: boolean) => {
+  /**
+   * 把总状态推给所有 sink。
+   *
+   * ★ sink 的幂等由 sink 自己保证，这里**只转发、不去重**。
+   *
+   * 曾经想在这里加"状态没变就早退"来减少调用次数，但那样会**吞掉**一种合法场景：
+   * WE 可能连发两次 `setPaused(true)`（例如先暂停 Aero Peek 再暂停全屏），
+   * 期间用户又点了热区触发了语音 —— 第二次 `true` 必须再压一次。
+   * 多调一次 `pause()` 反正有幂等保护，成本远小于漏一次。
+   */
+  const push = (next: boolean) => {
+    paused = next;
     // 快照遍历：sink 的回调里理论上可能增删登记（虽然当前实现不会），
     // 边遍历边改 Map 会漏发。
     const list = Array.from(sinks.values());
@@ -139,25 +166,30 @@ export const createAudioMaster = (opts?: { log?: boolean }): AudioMaster => {
   };
 
   /**
-   * ★ sink 的幂等由 sink 自己保证，这里**只转发、不去重**。
-   *
-   * 曾经想在这里加"状态没变就早退"来减少调用次数，但那样会**吞掉**一种合法场景：
-   * WE 可能连发两次 `setPaused(true)`（例如先暂停 Aero Peek 再暂停全屏），
-   * 期间用户又点了热区触发了语音 —— 第二次 `true` 必须再压一次。
-   * 多调一次 `pause()` 反正有幂等保护，成本远小于漏一次。
+   * 两路信号（宿主 `setPaused` + 页面隐藏）合成总状态：**任一为真即暂停**。
+   * 合成后每次调用都转发（不因值没变早退，理由见 `push`）。
    */
+  const sync = () => {
+    push(hostPaused || hidden);
+  };
+
   const onPauseSignal = (isPaused: boolean) => {
-    paused = !!isPaused;
-    apply(paused);
+    hostPaused = !!isPaused;
+    sync();
   };
 
   // ① WE 侧权威信号。`subscribePause` 内部会装 `wpl.setPaused`（单赋值，
-  //   唯一安装点在 `wePauseSignal.ts`），本模块**不再自己写那个字段**。
+  //   唯一安装点在 `wePauseSignal.ts`），并在订阅瞬间回放宿主当前态
+  //   （`onPauseSignal` 已同步跑一次，把初始 `paused` 与 sink 对齐）。
+  //   本模块**不再自己写那个字段**。
   const offPause = subscribePause(onPauseSignal);
 
   // ② 浏览器兜底。WE 下基本不触发（窗口永远"可见"），但普通标签页预览需要。
+  //    只改 `hidden` 这一路，不覆盖宿主暂停态（旧写法用后者覆盖前者会让
+  //    "宿主仍暂停、页面切回可见"时误恢复）。
   const onVisibility = () => {
-    onPauseSignal(document.hidden);
+    hidden = readHidden();
+    sync();
   };
   document.addEventListener('visibilitychange', onVisibility, false);
 
