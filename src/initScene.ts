@@ -142,6 +142,158 @@ type FitResult = {
   };
   /** 是否真的露黑（任一边超过 `LEAK_EPS`，或压根没有覆盖层） */
   bad: boolean;
+  /**
+   * 是否**没有可用的 `texture` 底色层**（此时 `base.z` 回退到设计深度，
+   * 见 `computeFitBase`）。
+   *
+   * `warn()` 用它把「无 texture 层 / 相机深度兜底」与「有底图但露黑 / 无覆盖层」
+   * 区分开：旧口径下前者也会落进露黑红条，只说"露黑 / 无覆盖层"，排查方向被带偏。
+   */
+  noTextureBase: boolean;
+};
+
+/**
+ * 取景的底层锚定事实（`initScene` 的 `calc()` / `detectLeak()` 共用）。
+ *
+ * 纯函数、不依赖 THREE / DOM，`_regress` 可直接断言：
+ * - `cov`：「带显式宽高的层」（`texture` / `video`）的覆盖清单（逐层投影做露黑检测）；
+ * - `z` / `bottom`：`z` 最小的 **`texture`** 层的深度与下边界（垂直锚点钉在它的下边界）；
+ * - `hasTextureBase`：是否存在可用的 `texture` 底色层（`false` ⇒ `z` 用了设计深度兜底）。
+ */
+export type FitBase = {
+  bottom: number;
+  cov: { x: number; y: number; w: number; h: number; z: number }[];
+  z: number;
+  hasTextureBase: boolean;
+};
+
+/**
+ * 扫一遍网格，提取取景锚定事实。
+ *
+ * ## 为什么需要设计深度兜底（2026-12-17，P1-7）
+ *
+ * 旧实现 `let zMin = Infinity`，只对 `texture` 层更新。若素材里**一个 `texture` 层都没有**
+ * （只有 video / spine / particle，或空 meshes），`base.z` 停在 `Infinity`
+ * ⇒ `halfH = |base.z|·tan(fov/2)`、`camY`、`halfHD` 全是 `Infinity/NaN`
+ * ⇒ 相机 y=Infinity，整屏不渲染，红条却只说「无覆盖层」，误导诊断。
+ *
+ * 兜底取**设计深度** `|z| = |height| / (2·tan(fovDesign/2))`（负 z，相机朝 −z 看）：
+ * 在该平面上、设计态 fov 下可见高恰为 `height`（1 世界单位 = 1 设计像素），
+ * 且 `designFrameRectAtZ(fallbackZ)` 正好回到 `width × height` 设计画幅 ——
+ * 与 `designFrame` / `designFitOf` 的换算口径一致。`bottom` 取 0（无底色层可锚定）。
+ *
+ * ⚠️ `video` / `spine` / `particle` 仍**不参与** `base` 的 z/bottom 选取
+ *   （保持「base 只从 texture 里挑」的既有口径）；`video` 只进 `cov` 做覆盖检测。
+ *   但即使只有 video 层，兜底也让相机/投影保持有限，并由 `hasTextureBase=false`
+ *   在 `warn()` 里单独说明。
+ */
+export const computeFitBase = (
+  meshes: Configs['meshes'] | undefined,
+  height: number,
+  fovDesign: number
+): FitBase => {
+  const list = meshes || [];
+  let zMin = Infinity;
+  let bottom = 0;
+  const cov: FitBase['cov'] = [];
+  for (let i = 0; i < list.length; i++) {
+    const m = list[i] as TextureMeshConfig | VideoMeshConfig;
+    if (!m || !m.position) {
+      continue;
+    }
+    if (m.type !== 'texture' && m.type !== 'video') {
+      continue;
+    }
+    const w = (m.width || 1) * (m.scale || 1);
+    const h = (m.height || 1) * (m.scale || 1);
+    cov.push({
+      x: m.position.x,
+      y: m.position.y,
+      w,
+      h,
+      z: m.position.z,
+    });
+    if (m.type === 'texture' && m.position.z < zMin) {
+      zMin = m.position.z;
+      bottom = m.position.y - h / 2;
+    }
+  }
+  const hasTextureBase = isFinite(zMin);
+  if (!hasTextureBase) {
+    const safeHeight =
+      typeof height === 'number' && isFinite(height) && height !== 0
+        ? Math.abs(height)
+        : 1;
+    const tanHalf = Math.tan((fovDesign * Math.PI) / 360);
+    const designDepth =
+      isFinite(tanHalf) && tanHalf > 0
+        ? safeHeight / (2 * tanHalf)
+        : safeHeight / 2;
+    zMin = -(isFinite(designDepth) && designDepth > 0 ? designDepth : 1);
+    bottom = 0;
+  }
+  return { bottom, cov, z: zMin, hasTextureBase };
+};
+
+/**
+ * 取景视口几何（`initScene.calc()` 与回归共用，纯函数、不依赖 DOM/WebGL）。
+ *
+ * ★ 2026-12-17 复核（覆盖缺口）：从 `calc()` 抽出 `fov / tanHalfFov / halfH /
+ *   camY / halfHD` 这组计算，避免回归脚本自己重抄公式（测的必须是生产代码）。
+ *   要求 `base.z` 已由 `computeFitBase` 保证有限（无 texture 时设计深度兜底），
+ *   因此输出全部有限、不会出现旧版 `Infinity/NaN`。
+ */
+export type FitViewMetrics = {
+  /** 视口宽高比 `vw / vh` */
+  a: number;
+  /** 本帧实际 fov（度） */
+  fov: number;
+  /** `tan(fov/2)`，露黑检测与投影共用 */
+  tanHalfFov: number;
+  /** 本帧半高（`|base.z|·tanHalfFov`） */
+  halfH: number;
+  /** 相机 y（把可见窗口下边界钉在底层素材下边界；恒 >= 0） */
+  camY: number;
+  /** 设计态半高（`|base.z|·tanHalfDesign`，热区投影用） */
+  halfHD: number;
+};
+
+export const computeFitView = (
+  base: Pick<FitBase, 'z' | 'bottom'>,
+  opts: {
+    fitAspect: 'width' | 'height';
+    fovDesign: number;
+    tanHalfDesign: number;
+    aspectD: number;
+    vw: number;
+    vh: number;
+  }
+): FitViewMetrics => {
+  const { fitAspect, fovDesign, tanHalfDesign, aspectD, vw, vh } = opts;
+  const a = vw / vh;
+  // 水平锁定（`'width'`）：tan(fov/2) = tan(fov_d/2) · aspect_d / aspect_w
+  // 画幅高锁定（`'height'`）：tan(fov/2) 恒定 = tan(fov_d/2)
+  const fov =
+    fitAspect === 'height'
+      ? fovDesign
+      : (2 * Math.atan((tanHalfDesign * aspectD) / a) * 180) / Math.PI;
+  const tanHalfFov = Math.tan((fov * Math.PI) / 360);
+  // 垂直锚点：把可见窗口的下边界钉在底层素材的下边界上（camY 恒 >= 0）
+  // ★ 半高必须用**本帧真实的 fov**。旧 `'width'` 分支写的是 `base.bw/2/aspect` ——
+  //   只有"fov 由铺满层宽度反推"的工程才恰好相等；不等的工程会锚错（差 |base.z|·Δtan）。
+  // ★ `base.z` 由 `computeFitBase` 保证有限（无 texture 层时为设计深度兜底），
+  //   因此 halfH / camY / halfHD 不会出现 Infinity/NaN（P1-7）。
+  const baseDepth = Math.abs(base.z);
+  const halfH = baseDepth * tanHalfFov;
+  const camY = halfH + base.bottom > 0 ? halfH + base.bottom : 0;
+  return {
+    a,
+    fov,
+    tanHalfFov,
+    halfH,
+    camY,
+    halfHD: baseDepth * tanHalfDesign,
+  };
 };
 
 /**
@@ -193,50 +345,12 @@ export const initScene = (configs: Configs) => {
     const fovDesign = configs.fov ?? 75;
 
     /**
-     * 扫一遍「带显式宽高的层」（`texture` / `video`，两者字段同构），取两样素材事实：
-     *
-     * - **`cov` = 覆盖层清单**（每层的 x / y / 世界宽高 / z）：露黑检测要按**屏幕投影**逐边比，
-     *   所以这里不能只留"并集边界"，得把每层原样留下（各层的 `|z|` 不同 ⇒ 换算系数不同）。
-     * - **z 最小的那层**（「最底层的铺满素材」）：它的**下边界 y** 是垂直锚点要钉住的位置
-     *   （`base.bottom` / `base.z`）。
-     * ⚠️ `spine` / `particle` **不参与**：它们没有显式宽高（spine 给 scale、particle 给贴图）；
-     *   base 仍只从 `texture` 里挑（保持既有行为，不含 video）。
+     * 底层锚定事实（`cov` 覆盖清单 / 最底层 texture 的 `z` 与 `bottom`）。
+     * 抽取到 `computeFitBase`（纯函数，可单测）；**无 texture 层时 z 回退到设计深度**
+     * 而不是停在 `Infinity`（见该函数顶部 P1-7 说明）。
+     * ⚠️ `spine` / `particle` / `video` 都不参与 z/bottom 选取（base 仍只从 texture 里挑）。
      */
-    const base = (() => {
-      const meshes = configs.meshes || [];
-      let zMin = Infinity;
-      let bottom = 0;
-      const cov: {
-        x: number;
-        y: number;
-        w: number;
-        h: number;
-        z: number;
-      }[] = [];
-      for (let i = 0; i < meshes.length; i++) {
-        const m = meshes[i] as TextureMeshConfig | VideoMeshConfig;
-        if (!m || !m.position) {
-          continue;
-        }
-        if (m.type !== 'texture' && m.type !== 'video') {
-          continue;
-        }
-        const w = (m.width || 1) * (m.scale || 1);
-        const h = (m.height || 1) * (m.scale || 1);
-        cov.push({
-          x: m.position.x,
-          y: m.position.y,
-          w,
-          h,
-          z: m.position.z,
-        });
-        if (m.type === 'texture' && m.position.z < zMin) {
-          zMin = m.position.z;
-          bottom = m.position.y - h / 2;
-        }
-      }
-      return { bottom, cov, z: zMin };
-    })();
+    const base = computeFitBase(configs.meshes, height, fovDesign);
 
     /**
      * 对齐基准（见 `config.type.ts` 的 `fitAspect`）。
@@ -367,35 +481,32 @@ export const initScene = (configs: Configs) => {
       vw = vw > 1 ? vw : w0;
       vh = vh > 1 ? vh : h0;
 
-      const a = vw / vh;
+      /**
+       * 取景几何由纯函数 `computeFitView` 统一计算（与 `_regress/113` 共用，
+       * 回归不再自己重抄 fov / halfH / camY 公式）。
+       */
+      const view = computeFitView(base, {
+        fitAspect,
+        fovDesign,
+        tanHalfDesign,
+        aspectD,
+        vw,
+        vh,
+      });
 
-      // 水平锁定（`'width'`）：tan(fov/2) = tan(fov_d/2) · aspect_d / aspect_w
-      // 画幅高锁定（`'height'`）：tan(fov/2) 恒定 = tan(fov_d/2)
-      const fov =
-        fitAspect === 'height'
-          ? fovDesign
-          : (2 * Math.atan((tanHalfDesign * aspectD) / a) * 180) / Math.PI;
-      const tanHalfFov = Math.tan((fov * Math.PI) / 360);
-
-      // 垂直锚点：把可见窗口的下边界钉在底层素材的下边界上（camY 恒 >= 0）
-      // ★ 半高必须用**本帧真实的 fov**。旧 `'width'` 分支写的是 `base.bw/2/aspect` ——
-      //   只有"fov 由铺满层宽度反推"的工程才恰好相等；不等的工程会锚错（差 |base.z|·Δtan）。
-      const halfH = Math.abs(base.z) * tanHalfFov;
-      const camY = halfH + base.bottom > 0 ? halfH + base.bottom : 0;
-
-      const leak = detectLeak(vw, vh, tanHalfFov, camY);
+      const leak = detectLeak(vw, vh, view.tanHalfFov, view.camY);
 
       return {
         dpr: resolveDpr(configs.dpr),
         // 画布恒等于视口：不钳制、不 letterbox（见上面「真实覆盖检测」的注释）
         w: vw,
         h: vh,
-        aspect: a,
-        fov,
-        camY,
-        halfH,
-        halfHD: Math.abs(base.z) * tanHalfDesign,
-        a,
+        aspect: view.a,
+        fov: view.fov,
+        camY: view.camY,
+        halfH: view.halfH,
+        halfHD: view.halfHD,
+        a: view.a,
         rw: vw,
         rh: vh,
         leak,
@@ -405,18 +516,35 @@ export const initScene = (configs: Configs) => {
           leak.right > LEAK_EPS ||
           leak.top > LEAK_EPS ||
           leak.bottom > LEAK_EPS,
+        noTextureBase: !base.hasTextureBase,
       };
     };
+
+    /** 无 texture 底色层的提示只打一次（resize 时 `warn` 会被重复调用） */
+    let warnedNoTextureBase = false;
 
     /**
      * 真露黑时：控制台报错 + 页面左上红条。
      *
      * ★ 与旧版的区别：不再有"已按边界 letterbox 居中"那一句 —— 画布就是视口，
      *   黑边留在原地，红条只负责讲清**哪几边、多少像素、为什么、怎么改**。
+     *
+     * ★ 2026-12-17（P1-7）：无 `texture` 底色层（`v.noTextureBase`）时相机深度已用
+     *   设计深度兜底（不再是 Infinity/NaN），这里**单独点明**这一档：
+     *   - 没有露黑（例如只有铺满的 video 层）⇒ 不亮红条，但 console.warn 一次说明用的是兜底；
+     *   - 露黑 / 无覆盖层 ⇒ 红条「原因」里追加底图锚定说明，控制台日志带独立标记，
+     *     不再把「无 texture 层」混进泛泛的「露黑 / 无覆盖层」里。
      */
     const warn = (v: FitResult) => {
       let el = document.getElementById('__fitErr');
       if (!v.bad) {
+        if (v.noTextureBase && !warnedNoTextureBase) {
+          warnedNoTextureBase = true;
+          console.warn(
+            '[fit] 没有任何可用的 texture 贴图层 ⇒ 相机深度/垂直锚点回退到设计深度（保持有限，不再 y=Infinity/整屏 NaN）。' +
+              'video 层只参与露黑检测，不参与底图锚定。'
+          );
+        }
         if (el && el.parentNode) {
           el.parentNode.removeChild(el);
         }
@@ -459,6 +587,13 @@ export const initScene = (configs: Configs) => {
             ? '按高：可见高恒定，可见宽随视口比例变宽'
             : '按宽：可见宽恒定，可见高随视口比例变高') +
           '）。';
+      /**
+       * 无 texture 底色层是独立的一档：它解释的是「为什么相机深度用了兜底」，
+       * 不是露黑的几何原因，所以单列一行而不是混进 `reason`。
+       */
+      const baseNote = v.noTextureBase
+        ? '\n底图锚定：没有任何可用的 texture 贴图层（video 层不参与底图锚定）⇒ 相机深度/垂直锚点已回退到设计深度（避免 y=Infinity / 整屏 NaN）。'
+        : '';
       el.textContent =
         '[露黑] 视口 ' +
         v.rw +
@@ -470,6 +605,7 @@ export const initScene = (configs: Configs) => {
         (sides.length ? sides.join(' / ') : '（未落到某一边，见控制台）') +
         '\n原因：' +
         reason +
+        baseNote +
         '\n怎么改：① 调窗口比例（露在左右就把窗口调窄、露在上下就调矮）；' +
         '② 调小 config.json 的 fov（可见范围整体变小）；' +
         '③ 换对齐基准（按高 ⇄ 按宽，两者锁的方向相反）。' +
@@ -490,7 +626,8 @@ export const initScene = (configs: Configs) => {
           Math.round(v.leak.top) +
           ' B' +
           Math.round(v.leak.bottom) +
-          (v.leak.noCover ? ' [无覆盖层]' : '')
+          (v.leak.noCover ? ' [无覆盖层]' : '') +
+          (v.noTextureBase ? ' [无 texture 底色层/相机设计深度兜底]' : '')
       );
     };
 
@@ -498,6 +635,8 @@ export const initScene = (configs: Configs) => {
      * 设计画幅（原游戏可见范围）在深度 z 处的世界矩形：fov 固定为设计态
      * （`tanHalfDesign`）、垂直锚点用设计态 `camY`，不随当前视口比例变化。
      * 与 `calc()` 使用同一组 `base` / `aspectD` / `camX`，避免第二份取景数学。
+     * ★ `base.z` 已由 `computeFitBase` 保证有限（无 texture 层时为设计深度兜底），
+     *   这里的 `isFinite` 守卫恒为真，保留只是防止异常输入再次退化成 NaN 矩形。
      */
     const designHalfHAtBase = isFinite(base.z)
       ? Math.abs(base.z) * tanHalfDesign
