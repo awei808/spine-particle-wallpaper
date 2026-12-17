@@ -67,12 +67,25 @@ eq(
   [true, true, false]
 );
 eq(
-  'A4 start === end 虽被判非法，求值仍按"全天"（不 throw）',
+  'A4 start === end = 全天：求值恒真 / 校验合法 / 文案"时段 全天"',
   [
     test({ time: { start: 8, end: 8 } }, at(8)),
+    test({ time: { start: 0, end: 0 } }, at(23, 59)),
     inspectCondition({ time: { start: 8, end: 8 } }).invalid.length,
+    describeCondition({ time: { start: 8, end: 8 } }),
   ],
-  [true, 1]
+  [true, true, 0, '时段 全天']
+);
+eq(
+  'A5 非法小时仍非法（NaN / Infinity / 25）且 time 求值 fail-open',
+  [
+    inspectCondition({ time: { start: NaN, end: 8 } }).invalid.length,
+    inspectCondition({ time: { start: Infinity, end: 8 } }).invalid.length,
+    inspectCondition({ time: { start: 25, end: 8 } }).invalid.length,
+    describeCondition({ time: { start: 25, end: 8 } }),
+    test({ time: { start: 25, end: 8 } }, at(8)),
+  ],
+  [1, 1, 1, '时段（非法）', true]
 );
 
 console.log('\nB. calendar：日 / 区间（跨年）/ 星期');
@@ -327,19 +340,142 @@ eq(
     }),
     describeCondition({ dates: ['02-30'] }),
   ],
-  ['2月14日', '2027年2月6日', '2026年2月17日、2027年2月6日、2028年1月26日 等 4 个日期', '日期（非法）']
+  [
+    '2月14日',
+    '2027年2月6日',
+    '2026年2月17日、2027年2月6日、2028年1月26日 等 4 个日期',
+    '日期（非法）',
+  ]
 );
 
 ok(
   'F9 与 time 组合（节日只在晚上问好）',
   test(
-    { all: [{ dates: ['02-14'] }, { time: { start: 18, end: 23 } }] } as Condition,
+    {
+      all: [{ dates: ['02-14'] }, { time: { start: 18, end: 23 } }],
+    } as Condition,
     at(20, 0, 2026, 1, 14)
   ) &&
     !test(
-      { all: [{ dates: ['02-14'] }, { time: { start: 18, end: 23 } }] } as Condition,
+      {
+        all: [{ dates: ['02-14'] }, { time: { start: 18, end: 23 } }],
+      } as Condition,
       at(9, 0, 2026, 1, 14)
     )
+);
+
+/* ══ G. NaN / Infinity 与三处口径一致（P1-12） ══════════════════ */
+
+console.log('\nG. NaN / Infinity 与 compile / inspect / describe 口径一致');
+
+const badCalendars: Array<[string, unknown]> = [
+  ['month:NaN', { calendar: { month: NaN } }],
+  ['day:Infinity', { calendar: { day: Infinity } }],
+  ['month:2.5', { calendar: { month: 2.5 } }],
+  ['month:2 day:NaN', { calendar: { month: 2, day: NaN } }],
+  ['weekday:[NaN]', { calendar: { weekday: [NaN] } }],
+  ['weekday:[1,Infinity]', { calendar: { weekday: [1, Infinity] } }],
+];
+badCalendars.forEach(([name, cond]) => {
+  const ins = inspectCondition(cond);
+  const text = describeCondition(cond);
+  eq(
+    'G1 非法日历 ' +
+      name +
+      '：inspect 报错 / 文案"日历（非法）"无 NaN / 求值恒假',
+    [
+      ins.invalid.length > 0,
+      text,
+      /NaN|Infinity/.test(text),
+      test(cond, at(10, 0, 2026, 1, 14)),
+    ],
+    [true, '日历（非法）', false, false]
+  );
+});
+
+const badCtx: Array<[string, unknown]> = [
+  ['idleMs:NaN', { ctx: { idleMs: NaN } }],
+  ['idleMs:Infinity', { ctx: { idleMs: Infinity } }],
+  ['idleMs:-1', { ctx: { idleMs: -1 } }],
+  ['zone:""', { ctx: { zone: '' } }],
+  ['signal:bogus', { ctx: { signal: 'bogus' } }],
+];
+badCtx.forEach(([name, cond]) => {
+  const ins = inspectCondition(cond);
+  const text = describeCondition(cond);
+  eq(
+    'G2 非法上下文 ' +
+      name +
+      '：inspect 报错 / 文案"上下文（非法）"无 NaN / 求值恒假',
+    [
+      ins.invalid.length > 0,
+      text,
+      /NaN|Infinity/.test(text),
+      test(cond, at(12), { idleMs: 999999, zone: 'hand', signal: 'boot' }),
+    ],
+    [true, '上下文（非法）', false, false]
+  );
+});
+
+eq(
+  'G3 合法配置口径零漂移：inspect 无错 / 文案逐字不变',
+  [
+    inspectCondition({ time: { start: 5, end: 12 } }).invalid.length,
+    describeCondition({ time: { start: 5, end: 12 } }),
+    inspectCondition({ calendar: { month: 2, day: 14, weekday: [6] } }).invalid
+      .length,
+    describeCondition({ calendar: { month: 2, day: 14, weekday: [6] } }),
+    inspectCondition({
+      ctx: { idleMs: 30000, zone: 'hand', signal: ['boot', 'focus'] },
+    }).invalid.length,
+    describeCondition({
+      ctx: { idleMs: 30000, zone: 'hand', signal: ['boot', 'focus'] },
+    }),
+  ],
+  [
+    0,
+    '时段 05:00–12:00',
+    0,
+    '2月14日 ∧ 周六',
+    0,
+    '静置 ≥ 30 秒 ∧ 热区 "hand" ∧ 信号 boot/focus',
+  ]
+);
+
+ok(
+  'G4 有效性口径一致（合法 ⇒ inspect 0 错 & 文案无"非法"；坏日历/上下文 ⇒ 报错 & 标非法 & 求值恒假）',
+  (() => {
+    const valid: unknown[] = [
+      undefined,
+      { time: { start: 5, end: 12 } },
+      { time: { start: 8, end: 8 } },
+      { calendar: { month: 2, day: 14 } },
+      { calendar: { from: '12-24', to: '01-05', weekday: [1] } },
+      { dates: ['02-14'] },
+      { ctx: { idleMs: 30000 } },
+      { all: [{ time: { start: 5, end: 12 } }, { calendar: { month: 1 } }] },
+    ];
+    const validConsistent = valid.every((c) => {
+      const ins = inspectCondition(c);
+      const text = describeCondition(c);
+      return ins.invalid.length === 0 && text.indexOf('非法') < 0;
+    });
+    const invalid: unknown[] = [
+      { calendar: { month: NaN } },
+      { calendar: { weekday: [Infinity] } },
+      { ctx: { idleMs: NaN } },
+    ];
+    const invalidConsistent = invalid.every((c) => {
+      const ins = inspectCondition(c);
+      const text = describeCondition(c);
+      return (
+        ins.invalid.length > 0 &&
+        text.indexOf('非法') >= 0 &&
+        test(c, at(12), { idleMs: 999999 }) === false
+      );
+    });
+    return validConsistent && invalidConsistent;
+  })()
 );
 
 console.log(

@@ -12,6 +12,7 @@
 //   E. 等价：同一条事件"写在文件里"与"直接喂给归一"结果逐字相同（文件不是第二个口径）。
 import { DialogueEntry } from '../src/config.type';
 import {
+  lineColAt,
   loadEventsFile,
   parseEventsFile,
   stripJsonComments,
@@ -84,9 +85,32 @@ eq('A6b BOM 不吃掉偏移', a6out.length, a6.length);
 
 const a7 = '{\r\n// x\r\n"a": 1\r\n}';
 eq('A7 CRLF 保留', stripJsonComments(a7).split('\r\n').length, 4);
+eq('A7b CRLF 行注释后仍可解析', JSON.parse(stripJsonComments(a7)), { a: 1 });
 
 const a8 = '{ "a": 1 } // 末尾注释无换行';
 eq('A8 文件末尾的注释', JSON.parse(stripJsonComments(a8)), { a: 1 });
+
+const a9 = '{\r// 纯 \\r 行注释\r"a": 1\r}';
+const a9out = stripJsonComments(a9);
+eq('A9 纯 \\r 行注释也会退出（不吞掉后面 JSON）', JSON.parse(a9out), { a: 1 });
+eq('A9b 纯 \\r 长度不变', a9out.length, a9.length);
+eq('A9c 纯 \\r 换行个数不变', a9out.split('\r').length, a9.split('\r').length);
+
+eq(
+  'A10 lineColAt：\\n / 纯 \\r / \\r\\n 都只算一次换行',
+  [
+    lineColAt('a\nb', 2),
+    lineColAt('a\rb', 2),
+    lineColAt('a\r\nb', 3),
+    lineColAt('a\r\nb', 4),
+  ],
+  [
+    { line: 2, col: 1 },
+    { line: 2, col: 1 },
+    { line: 2, col: 1 },
+    { line: 2, col: 2 },
+  ]
+);
 
 /* ══ B. stripTrailingCommas ═══════════════════════════════════ */
 
@@ -94,21 +118,16 @@ console.log('\nB. stripTrailingCommas（尾逗号）');
 
 eq('B1 数组尾逗号', JSON.parse(stripTrailingCommas('[1, 2, ]')), [1, 2]);
 eq('B2 对象尾逗号', JSON.parse(stripTrailingCommas('{"a": 1, }')), { a: 1 });
-eq(
-  'B3 字符串里的 ,] 不动',
-  JSON.parse(stripTrailingCommas('{"a": "x,]y"}')),
-  { a: 'x,]y' }
-);
-eq(
-  'B4 中间逗号不动',
-  JSON.parse(stripTrailingCommas('{"a": 1, "b": 2}')),
-  { a: 1, b: 2 }
-);
-eq(
-  'B5 嵌套数组的尾逗号',
-  JSON.parse(stripTrailingCommas('[{"a": 1,},]')),
-  [{ a: 1 }]
-);
+eq('B3 字符串里的 ,] 不动', JSON.parse(stripTrailingCommas('{"a": "x,]y"}')), {
+  a: 'x,]y',
+});
+eq('B4 中间逗号不动', JSON.parse(stripTrailingCommas('{"a": 1, "b": 2}')), {
+  a: 1,
+  b: 2,
+});
+eq('B5 嵌套数组的尾逗号', JSON.parse(stripTrailingCommas('[{"a": 1,},]')), [
+  { a: 1 },
+]);
 
 /* ══ C. parseEventsFile ════════════════════════════════════════ */
 
@@ -161,9 +180,7 @@ ok(
   String(c5.error)
 );
 
-const c6 = parseEventsFile(
-  '{ "events": [ { "id": "custom:a" }, 42, null ] }'
-);
+const c6 = parseEventsFile('{ "events": [ { "id": "custom:a" }, 42, null ] }');
 ok('C6 非对象条目只丢那一条', c6.ok === true && c6.events.length === 1);
 eq('C6b 两条 E_EVENTS_FILE', c6.issues.length, 2);
 
@@ -174,6 +191,47 @@ eq('C7c 级别是 info（不拦）', c7.issues[0].level, 'info');
 
 const c8 = parseEventsFile('{ "events": [] }');
 ok('C8 缺 schema 也认（按 1 处理）', c8.ok === true && c8.issues.length === 0);
+
+const c9 = parseEventsFile('{\r  "schema": 1\r  "events": []\r}');
+ok(
+  'C9 纯 \\r 换行报错仍定位到第 3 行',
+  c9.ok === false && /第\s*3\s*行/.test(c9.error ?? ''),
+  String(c9.error)
+);
+
+const c9b = parseEventsFile('{\r\n  "schema": 1\r\n  "events": []\r\n}');
+ok(
+  'C9b CRLF 不被当成两次换行（仍是第 3 行）',
+  c9b.ok === false &&
+    /第\s*3\s*行/.test(c9b.error ?? '') &&
+    !/第\s*5\s*行/.test(c9b.error ?? ''),
+  String(c9b.error)
+);
+
+const c10 = parseEventsFile(
+  '{\n  "events": [\n    /* 没关掉的块注释\n      { "id": "custom:x" }\n  ]\n}\n'
+);
+ok(
+  'C10 未闭合块注释 ⇒ 报"块注释未闭合"并指出起始行:列（第 3 行 第 5 列）',
+  c10.ok === false &&
+    /块注释未闭合/.test(c10.error ?? '') &&
+    /第\s*3\s*行\s*第\s*5\s*列/.test(c10.error ?? ''),
+  String(c10.error)
+);
+eq(
+  'C10b 未闭合块注释也带一条 E_EVENTS_FILE',
+  c10.issues[0]?.code,
+  'E_EVENTS_FILE'
+);
+
+const c11 = parseEventsFile('{\n  "events": [');
+ok(
+  'C11 Unexpected end（JSON.parse 不给 position）仍报"第 2 行 第 N 列"（退回文件末尾）',
+  c11.ok === false &&
+    /Unexpected end/.test(c11.error ?? '') &&
+    /第\s*2\s*行\s*第\s*\d+\s*列/.test(c11.error ?? ''),
+  String(c11.error)
+);
 
 /* ══ D. loadEventsFile ════════════════════════════════════════ */
 
@@ -195,7 +253,10 @@ const run = async (): Promise<void> => {
   const d2 = await loadEventsFile('./assets/events.jsonc', async () => {
     throw new Error('file access denied');
   });
-  ok('D2 fetch 抛异常 ⇒ 不 ok 且带原因', d2.ok === false && /denied/.test(d2.error ?? ''));
+  ok(
+    'D2 fetch 抛异常 ⇒ 不 ok 且带原因',
+    d2.ok === false && /denied/.test(d2.error ?? '')
+  );
 
   const d3 = await loadEventsFile('./assets/events.jsonc', async () => ({
     ok: true,

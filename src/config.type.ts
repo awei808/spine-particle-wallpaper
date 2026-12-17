@@ -743,17 +743,24 @@ export type Condition =
   | { all: Condition[] }
   | { any: Condition[] }
   | { not: Condition }
-  /** 时段（小时 0..24，**含起点不含终点**；`start > end` = 跨零点，`start === end` = 全天） */
+  /**
+   * 时段（小时 0..24 的有限数，**含起点不含终点**；`start > end` = 跨零点，
+   * `start === end` = **全天**，合法）。
+   *
+   * ★ `start === end` 的"全天"口径由 `conditions.ts` 的共享叶子解析器统一：
+   *   类型注释 / `inspectCondition` 校验（不报非法）/ `compileCondition` 求值（恒真）/
+   *   `describeCondition` 文案（`时段 全天`）四处一致，不再出现"校验拒绝、运行在播"。
+   */
   | { time: { start: number; end: number } }
   | {
       calendar: {
-        /** 月 1..12 / 日 1..31（同时给 = 某一天） */
+        /** 月 1..12 / 日 1..31 的整数（同时给 = 某一天）；`NaN` / `Infinity` / 小数非法 */
         month?: number;
         day?: number;
         /** 节日区间 `MM-DD`，可跨年（`12-24` → `01-05`） */
         from?: string;
         to?: string;
-        /** 星期，0 = 周日 */
+        /** 星期，0 = 周日（0..6 的整数） */
         weekday?: number[];
       };
     }
