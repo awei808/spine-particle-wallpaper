@@ -14,8 +14,10 @@ bubbles, BGM, pointer trails, adaptive framing, and a built-in settings panel.
   is preserved from upstream; the interactive layer is new.
 - License: **GPL-3.0** (see `LICENSE.txt`). Spine runtime is under the **Spine Runtimes
   License Agreement** (see `LICENSE.spine.txt`). Attribution lives in `NOTICE.md`.
-- This repo ships **no game assets, audio, or text**. `public/assets/*` is gitignored;
-  only docs and `config.example.json` are tracked.
+- `public/assets/*` is local-only (gitignored; only docs and `config.example.json` are
+  tracked). The `demo/S9_盛夏游乐场/` sample project is the one deliberate tracked
+  exception: its S9 assets ship in-repo (committed 2026-10-24) as showcase + tutorial,
+  with the license/disclaimer in `demo/README.md` §五. Do not add other game assets on top.
 
 ## Repository layout
 
@@ -99,11 +101,16 @@ packages/
   threejs-spine-3.8-runtime-es6/   Git SUBMODULE — required for build
 public/assets/     Assets + config.json (gitignored except README*.md + config.example.json)
 dist/              Build output (gitignored)
+demo/              Tracked S9 sample WE project (assets + config.json + events.jsonc +
+                    bundle.js + project.json) — showcase + "start from zero" tutorial
+pages/             GitHub Pages showcase shell (index.html + README; assembled from demo
+                    by scripts/deployPages.ts)
 scripts/           Offline CLIs (voiceManifest.ts, validateEvents.ts, migrateEvents.ts,
                     deployWe.ts — copies dist/ into a Wallpaper Engine project dir; it does
                     NOT write project.json when one already exists, and `--audio-check`
                     repoints that project's `file` to audio-check.html so the self-test runs
-                    inside WE's own CEF instead of a normal browser)
+                    inside WE's own CEF instead of a normal browser; packEngine.ts =
+                    `npm run pack`; deployPages.ts = `npm run deploy:pages`)
 _regress/          Regression scripts (run with ts-node); 83~90 = custom-event system
 public/audio-check.html  Audio-format self-test page (canPlayType + real decode +
                     a MediaRecorder-generated AAC/MP4 round-trip) — used to answer
@@ -112,12 +119,23 @@ public/audio-check.html  Audio-format self-test page (canPlayType + real decode 
 
 ## Setup & build — read this before running anything
 
-> **Deploying to Wallpaper Engine?** The authoritative procedure for the three shipped
-> skins (S8 / S6 / S9) — source→target paths, the `21_` full-sync commands, festival voice
-> file locations, and the "new year has no voice line" rule — lives in the **wallpaper
-> project tree** (outside this repo; assets are not tracked here):
-> `docs/02_部署与发布.md` → 「三个壁纸工程的标准部署」.
-> Do not duplicate it here.
+> **Deploying to Wallpaper Engine?** The former authoritative procedure for the three
+> shipped skins — `docs/02_部署与发布.md` → 「三个壁纸工程的标准部署」 (source→target paths,
+> the `21_` full-sync commands, festival voice file locations, the "new year has no voice
+> line" rule) — was **lost in the 2026-12 cleanup** of `D:\手游文件夹\灵魂潮汐`, together
+> with the unpacked resources, generator/verification scripts and source project trees.
+> What is left locally:
+>
+> - deployed WE projects under `<WE>/projects/myprojects/`: `星见亚砂-盛夏游乐场9.21`
+>   (S9, bundle matches current `dist/`), `星语心恋S8`, `蝶语吟花S6` (both still on the
+>   2026-10-23 engine bundle, not redeployed after the particle D1/D3 fix);
+> - `scripts/deployWe.ts` — copies `dist/` into a WE project dir; does NOT write
+>   `project.json` when one exists; `--audio-check` repoints `file` to `audio-check.html`;
+> - `npm run pack` (`scripts/packEngine.ts`) — builds a standalone engine package;
+> - `demo/S9_盛夏游乐场/` — self-contained S9 sample.
+>
+> Reconstruct any other deploy procedure from the deployed projects; do not cite the
+> deleted doc or the `21_` scripts as if they still exist.
 
 ```bash
 git clone --recurse-submodules https://github.com/awei808/spine-particle-wallpaper.git
