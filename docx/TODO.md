@@ -1,6 +1,6 @@
 # TODO
 
-> 最后更新：2026-12-17（同步 2026-10-30 粒子 D1/D3 已修；补记 2026-12 清理后的本地环境）
+> 最后更新：2026-12-17（P1 代码审查缺陷 #12–#22 已修；补记 2026-12 清理后的本地环境）
 > 本文件只回答「下一步做什么」。**已完成的过程记录**（自定义事件系统、事件文件化 A/B/C/D 四批、
 > `weight:0` bug 复盘、事件族 / 恢复默认首批）已整份归档到 `docx/_archive/2026-10/TODO_落地记录_2026-10-21.md`。
 > 设计真相：`PLAN_自定义事件系统_2026-10-18.md`（字段 / 条件 / 调度 / 校验）、`PLAN_事件配置文件_2026-10-19.md`（文件格式）。
@@ -9,30 +9,21 @@
 ## 0. 代码审查遗留（2026-10-23 全量审查的剩余项）
 
 > 审查报告：`REVIEW_全面代码审查_2026-10-23.md`（6 P0 / 14 P1 / 33 P2）。
-> **P0-1 ~ P0-6 已全部修复**，明细见 §4 的落地记录。下面只留未开工的部分。
+> **P0-1 ~ P0-6 已全部修复**，明细见 §1.9 的落地记录。
+> **P1 中 #12–#22（11 条具体缺陷）已于 2026-12-17 修复**，明细见 §1.11。
+> 下面只留未开工的部分（#23–#25）。
 
-### 0.1 P1 中等（14 条，按建议顺序）
+### 0.1 P1 中等（剩余 3 条：23–25）
 
 | # | 项 | 位置 / 现状 |
 |---|---|---|
-| 12 | **面板缩放到下限后永久脱离全局缩放** | `settingsPanel.ts:1150-1169` 的 `fitPanelScale`：`panelK` 触底 `K_MIN` 后 `next === panelK` ⇒ 提前 `break` ⇒ **不写** `--wb-ui-s`。之后换显示器/改分辨率，面板内层与气泡/HUD 的缩放比例脱钩。`disclaimer.ts:345-372` 同构。修法：把"要不要写样式"的判据从 `panelK` 换成**实际要写入的值** |
-| 13 | **滑块位置与数字读数不同量纲** | `settingsPanel.ts:3227-3232`。`gapMs=25000` 滑块被钳到第 100 格（=10s）而文字显示"25000 毫秒"；`standbyIdleSec=25` 出厂就有 ±1s 错位。修法：读数由**滑块当前格**反算；`syncFromDraft` 把钳位值回写 `draft` |
-| 14 | **排队模式下 `onAction` 在"入队"而非"开播"回调** | `touch.ts:885` 的 `onAction` 在 `addAnimation` 之后同步触发，而 `trackEntry.listener.start` 被写成空函数。排队模式响应延迟 = 当前常驻动作剩余时长（最长 11s）⇒ 字幕/语音/配额**提前**落地。修法：把 `onAction` 挪进 `listener.start` |
-| 15 | **常驻序列吞掉刚排上的自动通道动作** | `touch.ts:989` 的交接保护只判 `source === 'touch'`；greet/standby 在 `complete` 后的窗口里排上 `addAnimation`，随即被 `idleSequence.resume()` 的 `setAnimation(0,…)` 的 `disposeNext` 丢掉 ⇒ 字幕播了、动画没播。修法：判据放宽到所有 source |
-| 16 | **漏斗池与档案池的 `enabled` 判据不一致** | `index.ts:1151` 的 `poolOfKind` 没判 `enabled !== false`，而 `archive.ts:635` 判了 ⇒ `poolSize` 虚高、`hasChat` 误判、"全 weight:0"告警漏报。修法：加一条判据 |
-| 17 | **无 `texture` 层时相机 y = `Infinity`** | `initScene.ts:185/216`：`zMin` 初值 `Infinity` 且无兜底 ⇒ `halfH`/`camY` 全 NaN ⇒ 整屏不渲染，而红条只说"露黑"，排查方向被带偏 |
-| 18 | **暂停期间"不许起播"只有语音实现** | `bgmPlayer.ts:173-200` 无 `suspended` 闸门（`voicePlayer.ts:599-603` 有）。加上 `audioMaster.paused` 从未读宿主（`audioMaster.ts:117` 的注释是假的），若 WE 在 `createAudioMaster` 之前下发过 `setPaused(true)`，恢复时 BGM 会在已暂停的壁纸上响 |
-| 19 | **BGM 缺 `ended` 判据** | `loop:false` 时 `resume()` 对已 `ended` 的元素调 `play()` ⇒ 整条 BGM 从头重播。`voicePlayer` 已修过同款（`voicePlayer.ts:78-93`），BGM 侧没同步 |
-| 20 | **JSONC 两条边界让"行:列"失效** | `eventsFile.ts:76-83` 行注释只认 `\n`（纯 `\r` 不退出）；`85-94` 块注释 EOF 未闭合无检测 ⇒ 都退化成 "Unexpected end of JSON input"，`positionOf` 拿不到位置 |
-| 21 | **`time.start === end` 四处口径打架** | `config.type.ts:746` 说"= 全天"、`compileCondition:387` 也按全天；但 `inspectCondition:184` 报 `E_COND_INVALID`（strict 下 reject）、`describeCondition:506` 说"非法"。`_regress/85` 的 A4 还把这个不一致**钉成了测试** |
-| 22 | **`conditions` 的 `month`/`day` 放过 `NaN`** | `conditions.ts:525` 用 `typeof` 判数 ⇒ 档案打出 `NaN月NaN日`。`compile`/`inspect`/`describe` 是**三份独立 switch**，建议抽共享 `parseLeaf` |
 | 23 | **无 `test` 脚本、无 CI** | `package.json` 没有 `test`；仓库根无任何 CI 配置；67 个回归靠手工 `npx ts-node` 跑。且 64/65/67/69 依赖 `dist/bundle.js` ⇒ 测的是**上一次构建产物** |
-| 24 | **`tsconfig` 没开 `strict`** | 无 `strictNullChecks` ⇒ 以下问题编译期全不可见（本次 P0-6 的类型收窄就因此踩了坑）。`scripts/` 与 `_regress/` 也不在 `include` 里 |
-| 25 | **其余 P1/P2** | 见审查报告 §「P2 轻微」：死代码（`subEmitterConfig.ts` 361 行完全没接线、4 个 `dispose()` 零调用、`toNumber`/`toEnum`/`setVisible` 零调用）、监听器泄漏（`bgmPlayer.armUnlock` 重复累积、`settingsPanel` 的 flashTimer/drag 监听、`SpineAnimator` 无 dispose）、以及 `pointerTrail` / `ParticleAnimator` 的每帧分配 |
+| 24 | **`tsconfig` 没开 `strict`** | 无 `strictNullChecks` ⇒ 一批「未判空就取属性」编译期不可见。`scripts/` 与 `_regress/` 也不在 `include` 里。2026-12-17 用 `--strictNullChecks` 试跑约 61 条（多为 `= null` 初始化与 `undefined` 属性访问），仍未开工 |
+| 25 | **其余 P1/P2** | 见审查报告 §「P2 轻微」：死代码（`subEmitterConfig.ts` 361 行完全没接线、4 个 `dispose()` 零调用、`toNumber`/`toEnum`/`setVisible` 零调用）、监听器泄漏（`bgmPlayer.armUnlock` 跨 dispose 未摘除——重复累积已随手补 `unlockArmed` 保护；`settingsPanel` 的 flashTimer/drag 监听、`SpineAnimator` 无 dispose）、以及 `pointerTrail` / `ParticleAnimator` 的每帧分配 |
 
 ### 0.2 遗留观察
 
-- ~~`_regress/93` 的 D3 FAIL~~ ⇒ **确认是既有失败**（HEAD 上也 FAIL），断言"touch 类条数 == 事件表 touch 类条数"与当前 config 数据不匹配，需按实际数据重算期望值
+- ~~`_regress/93` 的 D3 FAIL~~ ⇒ ✅ **2026-12-17 已修**：旧断言没带 `ctx.zone='hand'`，误把 `when.ctx.zone` 门控的 `custom:hold-hand` 也算进期望；现带 ctx 对照可达条数，同时把 E1 的空断言改为直判 `channelsOf(on:[])`（`93` 现 25 PASS）。
 - `packages/threejs-spine-3.8-runtime-es6` 子模块指针指向 `b160f53`（`perf(mesh): only flag needsUpdate…`），**该提交不在任何远端分支上** ⇒ 别人 clone 会 fetch 失败。要么推到自己的 fork 并改 `.gitmodules` 的 url，要么退回 `bd54703`
 
 ### 0.3 本地环境（2026-12-17 复核）
@@ -268,6 +259,37 @@ WE 是 `file://`。工程自己在 `voicePlayer.ts:102-108` 与 `eventValidate.t
   - 开启：从其他页面切回后，动画/语音/BGM 均从头开始，不残留旧字幕、旧语音或旧动作队列；
   - 关闭：与当前行为逐字一致（继续暂停位置恢复），暂停期间仍不出声/不动画；
   - 开关状态重启后保留，默认关闭。
+
+---
+
+### 1.11 2026-12-17 P1 缺陷落地记录（审查报告 P1-2 ~ P1-12，TODO #12–#22）
+
+> 全部为行为缺陷修复；每条都有回归断言。验证基线：`npx tsc --noEmit -p tsconfig.json` 0 错误、`npm run build` 成功、纯函数回归（66 / 82–113 等）全绿。
+
+| TODO# / 审查号 | 修复结果 | 回归 |
+|---|---|---|
+| #12 / P1-2 | `settingsPanel.fitPanelScale` / `disclaimer.fitContent` / `archive.fitContent` 三处同构修复：写 `--wb-ui-s` 的判据改为「实际要写入的 `s * localK`」与 `appliedScale` 比较，循环内外各落一次 ⇒ `K_MIN` 触底后全局缩放变更不再冻结 | `_regress/111` A 段 |
+| #13 / P1-3 | `settingsPanel.ts` 抽出 `gapSliderToMs/gapMsToSlider`、`standbySliderToSec/standbySecToSlider`、`formatStandbySec`；读数由滑块当前格反算，`syncFromDraft` 把网格值回写 `draft`；待机滑块改为 0–300s 分段刻度（0–60s 每格 1s、其后每格 6s，默认 25s / 30s 可精确表达，支持 0s 立即触发） | `_regress/111` B/C 段 |
+| #14 / P1-4 | `touch.ts`：动作计数与 `onAction` 统一进 `fireStarted()` —— 排队项等 Spine `listener.start`（真正开播）才回调/计数，开播前被 dispose/覆盖的永不回调；无排队前驱（叠加模式/空轨）仍同步回调。`manual` 改为 `trigger(entry, source, manual?)` → `ActionPlayPayload.manual` 随动作保存，`index.ts` 不再用一次性 `nextCommitIsManual`（防止延后开播时串标记/泄漏给自动事件） | `_regress/112` A 段、`105` G 段、`60` |
+| #15 / P1-5 | `touch.ts` 交接窗口保护放宽到所有 `source`（greet/standby/touch 一视同仁，窗口内返回 false 不记账不出字幕）；`idleSequence.ts` 序列 gap 推进定时器在 `track0.next != null` 时让位（不 `setAnimation` 丢弃已排动作），等动作完成后经 `onActionFinished → resume()` 继续 | `_regress/112` B 段、`60` |
+| #16 / P1-6 | 新增纯模块 `src/eventPool.ts`：`isKindPoolEntry` / `poolOfKind` 统一判据 `enabled !== false && kind && on 非空`，`index.ts` 的池（`hasChat` / `poolSize` / 全 weight:0 告警）与档案/漏斗同口径 | `_regress/112` C 段 |
+| #17 / P1-7 | `initScene.ts` 抽出纯函数 `computeFitBase()`：无可用 `texture` 层时 `base.z` 回退到设计深度 `-|height|/(2·tan(fovDesign/2))`（`bottom=0`）；`halfH`/`camY`/`halfHD` 保持有限。`FitResult.noTextureBase` + `warn()` 单独说明「无 texture 底色层/相机设计深度兜底」，不再混进泛泛露黑 | `_regress/113` A 段 |
+| #18 / P1-8 | `bgmPlayer.ts` 新增 `suspended` 闸门：暂停期间 `start()` 只记意图不创建元素/不 `play()`，`resume()` 从头起播；`audioMaster.ts` 创建时读取 `wePauseSignal.isPaused()` 与 `document.hidden`（两路合成：任一为真即暂停，visibility 不覆盖宿主暂停）；`wePauseSignal.ts` 新增 `armPauseSignal()` 提前安装（`index.ts` 模块顶层调用）且 `subscribePause()` 订阅时回放当前态；`armUnlock` 交互解锁改为走 `start()` 并防止重复挂监听 | `_regress/113` B/C 段、`66` |
+| #19 / P1-9 | `bgmPlayer.ts` 照 `voicePlayer` 三条口径补 `ended`：`ensure()` 挂 `ended` 监听清 `wasPlaying`，`atEnd()`（`ended` 或 `currentTime >= duration - 0.05`）在 `pause()` / `resume()` 双重判断，`loop:false` 自然播完后恢复不再从 0 重播 | `_regress/113` B4 段 |
+| #20 / P1-10 | `eventsFile.ts`：行注释同时认 `\n` 与 `\r`；扫描器通过可选 `StripJsonCommentsDetail` 记录未闭合块注释起点，`parseEventsFile` 直接报「块注释未闭合（起始第 N 行 第 M 列）」；`lineColAt` 支持 `\n`/纯 `\r`/`\r\n`（CRLF 只算一次）；`JSON.parse` 无 `position` 时报错位置退化为 `cleaned.length` | `_regress/91` A9/A10/C9–C11 |
+| #21 / P1-11 | `conditions.ts` 统一 `time.start === end` = 全天：`inspectCondition` 不再报非法、`compileCondition` 恒真、`describeCondition` 输出 `时段 全天`；`config.type.ts` 注释同步四处同口径；`_regress/85` A4 改为钉一致性 | `_regress/85` A4/A5 |
+| #22 / P1-12 | `conditions.ts` 抽出 `parseTimeLeaf` / `parseCalendarLeaf` / `parseCtxLeaf` 供 compile/inspect/describe 共用；`month/day/weekday/idleMs` 加 `Number.isFinite` / 整数校验，坏日历/上下文不再打出 `NaN月NaN日`；**行为明确化**：非法 `calendar`/`ctx` 求值改为恒假（与 `dates` 同口径），非法 `time` 保持原有 fail-open 恒真 | `_regress/85` G 段/A5、`88`/`90` |
+
+**同批顺手**：`_regress/93` 的 D3 失败按实际数据修正（补 `ctx.zone='hand'` 对照可达条数）；E1 的空断言改为直判 `channelsOf(on: [])`。
+
+**2026-12-17 二次复核补修（对照外部审查意见逐条核实）**：
+
+- `ParticleAnimator.spawn()`：出生帧剩余时间 `spawnAge >= life` 的短寿命粒子不再入列（此前会在帧末已到期后仍被模拟/渲染一帧；dt 上限 1/3s、最短寿命 0.05s 可达）。仍走完全部构造/随机抽签以保持 RNG 序列不变。`_regress/107` [8a]。
+- `ParticleAnimator.step()` 连续发射改为按本帧有效区间交集积分：`startDelay` 在帧中途结束时只算 delay 之后的段；`looping=false` 帧跨过 cycle 终点时只算到 cycle 终点（此前整帧按 `emitTime < cycle` 开关会多算/漏算）。常规 `startDelay=0`/`looping=true` 走 fullFrame 快速路径，逐位不变。`_regress/107` [8b]/[8c]。
+- `bgmPlayer`：`resume()` 的 `play()` 被拒改走统一 `onPlayRejected`（暂停期间延迟起播后再被自动播放策略拒绝时，补挂 `armUnlock` 交互重试，不再永久静音）；`atEnd()` ε 从 50ms 收紧到 1ms 并排除 `loop:true`（距结束不足 50ms 暂停不再丢剩余片段/不误判 ended；循环 BGM 暂停不再跳过 `pause()`）；`pause()` 在 `ended` 但未暂停的异常态仍确保 pause。`voicePlayer.atEnd()` 同口径收紧 ε / 排除 loop，并在 `pause()` 时确保暂停。`_regress/113` B6–B8。
+- 回归加强：`_regress/109` 改为 `looping:false` + 读取**寿命末前一帧的旧粒子**（断言 `age≈19.98s` 且 rot 回到起始角，避免读到同帧替换的新粒子）；`_regress/111` 改为派发真实 `window resize` → 各模块监听 → rAF → fitContent 链路；`_regress/112` A 段补 `manual=true` 随排队动作传到开播载荷（记账见 `105` G 段）；`initScene.calc()` 的取景几何抽成纯函数 `computeFitView()`，`_regress/113` 直接调用生产函数而非重抄公式。
+
+> 未开工的 P1 只剩 #23（`npm test`/CI）、#24（strictNullChecks + `scripts/` 类型检查）、#25（其余 P2 清理），见 §0.1。
 
 ---
 

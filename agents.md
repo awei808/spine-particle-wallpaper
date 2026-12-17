@@ -39,6 +39,9 @@ src/
                     THE ONLY event source since 2026-10-19 — no fallback to config.
                     Comment stripping is offset-preserving so parse errors report the real
                     file's line:column
+  eventPool.ts      * Shared `kind` pool eligibility (`enabled !== false` + kind + `on`
+                    non-empty). Used by index.ts so pool counts / `hasChat` / weight:0
+                    warning match archive.ts and eventScheduler.collectCandidates.
   eventOverrides.ts * Per-user event SWITCHES (localStorage `wb.events.state.v1`:
                     `{enabled: {key: boolean}}`). `applyEventState` is the only merge point and
                     must run BEFORE normalize. It NEVER creates/edits/deletes an event
@@ -92,7 +95,10 @@ src/
   uiScale.ts        Panel scaling
   archive.ts        Archive panel
   disclaimer.ts     Disclaimer dialog
-  wePauseSignal.ts  * Single installation point for WE `setPaused`
+  wePauseSignal.ts  * Single installation point for WE `setPaused`; `armPauseSignal()`
+                    (called at index.ts module top-level) installs/records it before
+                    `createAudioMaster()` so an early `setPaused(true)` is not lost.
+                    `subscribePause()` replays the current paused state on subscribe.
   idleSequence.ts   Ambient action sequence
   probe.ts / probeHud.ts  Debug probe + HUD (__WB_DIALOGUE__ / __WB_FX__ snapshot APIs)
   animator/         texture / spine / video / particle layer animators
@@ -352,7 +358,9 @@ Other config knobs (meshes, layers, `minAspect` / `maxAspect`, `dpr: "auto"`, pa
    assignment + reference counting so multiple subscribers can't clobber each other. Add new
    pause subscribers via `subscribePause()`, never by reassigning the handler. The wallpaper
    must create an empty `window.wallpaperPropertyListener` object itself before anything
-   subscribes.
+   subscribes. `armPauseSignal()` runs at `index.ts` module top-level so an early
+   `setPaused(true)` is recorded before `createAudioMaster()` exists; `subscribePause`
+   replays the current state on subscribe. `audioMaster` also reads `document.hidden`.
 3. **`initScene.ts` is the single source of truth for framing/aspect fitting.** Visible width
    at design aspect is locked to the bottom-most (`z` smallest) texture layer; `fov` does NOT
    change it. To reframe, **move the mesh's `y`, not the FOV** — changing FOV shifts every
