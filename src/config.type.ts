@@ -2562,9 +2562,12 @@ export type ParticleMeshConfig = MeshConfig & {
     /**
      * 0 View / 1 World / 2 Local / 3 Facing / 4 Velocity。缺省 0。
      *
-     * ★ 前四档在本引擎相机（无 roll / 无俯角 / 无偏航）下**投影等价**：四者都落到
-     *   "屏幕对齐"，而节点自身的旋角早已由 `nodeRotZ` 折进 `p.localRot`。
-     * ★ `4` Velocity 是唯一有实感的档：粒子基准朝向 = 该粒子**速度方向**的屏幕角。
+     * ★ 在本引擎相机（无 roll / 无俯角 / 无偏航）下 View / World / Facing 三档落到
+     *   "屏幕对齐"；**`2` Local 不是**：官方定义 *"aligned to the Transform component
+     *   of their GameObject"* ⇒ 图元朝向还要叠上发射器节点绕 Z 的旋角 `nodeRotZ`
+     *   （`ParticleAnimator` 用 `rAlignLocal` 消费；S9 `yun` 的 `nodeRotZ=-15.912°`
+     *   即此档）。`p.localRot` 只管形状采样 / 局部速度，不能代替渲染朝向。
+     * ★ `4` Velocity：粒子基准朝向 = 该粒子**速度方向**的屏幕角。
      */
     alignment?: number;
     /**
@@ -2663,17 +2666,24 @@ export type ParticleMeshConfig = MeshConfig & {
      * shader 顶点里的公式是 `texUV = _offon·(in_TEXCOORD1 − _UV_t·t) + _UV_t·t + in_TEXCOORD0`，
      * `_UV_t = 0` 时退化成 `texUV = _offon·in_TEXCOORD1 + in_TEXCOORD0`。
      * 实测 8 个材质里**只有 yun 非零（x = −0.008）**，其余 7 个是模板值 0。
-     * 当前实现里"云靠噪声轻飘"是近似，应改成这个准确的 UV 漂移。
+     *
+     * 实现（`ParticleAnimator.buildGeometry`）：`du = driftX * systemTime`，与
+     * `uv.enabled` **无关** —— `_UV_t` 是材质属性，UV 模块关闭（yun 就是这样）时
+     * shader 仍然做 `_UV_t·t + in_TEXCOORD0`。`_mask` 的 UV 不随之移动（`_UV_t.zw=0`）。
+     * ⚠️ 无限漂移会把贴图卷过四边；本贴图不可平铺 ⇒ 重复周期边界会出现硬接缝。
      */
     driftX: number;
     driftY: number;
     /**
-     * 贴图 wrap 模式。**这是工程侧的适配决定，不是游戏常数** —— UnityPy 读这两张
-     * 贴图时 `wrapMode` 返回 None（未暴露），故只能按"该贴图是否需要平铺"来定：
-     *   · `clamp`（默认）：`saoguang` 的两张贴图边缘**全黑**（实测左右/上下边差 0.00），
-     *     `texUV.x` 虽会落到 [−0.30, 1.30]，Clamp 与 Repeat 视觉差异极小 ⇒ 按规格取 Clamp。
-     *   · `repeat`：**yun 必须用它** —— `_UV_t.x = −0.008` × 1000 s 寿命 ⇒ UV 走 8 个周期，
-     *     而 `FX_cf_yun011` 左右边缘差 29.98（**不可平铺**），Clamp 会在边缘拉出长条。
+     * 贴图 wrap 模式（工程侧字段；Unity 的 `Texture2D.m_TextureSettings.m_WrapU/V`：
+     * 0=Repeat、1=Clamp）。
+     *   · `clamp`（默认）：`saoguang` 的两张贴图边缘全黑（实测左右/上下边差 0.00），
+     *     `texUV.x` 虽会落到 [−0.30, 1.30]，Clamp 与 Repeat 视觉差异极小 ⇒ 取 Clamp。
+     *   · `repeat`：`FX_cf_yun011` 原资产 `m_WrapU/V=0`（Repeat）；`_UV_t.x=-0.008`
+     *     × 1000 s 寿命会让 UV 走 8 个周期，而该贴图左右边缘差 29.98（**不可平铺**）
+     *     ⇒ 周期性硬接缝是原资产数据本身的性质（不是适配开关引起的）。
+     *     ⚠️ S9 的 yun 原本位于设计画幅上方（原游戏屏幕外），壁纸若把它渲染进来
+     *     就会在画幅外/边缘看到这条云带及接缝 —— config 侧的处理见 demo S9 配置。
      */
     wrap: 'clamp' | 'repeat';
 

@@ -1340,6 +1340,17 @@ export class ParticleAnimator {
   private rRoll = true;
   /** `alignment === 4 (Velocity)`：粒子基准朝向取**速度方向**的屏幕角 */
   private rAlignVel = false;
+  /**
+   * `alignment === 2 (Local)`：粒子/网格朝向继承发射器节点的屏幕旋角 `nodeRotZ`。
+   *
+   * ★ 2026-12 新增（S9 yun）：`config.type.ts` 的旧注释把 View/World/Local/Facing 四档
+   *   说成"投影等价"，那只在节点旋角为 0 时成立。Unity 里 Local = "aligned to the
+   *   Transform component of their GameObject"（ParticleSystemRenderer.renderAlignment），
+   *   节点绕 Z 的旋角必须叠到图元朝向上；`p.localRot` 只服务于形状采样 / 局部速度，
+   *   渲染用的 `p.rot` 之前没有消费它 ⇒ yun（alignment=2、nodeRotZ=-15.912°）的网格
+   *   被画成轴对齐。缺省 `alignment=0 (View)` 不读该开关 ⇒ 既有工程逐位不变。
+   */
+  private rAlignLocal = false;
   /** Stretched：沿速度方向的长度系数（见 `config.type.ts` 逐字依据） */
   private rVelScale = 0;
   private rLenScale = 0;
@@ -1623,6 +1634,7 @@ export class ParticleAnimator {
       this.pvY = rd.pivot && isFinite(rd.pivot[1]) ? rd.pivot[1] : 0;
       this.rRoll = rd.allowRoll !== false;
       this.rAlignVel = rd.alignment === 4;
+      this.rAlignLocal = rd.alignment === 2;
       this.rVelScale = isFinite(rd.velocityScale as number)
         ? (rd.velocityScale as number)
         : 0;
@@ -1978,7 +1990,10 @@ export class ParticleAnimator {
     const rotDeg =
       -(this.cabinMode === 'game'
         ? 0
-        : spawnValue(c.startRotation, r) / DEG2RAD) + this.spriteTiltDeg;
+        : spawnValue(c.startRotation, r) / DEG2RAD) +
+      this.spriteTiltDeg +
+      /* Local 对齐：节点绕 Z 的旋角并入图元朝向（对齐 Unity 的 transform.rotation * particle） */
+      (this.rAlignLocal ? c.nodeRotZ : 0);
 
     const p: Particle = {
       x: 0,

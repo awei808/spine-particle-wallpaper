@@ -1,0 +1,347 @@
+/**
+ * 108 · 回归：**Local 对齐（alignment=2）消费 nodeRotZ** + **S9 屏幕外云层不再被画出来**
+ *
+ * ## 背景（Bug 2：S9 盛夏游乐场 · yun 云层）
+ *
+ * 1. `Asuna_S9_Background` 的 `Layer_01/FX/Effect/yun` 在原游戏里是**设计画幅之外**的
+ *    上层云带（prefab 中心 y=432 > 画幅顶，且 RenderMode=Mesh + FX_Model_ZC_Plane13
+ *    + startSize 21×7 + localScale 7.87）；原游戏可见范围内只露到贴图底部
+ *    v≈0..0.03 的全透明区 ⇒ 屏幕上没有云。壁纸的 `fitAspect:"width"` 在 16:9/16:10
+ *    会把纵向可见范围放大到设计画幅之外，于是这条云带被画进标题栏上方区域；
+ *    若还带着 `renderer.mesh`，它从设计画幅顶部一直铺到摩天轮旁，其网格右边缘
+ *    （设计 x≈1329/1700）正好落在摩天轮区域，`_UV_t.x=-0.008` 把贴图滚到网格边
+ *    时（且 FX_cf_yun011 左右边不连续、Repeat 回卷）就会出现"云飘到摩天轮旁硬切
+ *    消失"。原游戏看不到它 ⇒ S9 配置直接不再包含这个屏幕外系统（两份配置同步）。
+ * 2. 引擎侧真 bug：prefab 给 yun 标了 `renderer.alignment = 2 (Local)` 且节点
+ *    `nodeRotZ = -15.912°`；旧实现的 `p.rot` 只取 `startRotation`（+ tilt），
+ *    把 Local 当成 View 处理（注释误称前四档投影等价）。Unity 的 Local 语义是
+ *    *"aligned to the Transform component"* ⇒ 图元朝向必须叠上 `nodeRotZ`。
+ *    这里用合成三角网格钉住方向（View/World 不受影响，Local 叠加；Velocity 不变）。
+ * 3. 顺带钉住 `_UV_t` 漂移语义：`uv.enabled=false` 时仍按 shader 公式
+ *    `texUV = _UV_t·t + in_TEXCOORD0` 漂移（yun 的 uv 模块本来就是关的），
+ *    `uv.wrap='repeat'` 时贴图设为 RepeatWrapping。
+ *
+ * ## 用法
+ *
+ *   cd <仓库根目录>
+ *   npx ts-node --transpile-only _regress/108_回归_局部对齐与云层隐藏.ts
+ */
+
+import * as fs from 'fs';
+import * as path from 'path';
+
+const ROOT = path.join(__dirname, '..');
+const NodeModule: any = require('module');
+const origResolve: any = NodeModule._resolveFilename;
+NodeModule._resolveFilename = function (
+  request: any,
+  parent: any,
+  isMain: any,
+  options: any
+) {
+  if (typeof request === 'string' && request.startsWith('@src/')) {
+    request = path.join(ROOT, 'src', request.slice('@src/'.length));
+  }
+  return origResolve.call(this, request, parent, isMain, options);
+};
+
+/* eslint-disable @typescript-eslint/no-var-requires */
+const THREE = require('three');
+const { ParticleAnimator } = require(path.join(
+  ROOT,
+  'src',
+  'animator',
+  'ParticleAnimator'
+));
+
+/* ── 断言框架 ───────────────────────────────────────────────────────────── */
+let pass = 0;
+let fail = 0;
+function chk(label: string, cond: boolean, detail?: string) {
+  if (cond) {
+    pass++;
+  } else {
+    fail++;
+  }
+  console.log(
+    `   [${cond ? 'OK  ' : '★!  '}] ${label}${detail ? '   ' + detail : ''}`
+  );
+}
+const near = (a: number, b: number, eps = 1e-4) => Math.abs(a - b) <= eps;
+const K = (a: number) => ({ mode: 0, a, b: a });
+
+const REAL_CFG = path.join(
+  ROOT,
+  'demo',
+  'S9_盛夏游乐场',
+  'assets',
+  'config.json'
+);
+const PUB_CFG = path.join(ROOT, 'public', 'assets', 'config.json');
+
+function loadJsonc(fn: string): any {
+  let s = fs.readFileSync(fn, 'utf8').replace(/^\uFEFF/, '');
+  s = s.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '');
+  s = s.replace(/,\s*([}\]])/g, '$1');
+  return JSON.parse(s);
+}
+
+/** 干净基底：单粒子、无形状（粒子固定在原点）、尺寸 100×100（世界单位=prefab） */
+function makeBase(): any {
+  return {
+    type: 'particle',
+    name: 't108',
+    textureFileName: 'FX_cf_yun011.png',
+    maskFileName: null,
+    blend: 'normal',
+    alphe: 1,
+    startColor: [1, 1, 1, 1],
+    unitScale: 1,
+    localScale: 1,
+    sizeScale: 1,
+    startDelay: 0,
+    nodeRotZ: 0,
+    emitDir: [1, 0],
+    cycleSec: 1,
+    maxNumParticles: 1,
+    prewarm: false,
+    looping: false,
+    autoplay: true,
+    startLifetime: K(1e6),
+    startSpeed: K(0),
+    startSize: K(100),
+    startSizeY: K(100),
+    startSizeZ: K(1),
+    size3D: false,
+    startRotation: K(0),
+    rotationEnabled: false,
+    rotationCurve: K(0),
+    velocity: { enabled: false, x: K(0), y: K(0), speedModifier: 1 },
+    sizeModule: { enabled: false, curve: K(1) },
+    colorModule: { enabled: false, alphaKeys: [], alphaSource: 'constant' },
+    uv: {
+      enabled: false,
+      tilesX: 1,
+      tilesY: 1,
+      cycles: 1,
+      animationType: 0,
+      frameOverTime: null,
+      driftX: 0,
+      driftY: 0,
+      wrap: 'clamp',
+    },
+    customData: {
+      enabled: false,
+      offon: 0,
+      curve: K(0),
+    },
+    emission: { rateOverTime: K(0), bursts: [{ time: 0, count: K(1) }] },
+    shape: {
+      enabled: false,
+      type: 4,
+      angle: 25,
+      radius: 1,
+      length: 5,
+      radiusThickness: 1,
+      arc: 360,
+      arcMode: 0,
+    },
+    clamp: { enabled: false, dampen: 0, magnitude: K(1) },
+    noise: {
+      enabled: false,
+      strength: 0,
+      frequency: 0,
+      damping: true,
+      quality: 1,
+      positionAmount: 0,
+      gain: 0,
+    },
+    scale: 1,
+    position: { x: 0, y: 0, z: -1000 },
+    groupRotation: null,
+  };
+}
+
+function run(cfg: any, steps = 1, dt = 0.05) {
+  const a: any = new ParticleAnimator(cfg, new THREE.Texture());
+  for (let i = 0; i < steps; i++) {
+    a.update(dt);
+  }
+  const pos = a.geometry.getAttribute('position').array as Float32Array;
+  const uvv = a.geometry.getAttribute('uv').array as Float32Array;
+  const cnt = a.geometry.drawRange.count;
+  const vs: number[][] = [];
+  for (let i = 0; i < Math.min(cnt, 6); i++) {
+    vs.push([pos[i * 3], pos[i * 3 + 1]]);
+  }
+  return { anim: a, cnt, vs, uv0: cnt > 0 ? [uvv[0], uvv[1]] : null };
+}
+
+function main() {
+  console.log('='.repeat(78));
+  console.log(
+    '108 · Local 对齐（nodeRotZ） + S9 屏幕外云层隐藏 + _UV_t 漂移语义'
+  );
+  console.log('='.repeat(78));
+
+  /* ── ① Local 对齐：三角网格 [0,0]-[1,0]-[0,1]，nodeRotZ=-90° ── */
+  console.log('');
+  console.log('[1] renderer.alignment = 2 (Local) 应用节点旋角 nodeRotZ');
+
+  const TRI = {
+    positions: [0, 0, 1, 0, 0, 1],
+    uv0: [0, 0, 1, 0, 0, 1],
+    indices: [0, 1, 2],
+  };
+
+  const mk = (alignment: number, nodeRotZ: number) => {
+    const c = makeBase();
+    c.nodeRotZ = nodeRotZ;
+    c.renderer = { renderMode: 4, mesh: TRI, alignment };
+    return c;
+  };
+
+  const R0 = run(mk(0, -90));
+  chk(
+    'alignment=0 (View)：nodeRotZ=-90° 不影响朝向（顶点1 仍在 +X）',
+    R0.cnt === 3 && near(R0.vs[1][0], 100, 1e-3) && near(R0.vs[1][1], 0, 1e-3),
+    `v1=(${R0.vs[1][0]}, ${R0.vs[1][1]})`
+  );
+
+  const R2 = run(mk(2, -90));
+  chk(
+    'alignment=2 (Local)：nodeRotZ=-90° ⇒ 顶点1 由 +X 转到 −Y',
+    R2.cnt === 3 && near(R2.vs[1][0], 0, 1e-3) && near(R2.vs[1][1], -100, 1e-3),
+    `v1=(${R2.vs[1][0]}, ${R2.vs[1][1]})`
+  );
+  chk(
+    'alignment=2 (Local)：顶点2 (0,1) 由 +Y 转到 +X',
+    near(R2.vs[2][0], 100, 1e-3) && near(R2.vs[2][1], 0, 1e-3),
+    `v2=(${R2.vs[2][0]}, ${R2.vs[2][1]})`
+  );
+
+  const R2z = run(mk(2, 0));
+  chk(
+    'alignment=2 且 nodeRotZ=0 ⇒ 与 alignment=0 逐位相同（零回归）',
+    R2z.vs.every(
+      (v: number[], i: number) => v[0] === R0.vs[i][0] && v[1] === R0.vs[i][1]
+    )
+  );
+
+  const R1 = run(mk(1, -90));
+  chk(
+    'alignment=1 (World)：nodeRotZ=-90° 不旋转（仅 Local 档消费）',
+    near(R1.vs[1][0], 100, 1e-3) && near(R1.vs[1][1], 0, 1e-3)
+  );
+
+  // 非网格（quad）的 Local 对齐也应旋转：StartSizeX 200 / Y 100，rotZ=-90 → 宽100 高200
+  const Q = makeBase();
+  Q.nodeRotZ = -90;
+  Q.startSize = K(200);
+  Q.startSizeY = K(100);
+  Q.size3D = true;
+  Q.renderer = { renderMode: 0, alignment: 2 };
+  const RQ = run(Q);
+  let qx0 = Infinity,
+    qx1 = -Infinity,
+    qy0 = Infinity,
+    qy1 = -Infinity;
+  for (const v of RQ.vs) {
+    qx0 = Math.min(qx0, v[0]);
+    qx1 = Math.max(qx1, v[0]);
+    qy0 = Math.min(qy0, v[1]);
+    qy1 = Math.max(qy1, v[1]);
+  }
+  chk(
+    'billboard + Local：200×100 的 quad 转 90° 后包围盒 100×200',
+    near(qx1 - qx0, 100, 1e-3) && near(qy1 - qy0, 200, 1e-3),
+    `w=${qx1 - qx0} h=${qy1 - qy0}`
+  );
+
+  /* ── ② _UV_t 漂移：uv.enabled=false 也生效；repeat 设 RepeatWrapping ── */
+  console.log('');
+  console.log('[2] _UV_t 漂移（shader 公式：texUV = _UV_t·t + in_TEXCOORD0）');
+  const UV = makeBase();
+  UV.uv = {
+    enabled: false,
+    tilesX: 1,
+    tilesY: 1,
+    cycles: 1,
+    animationType: 0,
+    frameOverTime: null,
+    driftX: -0.008,
+    driftY: 0,
+    wrap: 'repeat',
+  };
+  const dt = 1 / 3;
+  const steps = 15; // t = 5 s
+  const RUV = run(UV, steps, dt);
+  const t = steps * dt;
+  chk(
+    'uv.enabled=false + driftX=-0.008 ⇒ 顶点0 的 u = -0.008·t（≠0）',
+    !!RUV.uv0 && near(RUV.uv0[0], -0.008 * t, 1e-5),
+    `u=${RUV.uv0 && RUV.uv0[0]} 期望=${-0.008 * t}`
+  );
+  chk('driftY=0 ⇒ v 不变（仍为 0）', !!RUV.uv0 && near(RUV.uv0[1], 0, 1e-6));
+  const mat = RUV.anim.mesh.material;
+  const map = mat.uniforms.uMap.value;
+  chk(
+    'uv.wrap=repeat ⇒ 贴图 wrapS/wrapT = RepeatWrapping',
+    map.wrapS === THREE.RepeatWrapping && map.wrapT === THREE.RepeatWrapping
+  );
+
+  const UVc = JSON.parse(JSON.stringify(UV));
+  UVc.uv.wrap = 'clamp';
+  const RUVc = run(UVc, 1, dt);
+  const mapC = RUVc.anim.mesh.material.uniforms.uMap.value;
+  chk(
+    'uv.wrap=clamp ⇒ ClampToEdgeWrapping',
+    mapC.wrapS === THREE.ClampToEdgeWrapping &&
+      mapC.wrapT === THREE.ClampToEdgeWrapping
+  );
+
+  /* ── ③ S9 配置：屏幕外 yun 不再出现在两份配置里 ── */
+  console.log('');
+  console.log('[3] S9 配置：移除屏幕外云层 yun（原游戏屏幕上看不到）');
+  const cfgs: Array<[string, string]> = [];
+  if (fs.existsSync(REAL_CFG)) cfgs.push(['demo (tracked)', REAL_CFG]);
+  if (fs.existsSync(PUB_CFG)) cfgs.push(['public', PUB_CFG]);
+  chk('找到至少一份 S9 配置', cfgs.length > 0);
+  for (const [label, fn] of cfgs) {
+    const c = loadJsonc(fn);
+    const ps: any[] = (c.meshes || []).filter(
+      (m: any) => m.type === 'particle'
+    );
+    const yun = ps.find((m: any) => m.name === 'yun');
+    chk(`${label}: 不含 yun 粒子（屏幕外云层已移除）`, !yun);
+    chk(
+      `${label}: 其余 7 组粒子仍在`,
+      ['qiqiu', 'niao', 'motianl', 'chexiang', 'star', 'saoguang'].every((n) =>
+        ps.some(
+          (m: any) =>
+            m.name === n || (n === 'chexiang' && m.name === 'chexiang (1)')
+        )
+      ),
+      ps.map((m: any) => m.name).join(',')
+    );
+    chk(
+      `${label}: 其余粒子组 driftX/driftY 均 0（无云层残留漂移）`,
+      ps.every(
+        (m: any) =>
+          !m.uv ||
+          ((!m.uv.driftX || m.uv.driftX === 0) &&
+            (!m.uv.driftY || m.uv.driftY === 0))
+      )
+    );
+  }
+
+  console.log('');
+  console.log('─'.repeat(78));
+  console.log(`   结果：${pass} 通过 / ${fail} 失败`);
+  console.log('─'.repeat(78));
+  if (fail > 0) {
+    process.exit(1);
+  }
+}
+
+main();
