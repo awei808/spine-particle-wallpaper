@@ -1010,6 +1010,32 @@ type Particle = {
   vy: number;
   age: number;
   life: number;
+  /**
+   * 出生时刻（**系统时钟**秒，`systemTime` 的同一条时间轴）。
+   *
+   * ★ burst 记为调度时刻 `startDelay + base + b.time`（不是"发现它的那一帧的 systemTime"），
+   *   rateOverTime 记为帧内发射时刻 `prevSystemTime + tCross`。
+   *
+   * ★ 为什么每帧用 `age = systemTime − birthTime` 重算、而不是 `age += dt` 累加
+   *   （2026-12 修 S9 的 3000 s 边界复现）：两套浮点累加各自舍入，跑几十分钟后
+   *   `age` 会比 `systemTime` 慢 ~1e-9 s —— 恰好让「lifetime = N·cycle」的旧粒子在
+   *   周期边界那一帧被判"还活着"，burst 被占坑拒绝，再等下一周期（又是 ~1 s 空窗）。
+   *   从同一条系统时钟相减不会积累误差：`systemTime` 跨过 `birthTime + life` 的那一帧
+   *   必然判死，且与周期边界判定用的是同一个 `systemTime`。
+   */
+  birthTime: number;
+  /**
+   * 本帧模拟该粒子用的时间步长（秒）。
+   *
+   * 出生那一帧 = 自**发射时刻**到本帧末尾的剩余时间（`≤ dt`；见 `spawn()` 的
+   * `spawnAge`），之后恒为 `dt`。由 `step()` 的 §4 读取后复位为 `dt`。
+   *
+   * ★ 为什么不能直接用全局 `dt`（2026-12 修）：发射发生在一帧的**内部**——burst 在
+   *   `base + b.time` 时刻、rateOverTime 在发射计数跨整数的时刻。若新生粒子拿整帧
+   *   `dt` 的年龄，它相对 `systemTime` 就提前了 `dt − rem`；若拿 0（D1 挪走老化后），
+   *   则永远落后一帧、边界上 `lifetime` 到期晚于周期 burst ⇒ 错过同帧替换、空一个周期。
+   */
+  simDt: number;
   /** 世界单位；已是"初始大小 × localScale × unitScale" */
   sizeX: number;
   sizeY: number;
@@ -1897,7 +1923,16 @@ export class ParticleAnimator {
 
   /* ── 发射 ────────────────────────────────────────────────────────────── */
 
-  private spawn(): void {
+  /**
+   * 生一颗粒子。
+   *
+   * @param spawnAge 发射时刻到**本帧末尾**的剩余时间（秒，`0 ≤ spawnAge ≤ dt`）。
+   *   它同时是该粒子出生帧的初始年龄与模拟步长（见 `Particle.simDt`）：
+   *   burst 在帧内 `base + b.time` 时刻发射、rateOverTime 在计数跨整数时刻发射，
+   *   两者都发生在帧中途 ⇒ 只应经历剩余的那一小段时间。
+   * @param birthTime 出生时刻（系统时钟秒；缺省按 `this.systemTime − spawnAge` 反推）。
+   */
+  private spawn(spawnAge = 0, birthTime = this.systemTime - spawnAge): void {
     const c = this.cfg;
     const r = this.rng;
     const u = c.unitScale;
@@ -1950,8 +1985,10 @@ export class ParticleAnimator {
       y: 0,
       vx: 0,
       vy: 0,
-      age: 0,
+      age: spawnAge,
       life,
+      birthTime,
+      simDt: spawnAge,
       // 最终显示尺寸 = 初始大小 × localScale × 世界换算 × 人工尺寸系数
       sizeX: sizeA * s * u * sizeK,
       sizeY: sizeB * s * u * sizeK,
@@ -2524,18 +2561,27 @@ export class ParticleAnimator {
     // ── 0) 寿命结算（2026-10-25，TODO §1.7 D1）：先回收本帧到期的粒子，**再**发射 ──
     /**
      * Unity 同帧语义是「先回收死亡粒子、再发射」——burst-only + 循环 +
-     * `lifetime ≥ cycleSec` 的系统（S6 hua01/hua02，`maxNumParticles = 1`）在周期边界上
-     * 「旧粒子恰好死亡、新 burst 恰好触发」，两件事**必须同帧完成**。
+     * `lifetime ≥ cycleSec` 的系统（S6 hua01/hua02、S9 motianl/chexiang，
+     * `maxNumParticles = 1` / 10）在周期边界上「旧粒子恰好死亡、新 burst 恰好触发」，
+     * 两件事**必须同帧完成**。
      * 旧实现把结算放在发射之后：新 burst 到达时旧粒子还占着坑 ⇒ 重发被
-     * `maxNumParticles` 拒绝 ⇒ 花消失整整一个周期（游戏侧全程连续，见 S6 实录）。
+     * `maxNumParticles` 拒绝 ⇒ 消失整整一个周期（游戏侧全程连续，见 S6 实录）。
      * S6 曾以「maxNumParticles +1」在生成器侧绕过，引擎修好后已撤（config 回资产值）。
-     * ⚠️ 对既有系统零观感变化：死亡判定与原先同一帧成立，只是从「发射后」挪到「发射前」
-     *   执行——被回收的粒子在 buildGeometry 之前就已移除，渲染结果逐位相同。
+     *
+     * ⚠️ 只把结算挪前还不够（2026-12）：D1 初版同时丢掉了新生粒子出生帧的老化，
+     *   使 `age` 比 `systemTime` 慢一帧 ⇒ 寿命边界到期晚于周期 burst，**依然空一个周期**
+     *   （S9 三个粒子组每 1000 s 一起消失 ~0.98 s）。发射时刻现在精确到帧内
+     *   （`spawnAge` / `Particle.simDt`），且年龄每帧由 `systemTime − birthTime` 重算
+     *   （`Particle.birthTime`，同时消除长跑浮点漂移导致的 3000 s 边界错位）。
+     *
+     * ★ `nextSystemTime` 只算一次：寿命判定（本节）与发射窗口/`systemTime` 推进（下一节）
+     *   必须看同一个数值。
      */
+    const nextSystemTime = this.systemTime + dt;
     const settled: Particle[] = [];
     for (let i = 0; i < this.particles.length; i++) {
       const p = this.particles[i];
-      p.age += dt;
+      p.age = nextSystemTime - p.birthTime;
       if (p.age >= p.life) {
         continue; // 消亡；Unity 里不会原地复活，等下一次发射
       }
@@ -2545,7 +2591,7 @@ export class ParticleAnimator {
 
     // ── 1) 系统时间 + burst ──
     const prevSystemTime = this.systemTime;
-    this.systemTime += dt;
+    this.systemTime = nextSystemTime;
     const cycle = Math.max(0.01, c.cycleSec);
     /**
      * `startDelay`（直读自 typetree 顶层，与 `lengthInSec` 同级）：
@@ -2586,12 +2632,18 @@ export class ParticleAnimator {
         this.burstFired[key] = true;
         const n = Math.max(0, Math.round(spawnValue(b.count, r)));
         this.batchCount = n;
+        /**
+         * ★ 帧内发射时刻 = `delay + base + b.time`（emit 时钟里的 `base + b.time`）
+         *   ⇒ 到本帧末尾的剩余时间 `emitTime − (base + b.time)`。
+         *   钳进 `[0, dt]` 防浮点越界（边界帧上该值应当恰好落在 [0, dt] 内）。
+         */
+        const rem = Math.max(0, Math.min(dt, emitTime - (base + b.time)));
         for (let i = 0; i < n; i++) {
           if (this.particles.length >= c.maxNumParticles) {
             break;
           }
           this.emittedInBatch = i;
-          this.spawn();
+          this.spawn(rem, delay + base + b.time);
         }
       }
     }
@@ -2616,16 +2668,27 @@ export class ParticleAnimator {
       emitTime >= 0 && emitTime < (this.looping ? Infinity : cycle);
     const rate = lifeMul(c.emission.rateOverTime, 0);
     if (rate > 0 && emitOpen) {
+      /**
+       * ★ 连续发射同样发生在帧内：`accBefore` 是上一帧留下的"小数发射量"，
+       *   本帧内第 k 次跨过整数发射计数发生在 `tCross = (k − accBefore) / rate`
+       *   秒处（从本帧起点算）⇒ 到帧末剩余 `dt − tCross`。以此作为新生粒子的
+       *   初始年龄与出生帧模拟步长，粒子时钟才与 `systemTime` 对齐。
+       */
+      const accBefore = this.emitAcc;
       this.emitAcc += rate * dt;
+      let emitted = 0;
       while (this.emitAcc >= 1) {
         this.emitAcc -= 1;
+        emitted++;
         if (this.particles.length >= c.maxNumParticles) {
           this.emitAcc = 0;
           break;
         }
         this.batchCount = 1;
         this.emittedInBatch = 0;
-        this.spawn();
+        const tCross = (emitted - accBefore) / rate;
+        const rem = Math.max(0, Math.min(dt, dt - tCross));
+        this.spawn(rem, prevSystemTime + tCross);
       }
     }
 
@@ -2642,6 +2705,12 @@ export class ParticleAnimator {
     for (let i = 0; i < this.particles.length; i++) {
       const p = this.particles[i];
       const pr = p.age / p.life;
+      /**
+       * 本帧该粒子的模拟步长：出生帧 = 发射后剩余时间，之后 = 全局 `dt`
+       * （读完立刻复位成 `dt`，故只会影响出生那一帧）。
+       */
+      const pdt = p.simDt;
+      p.simDt = dt;
 
       /**
        * 4.1 VelocityModule：给粒子**额外**叠加一个速度（不并进 p.vx，
@@ -2717,13 +2786,13 @@ export class ParticleAnimator {
         }
         if (this.nzSep) {
           /** `separateAxes`：官方 *"Control the strength … independently on each axis."* */
-          const k = c.noise.positionAmount * c.noise.gain * s * u * dt;
+          const k = c.noise.positionAmount * c.noise.gain * s * u * pdt;
           p.vx += nv.x * this.nzEffX * k;
           p.vy += nv.y * this.nzEffY * k;
         } else {
           /** 缺省支：**与 P4 之前一字不差**（`nzEffX` 此时恰等于原来的 `eff`） */
           const acc =
-            this.nzEffX * c.noise.positionAmount * c.noise.gain * s * u * dt;
+            this.nzEffX * c.noise.positionAmount * c.noise.gain * s * u * pdt;
           p.vx += nv.x * acc;
           p.vy += nv.y * acc;
         }
@@ -2736,7 +2805,7 @@ export class ParticleAnimator {
         if (this.nzRotOn) {
           p.nzRot = nv.z;
           const rAmt = lifeMulMix(c.noise.rotationAmount!, pr, p.vmix);
-          p.rot -= nv.z * this.nzEffX * rAmt * DEG2RAD * dt;
+          p.rot -= nv.z * this.nzEffX * rAmt * DEG2RAD * pdt;
         }
         /**
          * `sizeAmount` 的调制源 = **第 4 路标量场**（见 `noiseScalar`）。
@@ -2763,7 +2832,7 @@ export class ParticleAnimator {
        * ★ `gravAccY === 0` ⇒ 整段短路，其余系统逐位不变。
        */
       if (this.gravAccY !== 0) {
-        p.gvy += this.gravAccY * dt;
+        p.gvy += this.gravAccY * pdt;
       }
 
       /**
@@ -2779,10 +2848,10 @@ export class ParticleAnimator {
         const fax = lifeMulMix(fo.x, pr, p.vmix) * s * u;
         const fay = lifeMulMix(fo.y, pr, p.vmix) * s * u;
         const rf = this.folWorld ? null : rotVec(fax, fay, p.localRot);
-        p.vx += (rf ? rf.x : fax) * dt;
-        p.vy += (rf ? rf.y : fay) * dt;
+        p.vx += (rf ? rf.x : fax) * pdt;
+        p.vy += (rf ? rf.y : fay) * pdt;
         if (fo.z) {
-          p.vz += lifeMulMix(fo.z, pr, p.vmix) * s * u * dt;
+          p.vz += lifeMulMix(fo.z, pr, p.vmix) * s * u * pdt;
         }
       }
 
@@ -2794,9 +2863,9 @@ export class ParticleAnimator {
       );
 
       // 4.3 积分位置：先改速度、再积分（与 Unity 的模块顺序一致）
-      p.x += (p.vx + vvx) * dt;
-      p.y += (p.vy + vvy + p.gvy) * dt;
-      p.z += (p.vz + vvz) * dt;
+      p.x += (p.vx + vvx) * pdt;
+      p.y += (p.vy + vvy + p.gvy) * pdt;
+      p.z += (p.vz + vvz) * pdt;
 
       /**
        * 4.28 轨道 / 径向（P2，`VelocityModule.orbitalX/Y/Z` + `radial` + `orbitalOffset*`）。
@@ -2821,7 +2890,7 @@ export class ParticleAnimator {
           const L = Math.sqrt(rx * rx + ry * ry + rz * rz);
           if (L > 1e-5) {
             const k =
-              (lifeMulMix(c.velocity!.radial!, pr, p.vmix) * s * u * dt) / L;
+              (lifeMulMix(c.velocity!.radial!, pr, p.vmix) * s * u * pdt) / L;
             rx += rx * k;
             ry += ry * k;
             rz += rz * k;
@@ -2833,9 +2902,9 @@ export class ParticleAnimator {
             rx,
             ry,
             rz,
-            vo.orbitalX ? lifeMulMix(vo.orbitalX, pr, p.vmix) * dt : 0,
-            vo.orbitalY ? lifeMulMix(vo.orbitalY, pr, p.vmix) * dt : 0,
-            vo.orbitalZ ? lifeMulMix(vo.orbitalZ, pr, p.vmix) * dt : 0
+            vo.orbitalX ? lifeMulMix(vo.orbitalX, pr, p.vmix) * pdt : 0,
+            vo.orbitalY ? lifeMulMix(vo.orbitalY, pr, p.vmix) * pdt : 0,
+            vo.orbitalZ ? lifeMulMix(vo.orbitalZ, pr, p.vmix) * pdt : 0
           );
           rx = w[0];
           ry = w[1];
@@ -2857,8 +2926,8 @@ export class ParticleAnimator {
           pr,
           p.vmix
         );
-        p.x += mul * this.ivEvX * dt;
-        p.y += mul * this.ivEvY * dt;
+        p.x += mul * this.ivEvX * pdt;
+        p.y += mul * this.ivEvY * pdt;
       }
 
       /**
@@ -2877,7 +2946,7 @@ export class ParticleAnimator {
       if (c.clamp.enabled && p.clampLimit > 0) {
         const sp = Math.sqrt(p.vx * p.vx + p.vy * p.vy);
         if (sp > p.clampLimit && sp > 1e-6) {
-          const alpha = 1 - Math.exp(-60 * c.clamp.dampen * dt);
+          const alpha = 1 - Math.exp(-60 * c.clamp.dampen * pdt);
           const f = (sp + (p.clampLimit - sp) * alpha) / sp;
           p.vx *= f;
           p.vy *= f;
@@ -2902,7 +2971,7 @@ export class ParticleAnimator {
         );
       }
       if (spin !== 0) {
-        p.rot += spin * dt;
+        p.rot += spin * pdt;
       }
 
       /**
