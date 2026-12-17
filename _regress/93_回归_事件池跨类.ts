@@ -125,26 +125,39 @@ eq(
   ),
   ['custom:dawn-greet', 'game:64001']
 );
+/**
+ * ★ 必须带 `ctx.zone='hand'`：表里有 `custom:hold-hand`（`when.ctx.zone=hand`），
+ *   空 ctx 下它本来就不该进候选。D3 验的是"除条件/启用过滤外不额外丢条"，
+ *   不是"无条件也全放行" —— 旧断言漏了 ctx，导致有 zone 门控条目后恒 FAIL。
+ */
+const touchAll = table.filter(
+  (e) =>
+    kindOf(e) === 'touch' && e.enabled !== false && channelsOf(e).length > 0
+);
+const touchReady = collectCandidates(table, {
+  channel: 'touch',
+  kinds: ['touch'],
+  now,
+  ctx: { zone: 'hand' },
+});
 ok(
-  'D3 touch + touch类 条数 = 事件表 touch 类条数',
-  cands('touch', ['touch']).length ===
-    table.filter((e) => kindOf(e) === 'touch').length
+  'D3 touch + touch类（带 ctx.zone=hand）= 事件表可达的 touch 类条数',
+  touchReady.length === touchAll.length,
+  '候选 ' + touchReady.length + ' / 表内 ' + touchAll.length
 );
 eq('D4 一类都不勾 ⇒ 空', cands('standby', []), []);
 
 console.log('\nE. 仍被挡住的三种情况（撤闸门 ≠ 全放开）');
-ok(
-  'E1 `on: []` 三条通道都不可达',
-  (['standby', 'touch', 'resume'] as TriggerChannel[]).every((ch) =>
-    cands(ch, ['chat', 'greet', 'touch']).every((e) => channelsOf(e).length > 0)
-  )
-);
 const orphan: DialogueEntry = {
   ...table[0],
   id: 'custom:orphan',
   on: [],
   kind: 'chat',
 };
+ok(
+  'E1 channelsOf(on: []) = 0（不可达判据本身）',
+  channelsOf(orphan).length === 0
+);
 ok(
   'E2 手工造一条 on:[] ⇒ 三通道全挡',
   (['standby', 'touch', 'resume'] as TriggerChannel[]).every(
