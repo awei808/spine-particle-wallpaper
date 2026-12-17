@@ -328,6 +328,16 @@ export type ActionPlayPayload = {
   source: ActionSource;
   animation: string;
   entry: DialogueEntry | null;
+  /**
+   * 本次播放是否**手动触发**（调试面板 / `__WB_DIALOGUE__.trigger`）。
+   *
+   * ★ 2026-12-17（P1-4）：排队模式下 `onAction` 可能延后到动作**真正开播**
+   *   （`listener.start`）才回调，调用方**不能**再用"trigger 前置位、onAction 同步消费"
+   *   的一次性标记 —— 那会串给下一条动作（手动标记泄漏 ⇒ 自动事件也不涨配额）。
+   *   改为随本次播放一路带到实际回调：只有 `true` 时才写出本字段（省略 = 自动路径），
+   *   `index.ts` 的 `eventLog.commit(..., payload.manual === true)` 消费。
+   */
+  manual?: boolean;
 };
 
 export type TouchControllerOptions = {
@@ -415,7 +425,14 @@ export type TouchControllerOptions = {
   pick?: (zoneId: string) => DialogueEntry | null;
   /** 池大小（**仅用于 `snapshot().poolSize` 统计**，不参与播放判据） */
   poolSize?: number;
-  /** 每**真正开始**播一个动作都会回调（触摸 / 待机 / 问候），用于同步字幕 */
+  /**
+   * 每**真正开始**播一个动作都会回调（触摸 / 待机 / 问候），用于同步字幕。
+   *
+   * ★ 2026-12-17（P1-4）：排队模式下动作若排在当前常驻动作之后，
+   *   回调会延后到该动作**真正成为轨道当前项**（Spine `listener.start`）才触发；
+   *   从未开播就被 dispose / 覆盖的排队项不会回调。无排队前驱的立即路径
+   *   （叠加模式清轨后 `addAnimation` 直接 `setCurrent`）仍在 `trigger` 内同步回调。
+   */
   onAction?: (payload: ActionPlayPayload) => void;
 };
 
@@ -428,9 +445,18 @@ export type TouchController = {
    * 只在**完全空闲**时生效：不打断正在播的触摸动作（那是用户的点击结果，
    * 打断等于"点了却没反应"）。反过来，触摸**可以**打断待机/问候。
    *
-   * @returns 是否真的播了
+   * ★ `manual`（可选，缺省 `false`）：本次是否手动触发，原样透传到
+   *   `onAction` 的 `ActionPlayPayload.manual`（即使动作排队后延才开播也不丢、
+   *   不会与下一条动作混淆）。见该字段注释。
+   *
+   * @returns 是否真的播了（排进队列等待开播也返回 `true`；被闸门拒绝/交接保护挡住
+   *   返回 `false`，调用方据此决定要不要记账/报成功）
    */
-  trigger: (entry: DialogueEntry | null, source: ActionSource) => boolean;
+  trigger: (
+    entry: DialogueEntry | null,
+    source: ActionSource,
+    manual?: boolean
+  ) => boolean;
   /**
    * **调试用**：直接播**指定名字**的动画，**不带台词、不带语音**（2026-10-15）。
    *
@@ -613,10 +639,20 @@ export const createTouchController = (
    *   只存 `entry` —— 没配念白池时会退化成"随机挑动画名"（`playTouch` 的老分支），
    *   那种情况下 `entry` 是 `null`，动画名必须另外留住。
    */
-  type PendingAction = { animation: string; entry: DialogueEntry | null };
+  type PendingAction = {
+    animation: string;
+    entry: DialogueEntry | null;
+    /** 手动触发标记 —— 随待播动作一起保存，真正开播时原样交给 `onAction`（P1-4） */
+    manual: boolean;
+  };
   const pendingQueue: PendingAction[] = [];
   /** 待播的实际播放被推迟到一个宏任务里执行（避开 `AnimationState.update` 的重入）； dispose 时要撤 */
   let pendingTimer = 0;
+  /**
+   * 控制器已销毁。排队模式下动作可能已排在 track 0 队列里、销毁后仍会被 Spine 拉到当前项
+   * ⇒ `start` 回调要据此静默（销毁后不得再触发字幕/语音/记账）。P1-4 补。
+   */
+  let controllerDisposed = false;
 
   let firedCount = 0;
   let greetCount = 0;
@@ -777,7 +813,8 @@ export const createTouchController = (
   const playAction = (
     animationName: string,
     source: ActionSource,
-    entry: DialogueEntry | null
+    entry: DialogueEntry | null,
+    manual = false
   ): boolean => {
     if (!animationName) {
       return false;
@@ -825,6 +862,7 @@ export const createTouchController = (
 
     // loop = false：播一次就停；delay = 0：立即开始（排队模式下 delay 会被
     // `addAnimationWith` 改写成"上一条的剩余时长"，即等当前常驻动作播完再上）
+    const targetTrack = queueTrack === null ? TOUCH_TRACK : queueTrack;
     const trackEntry =
       queueTrack === null
         ? state.addAnimation(TOUCH_TRACK, animationName, false, 0)
@@ -857,18 +895,64 @@ export const createTouchController = (
       entry && typeof entry.pick?.priority === 'number'
         ? entry.pick.priority
         : 0;
-    if (source === 'touch') {
-      firedCount++;
-    } else if (source === 'greet') {
-      greetCount++;
-    } else {
-      standbyCount++;
-    }
+
+    /**
+     * ★★ 动作**真正开播**时的一次性通知闸（2026-12-17，P1-4）。
+     *
+     * ## 为什么不再在 `addAnimation` 之后同步回调
+     *
+     * 排队模式（`queueTrack !== null`）下 `addAnimation` 只是把动作**排到当前常驻动作
+     * 后面**，可能要等几秒（最长 greet 约 11s）才真正开始。改前在这里同步调 `onAction`
+     * ⇒ 点击瞬间就出字幕/放语音/`eventLog.commit` 扣配额，动作却还没登场。
+     *
+     * ## 现在的两条路径（必须只触发一次）
+     *
+     * - **无排队前驱**（叠加模式先 `clearTrack`，`addAnimation` 内部直接 `setCurrent`）：
+     *   Spine 的 `start` 在 `addAnimation` 返回**之前**就 drain 掉了（那时 listener 还没挂上）
+     *   ⇒ 下面用 `state.getCurrent(targetTrack) === trackEntry` 判定"已经是当前项"，
+     *     当场调用 `fireStarted()`，保持 `trigger()` 后的同步可观测性（`_regress/68` 等）。
+     * - **排在队尾**（`getCurrent !== trackEntry`）：由 `listener.start` 在 Spine
+     *   把它切换为当前项时调用 `fireStarted()`。若它在开播前被 `dispose`/覆盖
+     *   （例如序列 `setAnimation` 的 `disposeNext`），`actionCancelled` 会拦住回调。
+     *
+     * ★ 计数（`firedCount/greetCount/standbyCount`）一并挪进 `fireStarted` ——
+     *   它们描述的是"真的开播的动作"，与字幕/记账同口径。
+     */
+    let actionStarted = false;
+    let actionCancelled = false;
+    const fireStarted = () => {
+      if (actionStarted || actionCancelled || controllerDisposed) {
+        return;
+      }
+      actionStarted = true;
+      if (source === 'touch') {
+        firedCount++;
+      } else if (source === 'greet') {
+        greetCount++;
+      } else {
+        standbyCount++;
+      }
+      if (onAction) {
+        const payload: ActionPlayPayload = {
+          source,
+          animation: animationName,
+          entry,
+        };
+        /** 手动标记随本次播放走（不写 `manual:false`，保持旧载荷形状） */
+        if (manual) {
+          payload.manual = true;
+        }
+        onAction(payload);
+      }
+    };
 
     // 挂在**该 entry 自己**上，而不是全局 addListener：
     // 全局监听要额外过滤"是不是我这条 track"，且会被别的 mesh 的 state 触发。
     trackEntry.listener = {
-      start: () => undefined,
+      start: () => {
+        /** 真正成为轨道当前项 ⇒ 到这里才算"开播"（排队项在此时才回调） */
+        fireStarted();
+      },
       interrupt: () => undefined,
       end: () => {
         // 兜底：若 complete 之后又被 end（例如被高优先级轨道打断），也要清标记
@@ -879,6 +963,11 @@ export const createTouchController = (
         }
       },
       dispose: () => {
+        /**
+         * ★ 开播前被丢弃 ⇒ 永不再回调（P1-4）。
+         *   典型：排队的动作被序列 `setAnimation` 的 `disposeNext` 清掉。
+         */
+        actionCancelled = true;
         if (activeEntry === trackEntry) {
           activeEntry = null;
           activeSource = null;
@@ -904,7 +993,7 @@ export const createTouchController = (
           const next = pendingQueue.shift() as PendingAction;
           pendingTimer = window.setTimeout(() => {
             pendingTimer = 0;
-            playAction(next.animation, 'touch', next.entry);
+            playAction(next.animation, 'touch', next.entry, next.manual);
           }, 0);
           return;
         }
@@ -947,8 +1036,20 @@ export const createTouchController = (
       event: () => undefined,
     };
 
-    if (onAction) {
-      onAction({ source, animation: animationName, entry });
+    /**
+     * ★ 无排队前驱的立即路径：`addAnimation` 在空轨上会直接 `setCurrent` 并
+     *   **同步 drain `start`** —— 那时我们的 listener 还没挂上，所以这里补发一次。
+     *   排到队尾的情况 `getCurrent` 仍是旧前驱 ⇒ 留给 `listener.start`。
+     *
+     * ⚠️ `getCurrent` 缺失/返回空（回归里的极简 state 桩）⇒ 无从判断排队，
+     *    按"立即路径"补发，保持旧调用方的同步可观测性。
+     */
+    const headAfterAdd =
+      typeof state.getCurrent === 'function'
+        ? state.getCurrent(targetTrack)
+        : null;
+    if (!headAfterAdd || headAfterAdd === trackEntry) {
+      fireStarted();
     }
     return true;
   };
@@ -962,12 +1063,13 @@ export const createTouchController = (
    */
   const enqueuePending = (
     animationName: string,
-    entry: DialogueEntry | null
+    entry: DialogueEntry | null,
+    manual = false
   ): boolean => {
     if (pendingQueue.length >= TOUCH_QUEUE_MAX) {
       pendingQueue.shift();
     }
-    pendingQueue.push({ animation: animationName, entry });
+    pendingQueue.push({ animation: animationName, entry, manual });
     return false;
   };
 
@@ -977,7 +1079,8 @@ export const createTouchController = (
    */
   const trigger = (
     entry: DialogueEntry | null,
-    source: ActionSource
+    source: ActionSource,
+    manual = false
   ): boolean => {
     const animationName = entry?.animation ?? '';
     /**
@@ -1045,7 +1148,16 @@ export const createTouchController = (
       lastPick = '(纯台词)';
       if (onAction) {
         /** ⚠️ `animation` 传空串 = "本次没有动作"（见 `ActionPlayPayload` 的注释） */
-        onAction({ source, animation: '', entry });
+        const payload: ActionPlayPayload = {
+          source,
+          animation: '',
+          entry,
+        };
+        /** 手动标记与动作路径同口径（不写 `manual:false` 以保持旧载荷形状） */
+        if (manual) {
+          payload.manual = true;
+        }
+        onAction(payload);
       }
       return true;
     }
@@ -1084,8 +1196,8 @@ export const createTouchController = (
      */
     if (decision === 'queue') {
       return queueTrack !== null
-        ? playAction(animationName, source, entry)
-        : enqueuePending(animationName, entry);
+        ? playAction(animationName, source, entry, manual)
+        : enqueuePending(animationName, entry, manual);
     }
 
     /**
@@ -1110,17 +1222,26 @@ export const createTouchController = (
     }
 
     /**
-     * ★ 排队模式的「交接中」保护（2026-09-27）。
+     * ★ 排队模式的「交接中」保护（2026-09-27；**2026-12-17 P1-5 放宽到所有来源**）。
      *
      * 动作 `complete` 后 `activeEntry` 立刻置空，但序列要等一个宏任务才
      * `setAnimation` 接管常驻轨道 ⇒ **这一帧里轨道上还挂着上一条已播完的动作**。
      * 此时若放行新动作，它会 `addAnimation` 排在那条后面，随即被序列
      * `setAnimation` 的 `disposeNext` 丢掉 —— 表现为"点了没反应"。
      *
+     * ## 为什么不能只判 `source === 'touch'`（P1-5）
+     *
+     * greet / standby 走同一个 `trigger`，它们的 `complete` 同样把 `activeEntry`
+     * 置空、同样在 `onActionFinished → idleSequence.resume()` 的宏任务窗口里留下
+     * "轨道上挂着刚播完的自动动作"。若此时只挡住触摸，自动通道的新动作会被接受
+     * （回调已发/字幕已显示/配额已扣）却在下一拍被序列的 `setAnimation` 丢掉。
+     * ⇒ 判据对**所有来源**一视同仁：交接窗口内一律拒绝，调用方拿到 `false`
+     *   ⇒ 不会 `commit`/`showDialogue`（自动通道下次 tick/信号可再试）。
+     *
      * 判据直接复用 `idleNames`：轨道上既有内容、偏偏不是常驻动画，
      * 又没有在册的动作 ⇒ 正处在交接窗口，挡住。
      */
-    if (queueTrack !== null && source === 'touch' && !activeEntry) {
+    if (queueTrack !== null && !activeEntry) {
       const head = state.getCurrent(queueTrack);
       const onTrack = head?.animation?.name ?? '';
       if (onTrack && idleNames.indexOf(onTrack) < 0) {
@@ -1135,7 +1256,7 @@ export const createTouchController = (
      * 叠加模式下 `clearActive()` 已经先把 track 2 清了 ⇒ `addAnimation` 就是"立刻接手"；
      * 排队模式下它是"排在序列之后"，与该模式改动前的行为一致（见 `playAction` 的注释）。
      */
-    return playAction(animationName, source, entry);
+    return playAction(animationName, source, entry, manual);
   };
 
   /** 点击热区 → 播一条触摸念白。返回是否真的播了 */
@@ -1226,6 +1347,12 @@ export const createTouchController = (
 
   return {
     dispose: () => {
+      /**
+       * ★ 先标记销毁：排队模式下已排进 track 0 队列的动作销毁后仍可能被 Spine
+       *   拉到当前项 ⇒ `start` 不能再回调（P1-4）；`dispose()` 不负责清 track 0
+       *   （那条轨道还挂着常驻序列，见 `clearActive` 的注释）。
+       */
+      controllerDisposed = true;
       document.removeEventListener('mousedown', onMouseDown, false);
       if (pendingTimer) {
         window.clearTimeout(pendingTimer);

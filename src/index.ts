@@ -38,6 +38,7 @@ import {
   PROBE_OPTS,
 } from './probe';
 import { createTouchController, TouchController } from './touch';
+import { poolOfKind as poolEntriesOfKind } from './eventPool';
 import { createTouchZoneOverlay, TouchZoneOverlay } from './touchZoneOverlay';
 import { normalizeZones, DesignFit, TouchZone } from './touchZones';
 import { PointerTrail } from './pointerTrail';
@@ -99,7 +100,7 @@ import { createVoiceBubble, VoiceBubble } from './voiceBubble';
 import { createVoicePlayer, voiceBasename, VoicePlayer } from './voicePlayer';
 import { createBgmPlayer, BgmPlayer } from './bgmPlayer';
 import { createAudioMaster, AudioMaster } from './audioMaster';
-import { subscribePause } from './wePauseSignal';
+import { subscribePause, armPauseSignal } from './wePauseSignal';
 import { getWeFps, hasWeFps, installWeFpsSignal } from './weFps';
 import {
   createIdleSequence,
@@ -313,6 +314,17 @@ installWallpaperPropertyListener((properties) => {
  *   不需要重载页面。
  */
 installWeFpsSignal();
+
+/**
+ * 提前安装 WE 的 `setPaused` 监听并持续记录暂停态（2026-12-17，P1-8）。
+ *
+ * `createAudioMaster()` 在 `main()` 里 `await` config/events 之后才执行；若 WE
+ * 在加载期间就下发过 `setPaused(true)`，而监听要等到那时才由 `subscribePause`
+ * 安装，这次状态会被永久丢弃 ⇒ 恢复时 BGM 在已暂停的壁纸上起播。
+ * 与 `installWallpaperPropertyListener` / `installWeFpsSignal` 同处顶层提前装好；
+ * 之后 `createAudioMaster()` / `subscribePause()` 会读取并回放当前态。
+ */
+armPauseSignal();
 
 /**
  * 把**致命启动失败**打到屏幕上（2026-10-23，P0-6）。
@@ -1265,11 +1277,19 @@ const main = async () => {
    * ⚠️ **不要再拆出"触摸专用池"**：事件族闸门对所有入口生效，
    *   三个通道看见的候选必须完全一致 —— 否则"表里说待机能播、实际抽不出"必然出现。
    */
+  /**
+   * ★★ **2026-12-17（P1-6）**：`poolOfKind` 必须排除 `enabled === false`，
+   * 与档案（`archive.ts` 的 `playable`）和漏斗 ① 权限层
+   * （`eventScheduler.collectCandidates`）同一口径。判据集中在 `src/eventPool.ts`
+   * （纯模块，回归脚本可直接验证）。
+   *
+   * 改前这里只判 `kind` + `on` 非空 ⇒ 被用户关掉的事件仍留在池里：
+   *   - `chatPool.length > 0` / `hasChat` 误判（某类唯一一条关掉后仍认为该类可用）；
+   *   - 传给控制器的 `poolSize` 虚高；
+   *   - 启动时"通道候选全为 `weight:0`"告警把已关条目算进去（漏报/误报）。
+   */
   const poolOfKind = (kind: TriggerEventKind): DialogueEntry[] =>
-    phasedDialogues.filter(
-      /** ⚠️ `on: []`（不可达）不进池 —— 否则池大小会虚高，档案/面板读数跟着撒谎 */
-      (e) => kindOf(e) === kind && channelsOf(e).length > 0
-    );
+    poolEntriesOfKind(phasedDialogues, kind);
   const chatPool: DialogueEntry[] = poolOfKind('chat');
   const greetPool: DialogueEntry[] = poolOfKind('greet');
   const touchBasePool: DialogueEntry[] = poolOfKind('touch');
@@ -1479,22 +1499,24 @@ const main = async () => {
    * @returns 是否真的播了（`false` ⇒ 面板红闪，这正是它该给的诊断信息）
    */
   /**
-   * 「本次播放是手动触发的」一次性标记（2026-10-23，P0-4）。
+   * 「本次播放是手动触发的」标记 —— 随动作一路传递到实际开播
+   * （2026-10-23 P0-4；**2026-12-17 P1-4 改**）。
    *
-   * 为什么要这么绕：记账的唯一落点是 `onAction` 回调（它在 `createTouchController`
-   * 的 options 里，闭包已捕获）。而"手动/自动"这个区别只有 `triggerManual` 知道。
-   * 三条备选：
-   *   ① 在 `triggerManual` 里再 commit 一次 ⇒ **双份记账**，配额还是会被吃；
-   *   ② 给 `trigger` 加一个 `manual` 形参，一路透传到 `onAction` 的 payload
-   *      ⇒ 要改 `TouchController` 接口 + `ActionPlayPayload` + 所有实现/回归桩；
-   *   ③ 用一次性标记跨过那一次同步调用 ⇒ 记账点仍然唯一（当前采用）。
+   * 记账的唯一落点是 `onAction` 回调（它在 `createTouchController` 的 options 里，
+   * 闭包已捕获）。而"手动/自动"这个区别只有 `triggerManual` 知道。
    *
-   * `trigger` → `playAction` → `onAction` 是**同步**的，所以置位后立刻会被消费；
-   * 万一某条路径没走到 `onAction`（被闸门拒绝），下一次 `triggerManual` 会重新置位，
-   * 且标记只影响"涨不涨配额"，不会让自动播放松掉记账（默认 `false`）。
+   * 改前用一次性布尔 `nextCommitIsManual`，前提是
+   * `trigger → playAction → onAction` **同步**；P1-4 把排队项的回调延后到
+   * Spine `listener.start`（真正开播）后该前提不成立：
+   *   - 标记会一直挂着，泄漏给下一条自动事件（手动点一下，后续自动事件也不涨配额）；
+   *   - 排队动作在开播前被 `dispose`/覆盖时，标记同样残留。
+   *
+   * ⇒ 改为把 `manual` 作为 `trigger(entry, source, manual)` 的可选参数传入，
+   *   `touch.ts` 把它保存在本次播放（含待播槽 / 排队项）上，并在真正开播的
+   *   `onAction` payload 里原样回传。记账点仍然唯一，每条动作独立、不会串标记；
+   *   被丢弃的排队动作连同标记一起消失，不会影响后续动作。
+   *   标记只影响"涨不涨配额"，不会让自动播放松掉记账（缺省 `false`）。
    */
-  let nextCommitIsManual = false;
-
   const triggerManual = (
     key: EventKeyInput,
     source: 'touch' | 'greet' | 'standby' = 'touch'
@@ -1545,17 +1567,13 @@ const main = async () => {
      */
     eventLog.beginTick();
     /**
-     * ④ 记账**不在这里**：由 `onAction`（唯一记账点）消费这个标记后完成，
-     *    参数 `manual: true` ⇒ 只写 `lastAt`，不涨配额。
-     *    ⚠️ 标记必须在 `trigger` **之前**置位（`trigger` 内部同步调 `onAction`）。
+     * ④ 记账**不在这里**：由 `onAction`（唯一记账点）在动作**真正开播**时根据
+     *    payload.manual 完成（manual: true ⇒ 只写 `lastAt`，不涨配额）。
+     *    `manual` 随本次播放保存；排队延后开播不会丢，开播前被丢弃也不会串给
+     *    下一条动作（P1-4）。返回值语义与 `trigger` 一致：被闸门/交接保护拒绝
+     *    ⇒ `false`（面板红闪）；排进队列等待开播也算 `true`。
      */
-    nextCommitIsManual = true;
-    const played = touchController.trigger(picked, source);
-    if (!played) {
-      /** 没播成（忙碌/骨架缺动画等）⇒ `onAction` 没被调用，标记要撤掉 */
-      nextCommitIsManual = false;
-    }
-    return played;
+    return touchController.trigger(picked, source, true);
   };
 
   /**
@@ -2330,16 +2348,16 @@ const main = async () => {
                        *
                        * 三个通道都汇到这里，且只有**真的开始播**才会回调
                        * ⇒ 冷却 / 配额 / 互斥组不会被"抽到了但被闸门拒绝"白白消耗。
-                       *
-                       * ★ `nextCommitIsManual`：**唯一**区分"手动/自动"的口子。
-                       *   `triggerManual` 发起播放前置位，这里消费并复位 ——
-                       *   这样记账仍然只有这一处（不新增第二份计数逻辑），
-                       *   只是把"要不要涨配额"这个参数传下去。
+                       * ★ 2026-12-17（P1-4）：排队模式下本回调延后到动作真正开播
+                       *   （`listener.start`）才发生，所以这里用 `payload.manual`
+                       *   而不是一次性标记 —— 手动/自动随动作本身传递，不会串。
                        */
                       if (payload.entry) {
-                        const manual = nextCommitIsManual;
-                        nextCommitIsManual = false;
-                        eventLog.commit(payload.entry, Date.now(), manual);
+                        eventLog.commit(
+                          payload.entry,
+                          Date.now(),
+                          payload.manual === true
+                        );
                       }
                       showDialogue(payload.entry, payload.animation);
                     },

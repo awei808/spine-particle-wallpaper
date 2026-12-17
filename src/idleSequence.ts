@@ -365,7 +365,23 @@ export const createIdleSequence = (
           }
           scheduled = true;
           timer = window.setTimeout(() => {
+            timer = 0;
             scheduled = false;
+            if (disposed) {
+              return;
+            }
+            /**
+             * ★★ 交接保护（2026-12-17，P1-5）：`complete` 排推进时队尾是空的
+             * （否则上面已经 return 让位），但**排完定时器到它真正执行之间**
+             * 仍可能有一条动作排上 track 0 队尾（典型：序列在 gap 里被点击/待机触发）。
+             * 此时若照常 `setAnimation`，`disposeNext` 会把刚排上的动作丢掉 ⇒
+             * 让位不推进，等那条动作播完由 `touch.ts` 的 `onActionFinished → resume()`
+             * 接着推进（与 `complete` 里的判据同一口径）。
+             */
+            const head = state.tracks[IDLE_TRACK];
+            if (head != null && head.next != null) {
+              return;
+            }
             playIndex(index + 1);
           }, gapMs);
         },
