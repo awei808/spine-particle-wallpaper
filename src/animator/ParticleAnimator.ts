@@ -1856,6 +1856,38 @@ export class ParticleAnimator {
       }
     }
 
+    /**
+     * 设计画幅下边界之外的柔和淡出（`ParticleMeshConfig.fadeBelowDesignFrame`）：
+     * 与 `clipToDesignFrame` 共用 `designFrame.rectAtZ(z)`，但只在下边界下方做 alpha
+     * 线性淡出（上/左/右/画幅内原样），用于隐藏贴图在设计画幅外自带的硬切边。
+     * 范围以 mesh 本地 y 表示：`(x = 开始淡出的 y, y = 淡出到 0 的 y)`。
+     */
+    let fadeBelowOn = 0;
+    const fadeBelowRange = new THREE.Vector2(0, 0);
+    const fadeWidth = Number(meshConfig.fadeBelowDesignFrame);
+    if (Number.isFinite(fadeWidth) && fadeWidth > 0) {
+      const df = Scene.designFrame.rectAtZ(meshConfig.position?.z ?? 0);
+      const my = meshConfig.position?.y ?? 0;
+      if (df) {
+        const y0 = df.bottom - my;
+        const y1 = y0 - fadeWidth;
+        if (isFinite(y0) && isFinite(y1)) {
+          fadeBelowOn = 1;
+          fadeBelowRange.set(y0, y1);
+        } else {
+          console.warn(
+            '[particle] fadeBelowDesignFrame 范围非有限，已忽略:',
+            meshConfig.name
+          );
+        }
+      } else {
+        console.warn(
+          '[particle] fadeBelowDesignFrame 需要 initScene 先完成设计画幅初始化；已忽略:',
+          meshConfig.name
+        );
+      }
+    }
+
     const material = new THREE.ShaderMaterial({
       uniforms: {
         uMap: { value: texture },
@@ -1872,6 +1904,10 @@ export class ParticleAnimator {
         uClipOn: { value: clipOn },
         /** (xmin, xmax, ymin, ymax) mesh 本地坐标 */
         uClipRect: { value: clipRect },
+        /** 下边界淡出：0 = 关闭（缺省）；1 = 按 uFadeBelowRange */
+        uFadeBelowOn: { value: fadeBelowOn },
+        /** (开始淡出的 mesh 本地 y, 淡出到 0 的 mesh 本地 y) */
+        uFadeBelowRange: { value: fadeBelowRange },
       },
       vertexShader: [
         'attribute float aAlpha;',
@@ -1907,6 +1943,8 @@ export class ParticleAnimator {
         'uniform float uAdditive;',
         'uniform float uClipOn;',
         'uniform vec4 uClipRect;',
+        'uniform float uFadeBelowOn;',
+        'uniform vec2 uFadeBelowRange;',
         'varying vec2 vTexUv;',
         'varying vec2 vMaskUv;',
         'varying float vAlpha;',
@@ -1915,6 +1953,13 @@ export class ParticleAnimator {
         'void main() {',
         '  if (uClipOn > 0.5 && (vClipLocal.x < uClipRect.x || vClipLocal.x > uClipRect.y || vClipLocal.y < uClipRect.z || vClipLocal.y > uClipRect.w)) {',
         '    discard;',
+        '  }',
+        '  float fade = 1.0;',
+        '  if (uFadeBelowOn > 0.5) {',
+        '    fade = clamp((vClipLocal.y - uFadeBelowRange.y) / max(uFadeBelowRange.x - uFadeBelowRange.y, 1e-6), 0.0, 1.0);',
+        '    if (fade <= 0.0) {',
+        '      discard;',
+        '    }',
         '  }',
         '  vec4 tex = texture2D(uMap, vTexUv);',
         '  if (uAdditive > 0.5) {',
@@ -1926,13 +1971,13 @@ export class ParticleAnimator {
         '    c *= vStartCol.rgb;',
         '    c *= a;',
         '    c *= uAlphe;',
-        '    gl_FragColor = vec4(c * vAlpha, 1.0);',
+        '    gl_FragColor = vec4(c * vAlpha * fade, 1.0);',
         '  } else {',
         // ── UVliudong_Blended：mask 的 x 塑形 + 真实 alpha ──
         '    float m = uHasMask > 0.5 ? texture2D(uMask, vMaskUv).x : 1.0;',
         '    vec3 c = tex.rgb * m * vStartCol.rgb * uAlphe;',
         '    float a = m * tex.a * vStartCol.a * uAlphe;',
-        '    gl_FragColor = vec4(c, a * vAlpha);',
+        '    gl_FragColor = vec4(c, a * vAlpha * fade);',
         '  }',
         '}',
       ].join('\n'),

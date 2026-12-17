@@ -2252,6 +2252,21 @@ export type ParticleMeshConfig = MeshConfig & {
    * `initScene.designFrame.rectAtZ(position.z)` 给出。缺省 `false` ⇒ 旧工程逐位不变。
    */
   clipToDesignFrame?: boolean;
+  /**
+   * 设计画幅**下边界之外的柔和淡出带宽度**（世界单位；`>0` 生效，缺省/0 = 关闭）。
+   *
+   * 与 `clipToDesignFrame` 共用同一套矩形（`initScene.designFrame.rectAtZ(position.z)`），
+   * 但只处理**下边界**：设计画幅下边界（含）以上保持原样，向下经过本宽度线性淡出到
+   * 全透明。用途：内容原本延伸到设计画幅下方、原游戏因取景只在画幅内露出；`fitAspect:'width'`
+   * 在比设计画幅窄的视口（16:10 / 3:2 等）会多露出画幅下方，若粒子素材在画幅外有硬切边
+   * （S6 `hua01/hua02` 贴图底边被平切），硬裁剪（`clipToDesignFrame`）会在屏幕内留下一条
+   * 直线，淡出则自然收掉。
+   *
+   * 判据：淡出带宽度必须小于「设计画幅下边界 → 贴图硬切边最高点」的距离，否则切边仍会
+   * 以残影出现。S6 的 hua01/hua02 实测该距离约 57 世界单位，配置 `50`。
+   * 缺省 `undefined` ⇒ 着色器分支关闭，旧工程逐位不变。
+   */
+  fadeBelowDesignFrame?: number;
   textureFileName: string;
   /**
    * `_mask` 槽的贴图名；**空槽 = 采样返回 (1,1,1,1)**（Unity 默认白图），
