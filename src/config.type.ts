@@ -2398,7 +2398,15 @@ export type ParticleMeshConfig = MeshConfig & {
    * 缺省 0 ⇒ **旧 config 零影响**。
    */
   gravityModifier?: number;
-  /** RotationModule（rotationOverLifetime），单位弧度/秒 */
+  /**
+   * RotationModule（rotationOverLifetime）：
+   * - `a` = 标量角速度（**弧度/秒**）
+   * - `keysA` 横轴 = 归一化寿命 `age/life`，纵轴 = 角速度倍率
+   *
+   * 引擎在 `step()` 里按当前 `age/life` **逐帧**采样 `lifeMul(rotationCurve, pr, vmix)`
+   * 再积分成 `p.rot`；不能在出生时只采样一次当常量（S6 `hua01/hua02` 的曲线是
+   * `+2°/s → -2°/s`，整段寿命净转角 0、最大摆幅 10°；冻结在 t=0 会变 40° 斜转）。
+   */
   rotationEnabled: boolean;
   rotationCurve: ParticleMinMax;
   /**

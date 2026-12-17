@@ -1039,8 +1039,6 @@ type Particle = {
   /** 世界单位；已是"初始大小 × localScale × unitScale" */
   sizeX: number;
   sizeY: number;
-  /** 自旋（弧度/秒） */
-  spin: number;
   /** 贴图当前朝向（弧度） */
   rot: number;
   /** 限速上限（世界单位/秒，出生时定死，避免每帧重抽随机区间） */
@@ -2052,7 +2050,6 @@ export class ParticleAnimator {
       // 最终显示尺寸 = 初始大小 × localScale × 世界换算 × 人工尺寸系数
       sizeX: sizeA * s * u * sizeK,
       sizeY: sizeB * s * u * sizeK,
-      spin: 0,
       rot: rotDeg * DEG2RAD,
       clampLimit: c.clamp.enabled
         ? spawnValue(c.clamp.magnitude, r) * s * u
@@ -2523,14 +2520,16 @@ export class ParticleAnimator {
       p.vy += mul * this.ivEvY;
     }
 
-    // ── RotationModule（rotationOverLifetime），弧度/秒 ──
-    // ★ 传 p.vmix：rotationCurve 若为"随机两常量"，每颗粒子的自旋速度也应各自抽签
-    //   （`hualizi ×2` 就是 mode=3 ⇒ 旧实现让所有花按同一角速度转）。
-    // ★★ 取负号：与出生朝向同一个口径 —— Unity 的粒子自转角在屏幕上反号
-    //   （见 `rotDeg` 处 2026-10-13 的说明）。`rotationEnabled=false` 的系统不受影响。
-    if (c.rotationEnabled) {
-      p.spin = -lifeMul(c.rotationCurve, 0, p.vmix);
-    }
+    /**
+     * ── RotationModule（rotationOverLifetime）──
+     *
+     * ★★ 2026-12-17 修正：**旋转速度按归一化寿命逐帧求值**（在 step 4.5 的
+     *   `lifeMul(c.rotationCurve, pr, p.vmix)` 里），不再在出生时用 `t=0` 采样一次当常量！
+     *   旧实现 `p.spin = -lifeMul(c.rotationCurve, 0, p.vmix)` 把曲线冻结在首帧：
+     *   S6 `hua01/hua02` 的 rotationCurve 是 `+2°/s → -2°/s`（整段寿命净转角 0、
+     *   最大摆幅 10°），冻结后变成恒定 +2°/s ⇒ 20s 后累计 40°、花朵越转越斜，
+     *   贴图自带的底部硬切边也被甩进画面（用户报「两个 hua 斜着且底部切得突兀」）。
+     */
 
     /**
      * ── 丝带轨迹初始化 ──
@@ -3014,15 +3013,22 @@ export class ParticleAnimator {
       }
 
       /**
-       * 4.5 自旋 = `rotationOverLifetime`（出生时定）**+** `rotationBySpeed`（P2，每帧按
-       *     当前速度取）。两者都是**弧度/秒**，直接相加。
+       * 4.5 自旋 = `rotationOverLifetime`（**按当前归一化寿命采样曲线**）**+**
+       *     `rotationBySpeed`（P2，每帧按当前速度取）。两者都是**弧度/秒**，直接相加。
        *
+       * ★★ `rotationCurve` 是 **Rotation over Lifetime**：横轴 = `age/life`，纵轴 = 角速度
+       *   （弧度/秒）⇒ 必须每帧按 `pr` 求值再积分，不能出生时只采样一次当常量。
+       *   旧实现把 S6 `hua01/hua02` 的 `+2°/s→−2°/s` 曲线冻结在 t=0，整段寿命恒定
+       *   `+2°/s` 累积到 40°，花朵斜转且贴图底部硬切边甩进画面；逐帧求值后净转角归 0、
+       *   最大摆幅 10°，切边留在画外。
        * ★★ `rotationBySpeed` 同样**取负号**：与 `rotationCurve` 同一个口径 ——
        *   Unity 的粒子自转角在屏幕上反号（见 `spawn()` 里 `rotDeg` 处 2026-10-13 的说明）。
        * ⚠️ 序列化里主曲线 `curve` 是 **z 轴**（`x`/`y` 是另外两轴，2D 下用不上）
        *   —— 默认常量 0.7854 = π/4 与 feng3d 的默认值逐位吻合，互为佐证。
        */
-      let spin = p.spin;
+      let spin = c.rotationEnabled
+        ? -lifeMul(c.rotationCurve, pr, p.vmix)
+        : 0;
       if (this.rbsOn) {
         spin -= lifeMulMix(
           c.rotationBySpeed!.curve,
