@@ -2611,7 +2611,16 @@ export class ParticleAnimator {
       p.trail = [{ x: p.x, y: p.y, t: this.systemTime }];
     }
 
-    this.particles.push(p);
+    /**
+     * ★ 2026-12-17 复核（P2）：帧内发射的粒子若在**本帧末之前**已到期
+     *   （出生帧剩余时间 `spawnAge >= life`），不得入列被渲染/模拟一帧。
+     *   `update()` 的 dt 上限 1/3s、最短寿命 0.05s ⇒ 条件可达。
+     *   §0 寿命结算发生在发射**之前**，不会回收本帧新生粒子，所以把关放在这里。
+     *   仍然走完上面全部构造与随机抽签以保持 RNG 序列不变，只决定是否入列。
+     */
+    if (p.age < p.life) {
+      this.particles.push(p);
+    }
   }
 
   /**
@@ -2765,21 +2774,31 @@ export class ParticleAnimator {
     // ── 2) 连续发射 rateOverTime ──
     // ★ 发射窗口与 burst 同一口径：`[startDelay, startDelay + cycle)`，
     //   `looping === false` 时还要 ≤ 第 0 个周期末尾（见上方 `lastCycle`）。
-    //   ⚠️ 补上 `emitTime >= 0` 这一半是顺带修的一个不一致：本工程 11 个背景系统
-    //      `startDelay` 全为 0 ⇒ 逐位无影响；旧实现里"rate 不看 delay、burst 看 delay"
-    //      会让带 startDelay 的系统在延时期间照样连续发射。
-    const emitOpen =
-      emitTime >= 0 && emitTime < (this.looping ? Infinity : cycle);
+    //   ⚠️ 2026-12-17 复核（P2）：有效发射区间必须逐帧取**交集**
+    //      `[prevEmitTime, emitTime] ∩ [0, emitLimit)`，不能只看帧末 emitTime：
+    //      - `prevEmitTime < 0 < emitTime`（帧跨过 startDelay 终点）时，旧实现按
+    //        整帧 `rate × dt` 计入，多算 delay 尚未结束的那一段；
+    //      - `looping === false` 且帧跨过 cycle 终点时，旧实现因 `emitTime < cycle`
+    //        为假把整帧关掉，漏掉 `[prevEmitTime, cycle)` 内仍有效的发射。
+    //      本工程 `startDelay = 0` / `looping = true` 的系统走 fullFrame 快速路径，
+    //      与旧实现逐位相同。
+    const emitLimit = this.looping ? Infinity : cycle;
+    const activeLo = Math.max(prevEmitTime, 0);
+    const activeHi = Math.min(emitTime, emitLimit);
     const rate = lifeMul(c.emission.rateOverTime, 0);
-    if (rate > 0 && emitOpen) {
+    if (rate > 0 && activeHi > activeLo) {
       /**
        * ★ 连续发射同样发生在帧内：`accBefore` 是上一帧留下的"小数发射量"，
-       *   本帧内第 k 次跨过整数发射计数发生在 `tCross = (k − accBefore) / rate`
-       *   秒处（从本帧起点算）⇒ 到帧末剩余 `dt − tCross`。以此作为新生粒子的
-       *   初始年龄与出生帧模拟步长，粒子时钟才与 `systemTime` 对齐。
+       *   本帧有效窗口内第 k 次跨过整数发射计数发生在
+       *   `tCross = activeStart + (k − accBefore) / rate` 秒处
+       *   （`activeStart` 是本帧有效窗口起点距帧起点的偏置；常规满帧为 0）。
+       *   ⇒ 到帧末剩余 `dt − tCross`，作为新生粒子的初始年龄与出生帧模拟步长。
        */
+      const fullFrame = prevEmitTime >= 0 && emitTime < emitLimit;
+      const activeDt = fullFrame ? dt : activeHi - activeLo;
+      const activeStart = activeLo - prevEmitTime;
       const accBefore = this.emitAcc;
-      this.emitAcc += rate * dt;
+      this.emitAcc += rate * activeDt;
       let emitted = 0;
       while (this.emitAcc >= 1) {
         this.emitAcc -= 1;
@@ -2790,7 +2809,7 @@ export class ParticleAnimator {
         }
         this.batchCount = 1;
         this.emittedInBatch = 0;
-        const tCross = (emitted - accBefore) / rate;
+        const tCross = activeStart + (emitted - accBefore) / rate;
         const rem = Math.max(0, Math.min(dt, dt - tCross));
         this.spawn(rem, prevSystemTime + tCross);
       }
@@ -3071,9 +3090,7 @@ export class ParticleAnimator {
        * ⚠️ 序列化里主曲线 `curve` 是 **z 轴**（`x`/`y` 是另外两轴，2D 下用不上）
        *   —— 默认常量 0.7854 = π/4 与 feng3d 的默认值逐位吻合，互为佐证。
        */
-      let spin = c.rotationEnabled
-        ? -lifeMul(c.rotationCurve, pr, p.vmix)
-        : 0;
+      let spin = c.rotationEnabled ? -lifeMul(c.rotationCurve, pr, p.vmix) : 0;
       if (this.rbsOn) {
         spin -= lifeMulMix(
           c.rotationBySpeed!.curve,

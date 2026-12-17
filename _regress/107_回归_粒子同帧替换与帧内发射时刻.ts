@@ -590,6 +590,100 @@ function main() {
     }
   }
 
+  /* ══════════════════════════════════════════════════════════════════════
+   * [8] 2026-12-17 复核补：出生帧内到期 / startDelay 跨帧 / 非循环终点窗口
+   * ══════════════════════════════════════════════════════════════════════ */
+  console.log('');
+  console.log(
+    '[8] 帧内发射边界：出生即到期 / startDelay 中途结束 / 非循环终点'
+  );
+
+  {
+    // [8a] dt=0.1、最短寿命 0.05s：burst t=0 的粒子在本帧末已到期 ⇒ 不得渲染一帧
+    const C = makeBase(real, {
+      startLifetime: K(0.05),
+      maxNumParticles: 10,
+      looping: true,
+      cycleSec: 10,
+      emission: { rateOverTime: K(0), bursts: [{ time: 0, count: K(1) }] },
+    });
+    const a: any = new ParticleAnimator(C, new THREE.Texture());
+    a.update(0.1);
+    const s = snap(a);
+    chk(
+      '8a 出生帧末已到期（0.1s 帧 / 0.05s 寿命）⇒ count=0、不写顶点（不被渲染一帧）',
+      s.count === 0 && s.vertices === 0,
+      `count=${s.count} vertices=${s.vertices}`
+    );
+
+    // 对照：帧内后段出生（t=0.08 → 剩余 0.02s < 0.05s 寿命）仍存活
+    const Cmid = makeBase(real, {
+      startLifetime: K(0.05),
+      maxNumParticles: 10,
+      looping: true,
+      cycleSec: 10,
+      emission: { rateOverTime: K(0), bursts: [{ time: 0.08, count: K(1) }] },
+    });
+    const amid: any = new ParticleAnimator(Cmid, new THREE.Texture());
+    amid.update(0.1);
+    const smid = snap(amid);
+    chk(
+      '8a 对照：帧中 t=0.08 出生（剩余 0.02s < 0.05s 寿命）⇒ 仍存活且 age=0.02',
+      smid.count === 1 && near(smid.particles[0].age, 0.02, 1e-9),
+      `count=${smid.count} age=${smid.count ? smid.particles[0].age : 'n/a'}`
+    );
+
+    // [8b] startDelay=0.05、dt=0.1、rate=40/s ⇒ 本帧有效窗口只有 0.05s ⇒ 2 粒（不是 4 粒）
+    const Cd = makeBase(real, {
+      startDelay: 0.05,
+      startLifetime: K(1e6),
+      maxNumParticles: 100,
+      looping: true,
+      cycleSec: 10,
+      emission: { rateOverTime: K(40), bursts: [] },
+    });
+    const ad: any = new ParticleAnimator(Cd, new THREE.Texture());
+    ad.update(0.1);
+    const sd = snap(ad);
+    chk(
+      '8b startDelay 在帧中途结束（delay=0.05 / dt=0.1 / rate=40）⇒ 只发 2 粒（非 4 粒）',
+      sd.count === 2 &&
+        near(sd.particles[0].age, 0.025, 1e-9) &&
+        near(sd.particles[1].age, 0, 1e-9),
+      `count=${sd.count} ages=${sd.particles.map((p: any) => p.age).join(',')}`
+    );
+
+    // [8c] looping=false、cycle=0.1、rate=25/s：第二帧跨过 cycle 终点（0.07→0.14）
+    //      仍应发 [0.07,0.10] 内的 1 粒，而不是把整帧丢弃
+    const Cl = makeBase(real, {
+      startDelay: 0,
+      startLifetime: K(1e6),
+      maxNumParticles: 100,
+      looping: false,
+      cycleSec: 0.1,
+      emission: { rateOverTime: K(25), bursts: [] },
+    });
+    const al: any = new ParticleAnimator(Cl, new THREE.Texture());
+    al.update(0.07);
+    const sl1 = snap(al);
+    al.update(0.07);
+    const sl2 = snap(al);
+    al.update(0.07);
+    const sl3 = snap(al);
+    chk(
+      '8c 非循环跨 cycle 终点帧：前两帧累计 2 粒（旧实现第二帧整帧关闭只剩 1 粒）',
+      sl1.count === 1 && sl2.count === 2,
+      `f1=${sl1.count} f2=${sl2.count} ages=${sl2.particles
+        .map((p: any) => p.age)
+        .join(',')}`
+    );
+    chk(
+      '8c 非循环过了 cycle 终点：后续帧不再发射（仍 2 粒）',
+      sl3.count === 2,
+      `f3=${sl3.count}`
+    );
+  }
+
   console.log('');
   console.log('─'.repeat(78));
   console.log(

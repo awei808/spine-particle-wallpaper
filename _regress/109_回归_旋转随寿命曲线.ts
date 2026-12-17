@@ -152,15 +152,26 @@ const rotDegOf = (a: any): number => {
 
 function main() {
   console.log('='.repeat(78));
-  console.log('109 · RotationModule 按归一化寿命逐帧求值（S6 hua01/hua02 斜切回归）');
+  console.log(
+    '109 · RotationModule 按归一化寿命逐帧求值（S6 hua01/hua02 斜切回归）'
+  );
   console.log('='.repeat(78));
 
   /* ── [1] S6 hua01/hua02 型曲线 ── */
   console.log('');
-  console.log('[1] hua 型曲线：+2°/s → −2°/s（20s 寿命，最大约 ±10°，末帧回原角）');
+  console.log(
+    '[1] hua 型曲线：+2°/s → −2°/s（20s 寿命，最大约 ±10°，末帧回原角）'
+  );
   {
     const c = makeBase();
     c.rotationEnabled = true;
+    /**
+     * ★ 2026-12-17 复核（P2）：必须 `looping:false` 且寿命内不重发。
+     *   旧测试在 `t=20s` 恰好等于 cycle，读到的是同帧替换后的**新粒子**
+     *   （age=0、rot=0），"寿命末归零"断言根本没验到旧粒子。
+     */
+    c.looping = false;
+    c.cycleSec = 20;
     c.rotationCurve = {
       mode: 1,
       a: 0.03490658476948738,
@@ -175,10 +186,34 @@ function main() {
       headSlope: 488.018311,
       tailSlope: 3.672382,
     };
-    const r5 = rotDegOf(run(c, 5));
-    const r10 = rotDegOf(run(c, 10));
-    const r15 = rotDegOf(run(c, 15));
-    const r20 = rotDegOf(run(c, 20));
+    const DT = 1 / 60;
+    /** 只走到寿命末的**前一帧**（20 - 1/60 ≈ 19.983s），旧粒子仍存活且绝不被替换 */
+    const a: any = new ParticleAnimator(c, new THREE.Texture());
+    let r5 = NaN;
+    let r10 = NaN;
+    let r15 = NaN;
+    let rEnd = NaN;
+    let endAge = 0;
+    let maxAbs = 0;
+    let countBad = 0;
+    for (let f = 1; f <= 1199; f++) {
+      a.update(DT);
+      const s = a.getSnapshot();
+      if (s.count !== 1) {
+        countBad++;
+        continue;
+      }
+      const p = s.particles[0];
+      const d = p.rotDeg;
+      if (f === 300) r5 = d;
+      if (f === 600) r10 = d;
+      if (f === 900) r15 = d;
+      if (f === 1199) {
+        rEnd = d;
+        endAge = p.age;
+      }
+      if (Math.abs(d) > maxAbs) maxAbs = Math.abs(d);
+    }
     chk(
       't=10s 摆幅约 −10°（旧实现会到 −20°）',
       near(r10, -9.91, 0.5),
@@ -190,18 +225,10 @@ function main() {
       `rot5=${r5.toFixed(3)} rot15=${r15.toFixed(3)}`
     );
     chk(
-      't=20s 回到起始角（净转角≈0，旧实现会到 −40°）',
-      Math.abs(r20) < 0.25,
-      `rot20=${r20.toFixed(3)}°`
+      '寿命末前一帧（旧粒子 age≈19.98s，未被替换）回到起始角（旧实现会到 −40°）',
+      countBad === 0 && endAge > 19.9 && Math.abs(rEnd) < 0.25,
+      `age=${endAge.toFixed(3)} rotEnd=${rEnd.toFixed(3)}° countBad=${countBad}`
     );
-    // 全程最大摆幅不应超过 12°（曲线积分最大值 ~10°）
-    let maxAbs = 0;
-    const a: any = new ParticleAnimator(c, new THREE.Texture());
-    for (let i = 0; i < 20 * 60; i++) {
-      a.update(1 / 60);
-      const d = rotDegOf(a);
-      if (Math.abs(d) > maxAbs) maxAbs = Math.abs(d);
-    }
     chk(
       '全程最大摆幅 ≤ 12°（不会出现 20°/40° 斜转）',
       maxAbs <= 12 && maxAbs >= 9,
@@ -216,6 +243,7 @@ function main() {
     const c = makeBase();
     c.startLifetime = K(10);
     c.cycleSec = 10;
+    c.looping = false;
     c.rotationEnabled = true;
     c.rotationCurve = {
       mode: 1,
@@ -233,16 +261,36 @@ function main() {
       headSlope: 0,
       tailSlope: 0,
     };
+    const DT = 1 / 60;
     const a: any = new ParticleAnimator(c, new THREE.Texture());
     let maxAbs = 0;
-    for (let i = 0; i < 10 * 60; i++) {
-      a.update(1 / 60);
-      const d = rotDegOf(a);
-      if (Math.abs(d) > maxAbs) maxAbs = Math.abs(d);
+    let rEnd = NaN;
+    let endAge = 0;
+    let countBad = 0;
+    for (let f = 1; f <= 599; f++) {
+      a.update(DT);
+      const s = a.getSnapshot();
+      if (s.count !== 1) {
+        countBad++;
+        continue;
+      }
+      const p = s.particles[0];
+      if (Math.abs(p.rotDeg) > maxAbs) maxAbs = Math.abs(p.rotDeg);
+      if (f === 599) {
+        rEnd = p.rotDeg;
+        endAge = p.age;
+      }
     }
-    const r10 = rotDegOf(a);
-    chk('[2] 中段确有旋转（max |rot| > 4°）', maxAbs > 4, `maxAbs=${maxAbs.toFixed(3)}°`);
-    chk('[2] 寿命末回到 0°', Math.abs(r10) < 0.3, `rotEnd=${r10.toFixed(3)}°`);
+    chk(
+      '[2] 中段确有旋转（max |rot| > 4°）',
+      maxAbs > 4,
+      `maxAbs=${maxAbs.toFixed(3)}°`
+    );
+    chk(
+      '[2] 寿命末前一帧（旧粒子 age≈9.98s，未被替换）回到 0°',
+      countBad === 0 && endAge > 9.9 && Math.abs(rEnd) < 0.3,
+      `age=${endAge.toFixed(3)} rotEnd=${rEnd.toFixed(3)}° countBad=${countBad}`
+    );
   }
 
   /* ── [3] 常量曲线（star）：行为不变 ── */
@@ -250,15 +298,21 @@ function main() {
   console.log('[3] 常量曲线 mode=0（如 S9 star 45°/s × 2s = 90°）：逐位不变');
   {
     const c = makeBase();
-    c.startLifetime = K(2);
+    c.startLifetime = K(2.1);
     c.cycleSec = 2;
+    c.looping = false;
     c.rotationEnabled = true;
     c.rotationCurve = K(0.7853981852531433);
-    const r2 = rotDegOf(run(c, 2));
+    const a: any = new ParticleAnimator(c, new THREE.Texture());
+    for (let f = 0; f < 120; f++) {
+      a.update(1 / 60);
+    }
+    const s = a.getSnapshot();
+    const r2 = s.count === 1 ? s.particles[0].rotDeg : NaN;
     chk(
       '[3] 常量 45°/s 累计 2s ≈ −90°（与旧实现同号同值）',
-      near(r2, -90, 0.6),
-      `rot2=${r2.toFixed(3)}°`
+      s.count === 1 && near(r2, -90, 0.6),
+      `count=${s.count} rot2=${r2.toFixed(3)}°`
     );
   }
 
