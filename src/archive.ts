@@ -1037,10 +1037,7 @@ const CH_LABEL: Record<TriggerChannel, string> = {
  * ⚠️ ④ 是**兜底**而不是新判据：前三条都已经由引擎各自的闸门表达了，
  *    剩下的唯一可能就是"没被任何入口勾中"（池是按 `kind` 建的）。
  */
-const buildOffRows = (
-  st: ArchiveState,
-  ae: ActionEffectNames
-): Row[] => {
+const buildOffRows = (st: ArchiveState, ae: ActionEffectNames): Row[] => {
   const rest = st.dialogues.filter((e) => {
     const k = eventKeyOf(e);
     return !!k && st.enumerated.indexOf(k) < 0;
@@ -1380,7 +1377,7 @@ export const createArchive = (options: ArchiveOptions): ArchivePanel => {
      *   全部行。不明说一句，用户不会知道上方那几个按钮与下方翻页能让它变大。
      */
     ' 嫌字小：点上方「按事件族 / 按通道分组」只看一类，或用下方「上一页 / 下一页」' +
-      '按每页 6 行翻 —— 行数少了字就大了。' +
+    '按每页 6 行翻 —— 行数少了字就大了。' +
     /**
      * ★「已停用」的发现性（2026-10-22）：关掉的事件**不再**出现在上面的表里
      *   （这是本次修掉的行为），不给出口用户会以为"事件丢了"。
@@ -2040,15 +2037,30 @@ export const createArchive = (options: ArchiveOptions): ArchivePanel => {
    * 卡片高度固定 80vh、body 是 flex:1 ⇒ `body.clientHeight` 就是可用高度；
    * 超高时按比例覆盖卡片上的 `--wb-ui-s`（内层字号/间距全走 uiPx ⇒ 整块等比缩）。
    * `K_MIN` 取 0.55（比免责弹窗的 0.62 更宽），因为本表行数会随配置变多。
-   * 幂等：`bodyK` 不变时不写样式 ⇒ 不会与 ResizeObserver 互相触发形成抖动。
+   * 幂等：**实际要写入的 `--wb-ui-s` 值**（`s * bodyK`）没变时不写样式
+   * ⇒ 不会与 ResizeObserver 互相触发形成抖动；但 `bodyK` 触底 `K_MIN`
+   * 时循环会提前 break，所以循环外还要再按 `s * bodyK` 落一次。
    */
   const K_MIN = 0.55;
   let bodyK = 1;
+  /**
+   * 最近一次真正写到 `card.style` 上的 `--wb-ui-s` 值（= 当时的 `s * bodyK`）。
+   * ★ 判据看实际要写的值而非 `bodyK`：触底 `K_MIN` 后 `bodyK` 不再变，但全局
+   *   `s` 变了（换显示器 / 改分辨率 / WE 视口变化）仍要重写，否则内层冻在旧缩放上。
+   */
+  let appliedScale = -1;
+  const applyBodyScale = () => {
+    const want = getUiScale() * bodyK;
+    if (Math.abs(want - appliedScale) < 0.002) {
+      return;
+    }
+    appliedScale = want;
+    card.style.setProperty(UI_SCALE_VAR, String(want));
+  };
   const fitContent = () => {
     if (!visible) {
       return;
     }
-    const s = getUiScale();
     for (let i = 0; i < 3; i++) {
       const avail = body.clientHeight;
       const content = body.scrollHeight;
@@ -2066,8 +2078,11 @@ export const createArchive = (options: ArchiveOptions): ArchivePanel => {
         break;
       }
       bodyK = next;
-      card.style.setProperty(UI_SCALE_VAR, String(s * bodyK));
+      applyBodyScale();
     }
+    // ★ 循环外必须再落一次：`bodyK` 触底 `K_MIN` 后循环直接 break，
+    //   若全局 `s` 已变仍要按 `s * bodyK` 重写（不冻在旧值上）
+    applyBodyScale();
     // 缩小到 K_MIN 仍装不下 ⇒ 提示可拖动
     overflowHint.style.display =
       body.scrollHeight > body.clientHeight + 1 ? 'block' : 'none';

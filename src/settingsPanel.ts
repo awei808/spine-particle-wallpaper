@@ -360,6 +360,91 @@ export const resolveWallpaperPanelSpec = (
   return { label: label || '本壁纸', items };
 };
 
+/* ── 滑块 ↔ 数值 的唯一换算口径（P1-3）──────────────────────
+ *
+ * ★★ 不变量：**面板显示值 == 滑块当前位置代表的网格值 == 保存到 config 的值**。
+ *   自绘滑块是 0~100 的整数格（见 createSlider），不是连续量 ⇒
+ *   - 读数必须**由当前格反算**，不能直接读 draft（否则 gapMs=25000 时滑块停在
+ *     10s、读数却写 25000，轻推一格又跳到 10000）；
+ *   - `syncFromDraft` 必须把"钳到网格后"的值**回写 draft**，让显示 == 保存；
+ *   - 可表示的配置值经 `值 -> 格 -> 值` 往返后必须原样不变（不擅自改动）。
+ */
+
+/** 动作间隔滑块 1 格 = 100 ms ⇒ 0~100 格覆盖 0~10000 ms */
+export const GAP_MS_STEP = 100;
+export const GAP_SLIDER_MAX = 100;
+
+/** 滑块格(0~100) → 毫秒（先夹到 0~100 整数格，再乘步长） */
+export const gapSliderToMs = (slider: number): number => {
+  const n = Number(slider);
+  const step = isFinite(n)
+    ? Math.max(0, Math.min(GAP_SLIDER_MAX, Math.round(n)))
+    : 0;
+  return step * GAP_MS_STEP;
+};
+
+/** 毫秒 → 最接近的滑块格(0~100)；超出 0~10000 ms 夹到两端 */
+export const gapMsToSlider = (ms: number): number => {
+  const n = Number(ms);
+  if (!isFinite(n) || n <= 0) {
+    return 0;
+  }
+  return Math.max(0, Math.min(GAP_SLIDER_MAX, Math.round(n / GAP_MS_STEP)));
+};
+
+/**
+ * 待机阈值滑块 0~100 格 → 秒（分段刻度）。
+ *
+ * ★ 0~60 秒每格 1 秒；61~100 格覆盖 66~300 秒、每格 6 秒：
+ *   - 低段保留秒级精度 —— 0 秒（= 立即触发，`settingsStore` 本来就允许
+ *     `standbyIdleMs: 0`）到 1 分钟都能精确表达；
+ *   - 出厂默认 **25 秒**、游戏原版 **30 秒**正好落在格点上（旧线性 5~300 映射里
+ *     25 秒被滑到 26 秒、30 秒根本拖不到，读数与保存值恒 ±1 秒错位）；
+ *   - 60 / 120 / 180 / 240 / 300 秒同样精确。
+ */
+export const STANDBY_MIN_SEC = 0;
+export const STANDBY_MAX_SEC = 300;
+const STANDBY_FINE_MAX_SEC = 60;
+const STANDBY_COARSE_STEP_SEC = 6;
+
+/** 滑块格(0~100) → 秒（结果严格落在网格上） */
+export const standbySliderToSec = (slider: number): number => {
+  const n = Number(slider);
+  const step = isFinite(n) ? Math.max(0, Math.min(100, Math.round(n))) : 0;
+  if (step <= STANDBY_FINE_MAX_SEC) {
+    return step;
+  }
+  return (
+    STANDBY_FINE_MAX_SEC +
+    (step - STANDBY_FINE_MAX_SEC) * STANDBY_COARSE_STEP_SEC
+  );
+};
+
+/** 秒 → 最接近的滑块格(0~100)；超出 0~300 秒夹到两端 */
+export const standbySecToSlider = (sec: number): number => {
+  const n = Number(sec);
+  if (!isFinite(n) || n <= 0) {
+    return 0;
+  }
+  if (n >= STANDBY_MAX_SEC) {
+    return 100;
+  }
+  if (n <= STANDBY_FINE_MAX_SEC) {
+    return Math.round(n);
+  }
+  return Math.min(
+    100,
+    STANDBY_FINE_MAX_SEC +
+      Math.round((n - STANDBY_FINE_MAX_SEC) / STANDBY_COARSE_STEP_SEC)
+  );
+};
+
+/** 待机秒数读数文案（"25 秒" / "5 分 0 秒"） */
+export const formatStandbySec = (sec: number): string => {
+  const s = Math.max(0, Math.round(sec));
+  return s >= 60 ? Math.floor(s / 60) + ' 分 ' + (s % 60) + ' 秒' : s + ' 秒';
+};
+
 /*
  * ★ 下面所有 px 一律用 uiPx()（= `calc(Npx * var(--wb-ui-s, 1))`）：
  * 面板字号/尺寸随壁纸一起缩放，避免"浏览器小窗口看着正常、WE 全屏变小"。
@@ -1067,6 +1152,17 @@ export const createSettingsPanel = (
   const SB_MIN_H = 24;
   /** 面板当前局部缩放（1 = 不缩） */
   let panelK = 1;
+  /**
+   * 最近一次真正写到 `panel.style` 上的 `--wb-ui-s` 值（= 当时的 `s * panelK`）。
+   *
+   * ★ 写样式的判据必须是**实际要写入的值**（`s * panelK`），不能只看 `panelK`
+   *   有没有变：`panelK` 触底 `K_MIN` 后 `next === panelK` 会让循环直接 break，
+   *   若此时全局 `s` 变了（换显示器 / 改分辨率 / WE 视口变化），旧写法会把面板
+   *   内层永久冻在旧缩放上，与气泡/HUD 脱钩。
+   * ★ 同时保留幂等：值没变（差 < 0.002）就不写 ⇒ 不会和 ResizeObserver 互相
+   *   触发形成抖动。
+   */
+  let appliedScale = -1;
   const sbTrack = createEl(
     'div',
     [
@@ -1140,13 +1236,22 @@ export const createSettingsPanel = (
    * ★ 面板高度固定 `80vh`、`tabBody` 是 `flex:1` ⇒ `tabBody.clientHeight`
    *   **永远**就是"可用高度"（内容多寡不影响它）⇒ 不用再反推几何上限。
    *
-   * 幂等：`panelK` 不变时**不写样式** ⇒ 不会和 `ResizeObserver` 互相触发形成抖动。
+   * 幂等：**实际要写入的 `--wb-ui-s` 值**（`s * panelK`）没变时不写样式
+   * ⇒ 不会和 `ResizeObserver` 互相触发形成抖动；但 `panelK` 触底 `K_MIN`
+   * 时循环会提前 break，所以循环外还要再按 `s * panelK` 落一次。
    */
+  const applyPanelScale = () => {
+    const want = getUiScale() * panelK;
+    if (Math.abs(want - appliedScale) < 0.002) {
+      return;
+    }
+    appliedScale = want;
+    panel.style.setProperty(UI_SCALE_VAR, String(want));
+  };
   const fitPanelScale = () => {
     if (!cornerVisible || !open) {
       return;
     }
-    const s = getUiScale();
     for (let i = 0; i < 3; i++) {
       const avail = tabBody.clientHeight;
       const content = tabBody.scrollHeight;
@@ -1165,8 +1270,11 @@ export const createSettingsPanel = (
         break;
       }
       panelK = next;
-      panel.style.setProperty(UI_SCALE_VAR, String(s * panelK));
+      applyPanelScale();
     }
+    // ★ 循环外必须再落一次：`panelK` 触底 `K_MIN` 后 `next === panelK` 会直接
+    //   break，但全局 `s` 可能已经变了 ⇒ 要按 `s * panelK` 重写，不能冻在旧值上
+    applyPanelScale();
   };
 
   /** 面板内容/可见性/视口变化后统一入口：先自适应，再对齐兜底滚动条 */
@@ -1677,8 +1785,6 @@ export const createSettingsPanel = (
   );
   gapLabel.textContent = '动作间隔';
   const gapSliderBox = createEl('div', 'flex:1 1 auto;min-width:0', gapRow);
-  /** 滑块 1 格 = 100 ms ⇒ 0~100 格覆盖 0~10000 ms */
-  const GAP_MS_STEP = 100;
   const gapSlider = createSlider('wb-set-gap');
   // SLIDER_WRAP 自带 margin-top（独立成行时用的）；塞进这一行里要去掉，否则会往下偏
   gapSlider.el.style.marginTop = '0';
@@ -1691,7 +1797,8 @@ export const createSettingsPanel = (
     gapRow
   );
   const paintGapValue = () => {
-    gapValue.textContent = Math.round(draft.idleSequenceGapMs) + ' 毫秒';
+    // ★ 读数由**滑块当前格**反算（显示值 == 滑块位置 == 保存值，见文件上方换算口径）
+    gapValue.textContent = gapSliderToMs(Number(gapSlider.value)) + ' 毫秒';
   };
 
   /* 待机阈值（**必须自绘滑块，不能是需要打字的输入框** —— WE 网页壁纸无键盘输入，见动作间隔滑块注释） */
@@ -1715,27 +1822,10 @@ export const createSettingsPanel = (
     'flex:1 1 auto;min-width:0',
     standbyRow
   );
-  /** 滑块 0~100 映射 5~300 秒（覆盖 5 秒到 5 分钟） */
-  const STANDBY_MIN_SEC = 5;
-  const STANDBY_MAX_SEC = 300;
-  const secToSlider = (sec: number): number =>
-    Math.min(
-      100,
-      Math.max(
-        0,
-        Math.round(
-          ((sec - STANDBY_MIN_SEC) / (STANDBY_MAX_SEC - STANDBY_MIN_SEC)) * 100
-        )
-      )
-    );
-  const sliderToSec = (s: number): number =>
-    Math.round(
-      STANDBY_MIN_SEC + (s / 100) * (STANDBY_MAX_SEC - STANDBY_MIN_SEC)
-    );
-  const fmtStandby = (sec: number): string =>
-    sec >= 60
-      ? Math.floor(sec / 60) + ' 分 ' + (sec % 60) + ' 秒'
-      : sec + ' 秒';
+  /**
+   * 滑块 0~100 映射 0~300 秒（分段刻度：0~60 秒每格 1 秒，其后每格 6 秒）。
+   * 换算与边界见文件上方的 `standbySliderToSec` / `standbySecToSlider`。
+   */
   const standbySlider = createSlider('wb-set-standby');
   // SLIDER_WRAP 自带 margin-top（独立成行时用的）；塞进这一行里要去掉，否则会往下偏
   standbySlider.el.style.marginTop = '0';
@@ -1748,7 +1838,10 @@ export const createSettingsPanel = (
     standbyRow
   );
   const paintStandbyValue = () => {
-    standbyValue.textContent = fmtStandby(Math.round(draft.standbyIdleSec));
+    // ★ 读数由**滑块当前格**反算（显示值 == 滑块位置 == 保存值）
+    standbyValue.textContent = formatStandbySec(
+      standbySliderToSec(Number(standbySlider.value))
+    );
   };
 
   /**
@@ -3224,11 +3317,16 @@ export const createSettingsPanel = (
     }
     cbTrail.checked = draft.pointerTrailEnabled;
     cbSeq.checked = draft.idleSequenceEnabled;
-    gapSlider.value = String(
-      Math.min(100, Math.round(draft.idleSequenceGapMs / GAP_MS_STEP))
-    );
+    /**
+     * ★★ 两个滑块：先把 draft 夹到滑块网格，再把**网格值回写 draft**
+     *   ⇒ 面板显示值 == 滑块位置 == 真正保存的值（P1-3 的核心不变量）。
+     *   可表示的配置值（如 500ms / 25s）经往返后不变。
+     */
+    gapSlider.value = String(gapMsToSlider(draft.idleSequenceGapMs));
+    draft.idleSequenceGapMs = gapSliderToMs(Number(gapSlider.value));
     paintGapValue();
-    standbySlider.value = String(secToSlider(draft.standbyIdleSec));
+    standbySlider.value = String(standbySecToSlider(draft.standbyIdleSec));
+    draft.standbyIdleSec = standbySliderToSec(Number(standbySlider.value));
     paintStandbyValue();
     // ★ 三个通道各重画一次（勾选态来自 draft，不是 view）
     standbyChips.paint();
@@ -3397,9 +3495,8 @@ export const createSettingsPanel = (
   });
 
   const onGapChange = () => {
-    const n = Number(gapSlider.value);
-    draft.idleSequenceGapMs =
-      isFinite(n) && n >= 0 ? Math.round(n) * GAP_MS_STEP : 0;
+    // ★ 与 syncFromDraft / 读数同一口径：draft 直接取滑块当前格代表的毫秒
+    draft.idleSequenceGapMs = gapSliderToMs(Number(gapSlider.value));
     paintGapValue();
   };
   gapSlider.addEventListener('input', onGapChange);
@@ -3409,7 +3506,9 @@ export const createSettingsPanel = (
   /* 待机触发聊天的延迟：秒 → draft，实时刷新右侧读数 */
   const onStandbyChange = () => {
     const n = Number(standbySlider.value);
-    draft.standbyIdleSec = isFinite(n) ? sliderToSec(n) : 25;
+    draft.standbyIdleSec = standbySliderToSec(
+      isFinite(n) ? n : standbySecToSlider(25)
+    );
     paintStandbyValue();
   };
   standbySlider.addEventListener('input', onStandbyChange);

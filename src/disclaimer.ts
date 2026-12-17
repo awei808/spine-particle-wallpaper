@@ -340,15 +340,31 @@ export const createDisclaimer = (
    * ⇒ `body.clientHeight` 就是可用高度；超高时按比例覆盖卡片上的 `--wb-ui-s`
    * （内层所有字号/间距都走 uiPx ⇒ 整块等比缩），而不是指望滚动。
    *
-   * 幂等：`bodyK` 不变时不写样式 ⇒ 不会和 ResizeObserver 互相触发形成抖动。
+   * 幂等：**实际要写入的 `--wb-ui-s` 值**（`s * bodyK`）没变时不写样式
+   * ⇒ 不会和 ResizeObserver 互相触发形成抖动；但 `bodyK` 触底 `K_MIN`
+   * 时循环会提前 break，所以循环外还要再按 `s * bodyK` 落一次。
    */
   const K_MIN = 0.62;
   let bodyK = 1;
+  /**
+   * 最近一次真正写到 `card.style` 上的 `--wb-ui-s` 值（= 当时的 `s * bodyK`）。
+   * ★ 判据必须看实际要写的值而不是 `bodyK`：触底 `K_MIN` 后 `bodyK` 不再变，
+   *   但全局 `s` 变了（换显示器 / 改分辨率 / WE 视口变化）仍必须重写，
+   *   否则弹窗内层会永久冻在旧缩放上、与气泡/HUD 脱钩。
+   */
+  let appliedScale = -1;
+  const applyBodyScale = () => {
+    const want = getUiScale() * bodyK;
+    if (Math.abs(want - appliedScale) < 0.002) {
+      return;
+    }
+    appliedScale = want;
+    card.style.setProperty(UI_SCALE_VAR, String(want));
+  };
   const fitContent = () => {
     if (!visible) {
       return;
     }
-    const s = getUiScale();
     for (let i = 0; i < 3; i++) {
       const avail = body.clientHeight;
       const content = body.scrollHeight;
@@ -367,8 +383,11 @@ export const createDisclaimer = (
         break;
       }
       bodyK = next;
-      card.style.setProperty(UI_SCALE_VAR, String(s * bodyK));
+      applyBodyScale();
     }
+    // ★ 循环外必须再落一次：`bodyK` 触底 `K_MIN` 后循环直接 break，
+    //   若全局 `s` 已变仍要按 `s * bodyK` 重写（不冻在旧值上）
+    applyBodyScale();
   };
 
   const applyVisibility = () => {
