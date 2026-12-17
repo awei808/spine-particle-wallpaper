@@ -42,8 +42,8 @@
   `spine-wallpaper-engine/`（本仓库）、`灵魂潮汐-resource/`（原始 APK/数据）、`tkfm/`、
   `soultide-live2d-spine-tools/`。
 - 还能用的壁纸成品：WE 部署目录 `<WE>/projects/myprojects/` 下的
-  `星见亚砂-盛夏游乐场9.21`（S9，`bundle.js` 与当前 `dist/bundle.js` 同哈希，2026-11-16 部署）、
-  `星语心恋S8`、`蝶语吟花S6`（两者 `bundle.js` 还是 2026-10-23 旧引擎，未随 D1/D3 重部署）。
+  `星见亚砂-盛夏游乐场9.21`（S9，已随 2026-12-17 修复重部署）、`蝶语吟花S6`
+  （已随 2026-12-17 修复重部署，D1/D2 两项绕过已撤）、`星语心恋S8`（bundle 仍是 2026-10-23 旧引擎）。
 - 下文引用为「外置工程树」的脚本/证据（`21_生成配置.py`、`_验证_花循环边界.py`、
   `out/shot/bl_game_vs_we.png`、`step2_web_p3` 等）**均已不在本机**，路径只作历史记录。
 
@@ -127,18 +127,25 @@ BoxShell / BoxEdge / Mesh / Sprite —— 三个产物 0 用例。
 > 对照图 `out/shot/bl_game_vs_we.png` 已丢失（`Downloads/` 的 50s 录屏也不在）；本机只剩 WE 部署目录的
 > 成品工程 `蝶语吟花S6`（仍跑 2026-10-23 旧 bundle，config 仍带绕过：hua01/hua02 `maxNumParticles=2`）。
 > 下表「现行绕过」列是清理前的记录；撤绕过只能直接改 `蝶语吟花S6/assets/config.json` 并重部署新 bundle。
-> **2026-10-30 `12294d5` 已修 D1 / D3**；D2 只更正了注释与 `_regress/73` 断言口径，引擎侧正修未做。
+> **`12294d5` 已修 D1 / D3**；D2 的 pivot 消费公式也已落到 `buildGeometry`（顶点偏移 + 绕锚点旋转，quad/mesh 同式）。
+> 2026-12-17 复核：S6 两项绕过已撤并重部署；另修 `RotationModule` 按归一化寿命逐帧求值（`_regress/109`）。
 
 | # | 差异 | 症状（S6 实测） | 现行绕过（S6 生成器，已不可用） | 状态 / 剩余修复 |
 |---|---|---|---|---|
-| D1 | **burst 先于寿命结算**。Unity 同帧内先回收死亡粒子、再发射 ⇒ maxN=1 也能同帧替换；本引擎相反 ⇒ 重发被占坑拒绝 | burst-only + 循环 + lifetime≥cycleSec 的系统，周期边界后**消失一整个周期**：hua01/hua02 可见 20s → 消失 20s → 40s 才重生（资产 maxN=1） | `21_生成配置.py` 给 hua01/hua02 `maxNumParticles +1`（同帧"旧死新生"替换；残存 ≤0.2s/次的浮点跨整竞态间隙，2-3 帧/20s，不可感知） | ✅ **已修**（`12294d5`）：`ParticleAnimator` 的 update 把寿命结算/回收挪到 burst 发射前。**待做**：S6 撤绕过（maxN 回资产值 1）、重部署新 bundle，用同一 CDP 口径复验 count 全程恒 1 |
-| D2 | **`renderer.pivot` 只在 mesh 渲染模式生效**（bundle `if(4===this.rMode…)`），billboard 不消费。Unity 的 ParticleSystemRenderer.pivot 对 billboard 同样生效：锚点钉在粒子位置，quad 绕锚点刚体旋转 | S6 `hua01/hua02` 的 pivot=[0,+0.5,0] 是全 prefab 39 个粒子节点里**仅有的非零项**；不消费 ⇒ 花低半直径（≈290/273 单位）、几乎全在画布外（用户报"向日葵没碰到窗户下沿"） | `21_生成配置.py` 烘焙进位置：`y += pivot[1] × startSize × localScale`（prefab 单位，×k 同常）。代价：rotCurve（±2°）的摆动中心仍是 quad 中心而非锚点 ⇒ 花边缘 ≤10 单位误差，实测可忽略 | ⬜ **引擎侧未修**：billboard 分支消费 pivot（顶点偏移 + 旋转绕锚点）；2026-10-30 只改了注释与 `_regress/73` 断言口径。修完撤 S6 位置烘焙（位置回资产值），对照实录帧复验（莲花顶 y=-158） |
+| D1 | **burst 先于寿命结算**。Unity 同帧内先回收死亡粒子、再发射 ⇒ maxN=1 也能同帧替换；本引擎相反 ⇒ 重发被占坑拒绝 | burst-only + 循环 + lifetime≥cycleSec 的系统，周期边界后**消失一整个周期**：hua01/hua02 可见 20s → 消失 20s → 40s 才重生（资产 maxN=1） | `21_生成配置.py` 给 hua01/hua02 `maxNumParticles +1`（同帧"旧死新生"替换；残存 ≤0.2s/次的浮点跨整竞态间隙，2-3 帧/20s，不可感知） | ✅ **已修**（`12294d5`）：`ParticleAnimator` 的 update 把寿命结算/回收挪到 burst 发射前。✅ **2026-12-17 已撤绕过**：S6 `hua01/hua02` `maxNumParticles` 回 1、重部署当前 bundle；45s 模拟复验 count 全程 1 |
+| D2 | **`renderer.pivot` 只在 mesh 渲染模式生效**（bundle `if(4===this.rMode…)`），billboard 不消费。Unity 的 ParticleSystemRenderer.pivot 对 billboard 同样生效：锚点钉在粒子位置，quad 绕锚点刚体旋转 | S6 `hua01/hua02` 的 pivot=[0,+0.5,0] 是全 prefab 39 个粒子节点里**仅有的非零项**；不消费 ⇒ 花低半直径（≈290/273 单位）、几乎全在画布外（用户报"向日葵没碰到窗户下沿"） | `21_生成配置.py` 烘焙进位置：`y += pivot[1] × startSize × localScale`（prefab 单位，×k 同常）。代价：rotCurve（±2°）的摆动中心仍是 quad 中心而非锚点 ⇒ 花边缘 ≤10 单位误差，实测可忽略 | ✅ **2026-12-17 复核已实现**：`ParticleAnimator.buildGeometry` 统一式消费 pivot（顶点偏移 + 绕锚点旋转，quad/mesh 同式），`_regress/73` 按实录口径；S6 `hua01/hua02` 已撤位置烘焙（`y=-568.542857` / `-518.7`），新引擎+资产值几何与旧引擎+绕过逐位一致 |
 | D3 | **update 的 dt 钳到 0.1s**（Unity 无钳制） | ① CDP/驱动验证时大步长被吃：`step(17, 1)` 只前进 0.1s（`_验证_花循环边界.py` 第一版踩过）；② 真实掉帧 >100ms 时粒子进入慢动作 | 验证脚本一律连续 0.1s 小步进 | ✅ **已修**（`12294d5`）：钳制上限 0.1s → **1/3s**（对齐 Unity `maximumDeltaTime` 缺省），验证可正常大步进 |
 
 **回归面提醒**：S8 / S9 / demo 走同一粒子管线——D2 修复并撤绕过后，需各跑一遍
 30（对照实录）/ 31（隔离图）口径复核（`_regress/46` 审计脚本本机也不存在），确认既有观感零回归。
 原 50s 游戏实录（`Downloads/Screenrecorder-2026-10-24-23-28-59-479.mp4`）已不在本机；历史结论：
 游戏侧花粒子**全程连续、无 20s 周期性消失**，两次全帧变暗是全局压暗（对照区同步），非粒子行为。
+
+### 1.8 已知观感问题（只记录，不分析原因）
+
+| 项 | 现状 |
+|---|---|
+| **S6「蝶语吟花」两个 `hua` 底部硬切边仍可见** | 已在代码层优化（`rotationCurve` 按寿命曲线逐帧求值等），撤回绕过并部署新 bundle 后画面仍可见；可能是画面长宽比与游戏不一致导致的（未验证）；不展开原因分析。详见 `docx/ISSUE_S6蝶语吟花底部硬切边_2026-12-17.md` |
 
 ---
 

@@ -127,8 +127,8 @@ public/audio-check.html  Audio-format self-test page (canPlayType + real decode 
 > What is left locally:
 >
 > - deployed WE projects under `<WE>/projects/myprojects/`: `星见亚砂-盛夏游乐场9.21`
->   (S9, bundle matches current `dist/`), `星语心恋S8`, `蝶语吟花S6` (both still on the
->   2026-10-23 engine bundle, not redeployed after the particle D1/D3 fix);
+>   (S9, bundle matches current `dist/`) and `蝶语吟花S6` (bundle matches current `dist/`;
+>   D1/D2 workarounds withdrawn); `星语心恋S8` (still on the 2026-10-23 engine bundle);
 > - `scripts/deployWe.ts` — copies `dist/` into a WE project dir; does NOT write
 >   `project.json` when one exists; `--audio-check` repoints `file` to `audio-check.html`;
 > - `npm run pack` (`scripts/packEngine.ts`) — builds a standalone engine package;
