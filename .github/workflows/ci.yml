@@ -1,0 +1,36 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # packages/threejs-spine-3.8-runtime-es6 是构建必需的子模块（未初始化 = 构建失败）
+          submodules: recursive
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 18
+          cache: npm
+
+      - name: Install root dependencies
+        run: npm ci
+
+      # 子模块的 build/ 目录不入库 ⇒ 先构建它的 JS + .d.ts（tsconfig 的路径映射也依赖这些 .d.ts）
+      - name: Install & build spine runtime submodule
+        run: |
+          npm ci --prefix packages/threejs-spine-3.8-runtime-es6
+          npm run build --prefix packages/threejs-spine-3.8-runtime-es6
+
+      - name: Type check (strict, src + scripts + _regress)
+        run: npm run typecheck
+
+      # npm test 会先 npm run build（保证产物断言测的是本次源码，而不是上一次的 bundle.js）
+      - name: Build and run offline regressions
+        run: npm test
