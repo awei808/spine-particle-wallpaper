@@ -13,7 +13,6 @@
 
 | # | 项 | 现状 / 下一步 |
 |---|---|---|
-| 1 | **m4a 在 WE 的 CEF 里真机取证** | 工具就绪、未跑。用 `scripts/deployWe.ts <工程目录> --audio-check` 验证；取证前 `audio.extOrder` 的 m4a 保持末位 |
 | 2 | 面板 v2：自绘单行文本输入 | 未开工（隐藏 `<textarea>` + 自绘 caret），才能新建全新台词；v1 只能继承现有条目 |
 | 3 | 面板开放 `pick.group` / `pick.cooldownMs` | 未开工；引擎已支持，v1 只暴露优先级与「每天一次」 |
 | 4 | `greetingRanges` 彻底退场 | 只剩「时段数值出处」身份，引擎不读；改它不会改变行为 |
@@ -30,7 +29,6 @@
 
 | # | 项 | 现状 |
 |---|---|---|
-| 10 | 页脚「恢复默认」加二次确认 | 现在单击即重载 |
 | 11 | 列表型覆盖（`phases` / `*Kinds`）的版本迁移机制 | 没有，与旧存档兼容同一件事 |
 
 ### 1.4 新需求（未开工）
@@ -66,10 +64,7 @@
 - **S6 随机 gravityModifier 被压成中值**：prefab 为 `0.1~0.15`（lizi_san）/`0.3~0.5`（touch2_huaban_2），config 写死 0.125 / 0.4；需 schema 支持随机 gravity。
 - **S6 hua01/hua02 `looping=false` 改为常驻循环**：有意适配，非严格 Unity 循环；保留（需原版实录再定）。
 - **模块只实现视觉子集**：Color over Lifetime 仅 alpha（无 RGB 梯度）、Size over Lifetime 缺分轴、CustomData 针对扫光路径；系统内粒子排序（`sortMode`）未实现。
-- **S8 配置侧待补**：
-  - 部署版 `trail01` 缺 `shape.boxX/boxY`（prefab 50×300）与 `renderer.alignment=Local`；`fx_touch1_glow/_1` 缺 renderer alignment=Local；
-  - S8 `trail01.velocity` 的曲线在 prefab 有非线性每键切线，当前 schema 只有首/尾斜率、`keysAt` 为线性；需扩展每键切线/Hermite 插值（`fx_touch1_glow` 等已有 config 可同步）。
-- **S9/S8/S6 已部署 WE 工程尚未同步此轮引擎与配置**：需重新 build + `deployWe.ts`（S9 还要合并新 `nodeQuat` / `niao.shape.boxY=0` 到部署 config；S8 合并上述配置）。
+- **S8 配置侧待补**：S8 `trail01.velocity` 的曲线在 prefab 有非线性每键切线，当前 schema 只有首/尾斜率、`keysAt` 为线性；需扩展每键切线/Hermite 插值（`fx_touch1_glow` 等已有 config 可同步）。
 - **Cone `nodeQuat` 路径 `rho/su`、`t/su` 的 `s*u=0` 防御**（P3）：当前配置非零，加守卫即可。
 - **Unity 基准未入库**：`_regress/115` 固化公式与合成数据，Unity 探针工程/输出不在仓库（本机 `D:\Unity\exp\pprobe`）；可补 reference fixture / golden test。115 未强制 public 与 demo config 逐字段同步（public 为本地 gitignored 素材）。
 

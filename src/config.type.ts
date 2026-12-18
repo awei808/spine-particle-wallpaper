@@ -1054,8 +1054,10 @@ export type SubtitleAudioConfig = {
    * | `[]` | **显式关闭兜底**：只试 `voice` 里写的那个扩展名（无扩展名的条目将无法定位） |
    * | 有项但全是垃圾 | 退回缺省（容忍拼错，不当成"关掉兜底"） |
    *
-   * ⚠️ `m4a` 故意排最后：WE 的 CEF 对 AAC 支持不稳，放前面会"明明有 ogg、
-   * 却先撞一条解不了的 m4a"。改顺序前先看 `docx/PLAN_自定义事件系统_2026-10-18.md` §9 的实测待办。
+   * ⚠️ `m4a` 故意排最后：2026-12-18 在 WE 的 CEF（webwallpaper64 / Chromium 156）
+   * 实测不能解码 AAC/MP4（`canPlayType('audio/mp4; codecs="mp4a.40.2"')` 为空、
+   * 真实 `.m4a` 文件 `SRC_NOT_SUPPORTED`）；放前面会"明明有 ogg、却先撞一条解不了的 m4a"。
+   * 发行前请把 m4a 语音转成 ogg/mp3。
    * ⚠️ 与 `SubtitleAudioConfig.enabled` 无关：本字段只影响**找到哪个文件**，不控制是否出声。
    */
   extOrder?: string[];

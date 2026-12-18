@@ -73,6 +73,9 @@
  *    `play()` 造成的，不是文件的错。
  * 3. **探测结果全否定时不信探测、按原顺序实测**（fail-safe）。WE 的 CEF 对
  *    `m4a/aac` 的 `canPlayType` 回答不可靠：说 "" 但实际能解码是真实存在的组合。
+ *    （2026-12-18 在 WE 的 CEF 真机实测**确实不支持 AAC/MP4**：真实 `.m4a` 文件报
+ *    `SRC_NOT_SUPPORTED`、`decodeAudioData` 也解不了；但其它壳仍可能有"说空能解"，
+ *    所以保留 fail-safe。）
  *    "全都不支持 ⇒ 那就不播"会让整条语音静音且无从排查，代价远大于多试两次。
  *
  * ### ★★ `ended` ≠ `paused`（2026-10-20，线上复现后补）
@@ -135,8 +138,11 @@ export const VOICE_MIME: { [ext: string]: string } = {
 /**
  * 缺省兜底顺序。
  *
- * ⚠️ `m4a` **排在最后**是刻意的：WE 的 CEF 对 AAC 的支持不稳（PLAN §8 的实测待办），
+ * ⚠️ `m4a` **排在最后**是刻意的：2026-12-18 在 WE 的 CEF（webwallpaper64 /
+ * Chromium 156）真机实测**不能解码 AAC/MP4**（`canPlayType('audio/mp4; codecs="mp4a.40.2"')`
+ * 为空、真实 `.m4a` 文件 `SRC_NOT_SUPPORTED`、`decodeAudioData` 报错）；
  * 把它放前面会让"明明有 ogg、却先撞一条解不了的 m4a"变成常态。
+ * 发行工程里的 m4a 语音请预先转成 ogg/mp3。
  */
 export const DEFAULT_VOICE_EXT_ORDER = ['ogg', 'mp3', 'wav', 'm4a'];
 
@@ -627,7 +633,7 @@ export const createVoicePlayer = (
     // ③ 能力探测：跳过硬不支持的格式
     const usable = chain.filter((c) => canPlay(audio, c.ext));
     if (usable.length === 0) {
-      // fail-safe：探测说全都不支持时不信它，按原顺序实测（CEF 对 m4a 的回答不可靠）
+      // fail-safe：探测说全都不支持时不信它，按原顺序实测（WE CEF 的 m4a 已实测不支持，见文件头）
       if (!warnedProbe && chain.length > 1) {
         warnedProbe = true;
         console.warn(

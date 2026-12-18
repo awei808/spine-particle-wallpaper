@@ -21,7 +21,9 @@
          与 `voicePlayer` 的 `canPlay` 同口径）；
       2. **真实解码** —— `new Audio(url)` 等 `canplaythrough` / `error`，
          这才是"这个文件在这个宿主里到底能不能播"；
-      3. 环境指纹（UA / 是否 CEF），用来说明"这次结论是在哪个壳里测的"。
+      3. 环境指纹（UA / 是否 WE CEF），用来说明"这次结论是在哪个壳里测的"。
+         ⚠️ WE 的 webwallpaper64 会把 UA 里的 CEF 标记去掉（只剩标准 Chrome UA）⇒
+         用 WE 注入的全局 `___wpxUnpause` / `wallpaperRegisterAudioListener` 辅助判定。
 
       ## 用法
 
@@ -216,11 +218,14 @@
         <tbody id="m4a"></tbody>
       </table>
       <div class="hint">
-        原理：用 <code>MediaRecorder</code> 录一段 0.6 秒的正弦波，容器选
-        <code>audio/mp4</code>（AAC）。能录 ⇒ 这个壳里有 **AAC/MP4 编码器**；
-        再把这段字节喂给 <code>decodeAudioData</code> 与 <code>&lt;audio&gt;</code>
-        ⇒ 直接回答"**解码器**在不在"，不必先去找一个 m4a 文件。
-        <br />⚠️ 编码器在 ≠ 解码器在（反之亦然），所以两个都测；两行都绿才算"m4a 可用"。
+        原理：用 <code>MediaRecorder</code> 录一段 0.6 秒的正弦波，再把字节喂给
+        <code>decodeAudioData</code> 与 <code>&lt;audio&gt;</code> 回读。
+        <br />⚠️ <b><code>audio/mp4</code> 容器可编码 ≠ AAC 可编码</b>：Chromium / WE 的 CEF
+        会把 <b>Opus 装进 MP4</b>（2026-12-18 WE 实测：支持类型里只有
+        <code>audio/mp4</code> 与 <code>audio/webm;codecs=opus</code>，没有
+        <code>audio/mp4;codecs=mp4a.40.2</code>；ffmpeg 检查录出的字节确实是 Opus）。
+        只有「支持的类型」里出现 <code>audio/mp4;codecs=mp4a.40.2</code> 才代表 AAC 编码器在；
+        判断 m4a（AAC）能否真正播放，应以第 ③ 段拿<b>真实 .m4a 文件</b>实测为准。
       </div>
     </section>
 
@@ -265,9 +270,12 @@
           }
         });
 
+        var weGlobals = !!(
+          window.___wpxUnpause || window.wallpaperRegisterAudioListener
+        );
         var out = {
           ua: ua,
-          isCef: /CEF|Wallpaper Engine/i.test(ua),
+          isCef: /CEF|Wallpaper Engine/i.test(ua) || weGlobals,
           canPlay: canPlay,
           results: [],
           done: false,
@@ -289,10 +297,13 @@
         }
         row('UA', '<code>' + ua.replace(/</g, '&lt;') + '</code>');
         row(
-          '是否 CEF',
+          '是否 WE CEF',
           out.isCef
-            ? '<span class="ok">是</span>'
-            : '<span class="warn">否（这是普通浏览器，结论不能代表 WE）</span>'
+            ? '<span class="ok">是' +
+                (weGlobals ? '（WE 注入全局存在）' : '（UA 含 CEF 标记）') +
+                '</span>'
+            : '<span class="warn">否（这是普通浏览器，结论不能代表 WE；' +
+                '若确在 WE 里请以页面地址 file:///…/projects/myprojects/ 为准）</span>'
         );
         row(
           'AudioContext',
@@ -601,6 +612,7 @@
           mimes.forEach(function (m) {
             supported[m] = !!(MR && MR.isTypeSupported && MR.isTypeSupported(m));
           });
+          var aacSupported = !!supported['audio/mp4;codecs=mp4a.40.2'];
           kv(
             'MediaRecorder',
             MR
@@ -608,7 +620,13 @@
               : '<span class="bad">不存在（老 CEF 没有）</span>'
           );
           kv(
-            'audio/mp4 可编码',
+            'AAC/MP4 可编码（mp4a.40.2）',
+            aacSupported
+              ? '<span class="ok">是</span>'
+              : '<span class="bad">否（audio/mp4 可能只是 Opus 容器）</span>'
+          );
+          kv(
+            'audio/mp4 容器可编码（不保证 AAC）',
             supported['audio/mp4']
               ? '<span class="ok">是</span>'
               : '<span class="bad">否</span>'
@@ -623,14 +641,18 @@
           );
 
           var AC = window.AudioContext || window.webkitAudioContext;
-          var mime = supported['audio/mp4;codecs=mp4a.40.2']
+          var mime = aacSupported
             ? 'audio/mp4;codecs=mp4a.40.2'
             : supported['audio/mp4']
             ? 'audio/mp4'
             : '';
+          var codecTag = aacSupported ? 'AAC/MP4' : 'audio/mp4（非 AAC，可能为 Opus）';
           if (!MR || !AC || !mime) {
-            line('录制 0.6s AAC/MP4', null, '本壳没有 MediaRecorder 或 audio/mp4 编码器');
-            out.m4a = { supported: false };
+            line('录制 0.6s AAC/MP4', null, '本壳没有 MediaRecorder 或可用的 audio/mp4 编码器');
+            out.m4a = {
+              supported: aacSupported,
+              audioMp4: !!supported['audio/mp4'],
+            };
             return;
           }
           var ac = new AC();
@@ -652,12 +674,16 @@
             } catch (e) {}
             var blob = new Blob(chunks, { type: mime });
             line(
-              '录制 0.6s AAC/MP4',
+              '录制 0.6s ' + codecTag,
               blob.size > 0,
               blob.size + ' bytes · type=' + (blob.type || '?')
             );
             if (!blob.size) {
-              out.m4a = { supported: true, recorded: false };
+              out.m4a = {
+                supported: aacSupported,
+                audioMp4: !!supported['audio/mp4'],
+                recorded: false,
+              };
               return;
             }
             /* ① decodeAudioData（解码器本体） */
@@ -688,7 +714,7 @@
               decodeDetail =
                 'throw: ' + (e && (e.message || e.name || String(e)));
             }
-            line('decodeAudioData 解 AAC/MP4', decodeOk, decodeDetail);
+            line('decodeAudioData 解 ' + codecTag, decodeOk, decodeDetail);
             /* ② <audio> 播放链路 */
             var playOk = false;
             var playDetail = '';
@@ -717,9 +743,10 @@
             } catch (e) {
               playDetail = 'throw: ' + e.message;
             }
-            line('<audio> 播 AAC/MP4', playOk, playDetail || '(4s 内无 canplaythrough)');
+            line('<audio> 播 ' + codecTag, playOk, playDetail || '(4s 内无 canplaythrough)');
             out.m4a = {
-              supported: true,
+              supported: aacSupported,
+              audioMp4: !!supported['audio/mp4'],
               recorded: blob.size,
               decode: decodeOk,
               play: playOk,
