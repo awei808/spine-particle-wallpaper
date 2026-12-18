@@ -36,9 +36,12 @@
  */
 
 import * as fs from 'fs';
+import * as path from 'path';
 
 import { Configs, DialogueEntry, TriggerEventKind } from '../src/config.type';
 import { buildPool, mergeKindPools, resolveTouchIds } from '../src/dialogue';
+import { parseEventsFile } from '../src/eventsFile';
+import { normalizeEventTable } from '../src/eventModel';
 
 /**
  * 外部路径**不写死本机绝对路径**：命令行参数 > 环境变量 > 仓库内相对缺省。
@@ -78,11 +81,26 @@ const ok = (name: string, cond: boolean, detail = ''): void => {
 /* ── 读真实 config ────────────────────────────────────────── */
 const cfg = JSON.parse(fs.readFileSync(CFG, 'utf8')) as Configs;
 const sub = cfg.subtitle;
-if (!sub || !sub.dialogues) {
-  console.error('config 缺少 subtitle.dialogues，无法回归: ' + CFG);
+if (!sub) {
+  console.error('config 缺少 subtitle，无法回归: ' + CFG);
   process.exit(2);
 }
-const dialogues = sub.dialogues;
+/**
+ * ★ 2026-10-19 后 `subtitle.dialogues` 已搬到同目录 `events.jsonc`（config 只剩环境参数）。
+ *   旧工作副本还带 dialogues 时照用；没有就从事件文件读并归一（与运行时同一入口）。
+ */
+let dialogues: DialogueEntry[] = sub.dialogues ?? [];
+if (!dialogues.length) {
+  const eventsPath = path.join(path.dirname(CFG), 'events.jsonc');
+  if (fs.existsSync(eventsPath)) {
+    const parsed = parseEventsFile(fs.readFileSync(eventsPath, 'utf8'));
+    dialogues = normalizeEventTable(parsed.events ?? []).events;
+  }
+}
+if (!dialogues.length) {
+  console.error('config / events.jsonc 里都读不到事件条目，无法回归: ' + CFG);
+  process.exit(2);
+}
 
 /**
  * ★ 2026-10-18（S8 迁移后）：真实 config 已经**没有** `touch` / `greeting` 旧池键，
@@ -118,7 +136,8 @@ if (!touchIdsInput.length) {
 
 /** 造测例用的假条目（只需要 actionId，`mergeKindPools` 不碰别的字段） */
 const mk = (id: number): DialogueEntry => ({ actionId: id } as DialogueEntry);
-const ids = (pool: DialogueEntry[]): number[] => pool.map((e) => e.actionId);
+const ids = (pool: DialogueEntry[]): number[] =>
+  pool.map((e) => e.actionId as number);
 
 /* ── A. resolveTouchIds：只去重，不再知道问候池 ───────────── */
 console.log('\nA. resolveTouchIds（归一 touch 数组：去重保序）');

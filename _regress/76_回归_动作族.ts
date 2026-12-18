@@ -436,7 +436,7 @@ eq(
   'G3 誓约前池里没有 postMarry 那 3 条',
   touchPre
     .map((d) => d.actionId)
-    .filter((id) => [63004, 63005, 63010].indexOf(id) >= 0),
+    .filter((id) => [63004, 63005, 63010].indexOf(id as number) >= 0),
   []
 );
 eq(
@@ -447,12 +447,16 @@ eq(
 eq('G5 待机闲聊池仍然是 1 条', buildPool(activePost, CHAT_IDS).length, 1);
 eq(
   'G6 ★ 誓约后点击池的动画名 100% 带 _marry（除 63003 的 touch2 → touch2_marry 也算）',
-  touchPost.filter((d) => !/_marry$/.test(d.animation)).map((d) => d.actionId),
+  touchPost
+    .filter((d) => !/_marry$/.test(d.animation ?? ''))
+    .map((d) => d.actionId),
   []
 );
 eq(
   'G7 誓约前点击池的动画名 100% 不带 _marry',
-  touchPre.filter((d) => /_marry$/.test(d.animation)).map((d) => d.actionId),
+  touchPre
+    .filter((d) => /_marry$/.test(d.animation ?? ''))
+    .map((d) => d.actionId),
   []
 );
 eq(

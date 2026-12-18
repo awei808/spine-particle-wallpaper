@@ -314,8 +314,8 @@ ok(
   [
     test({ dates: [] } as Condition, at(9)),
     test({ dates: ['02-30'] } as Condition, at(9)),
-    test({ dates: null } as Condition, at(9)),
-    test({ dates: '02-14' } as Condition, at(9, 0, 2026, 1, 14)),
+    test({ dates: null } as unknown as Condition, at(9)),
+    test({ dates: '02-14' } as unknown as Condition, at(9, 0, 2026, 1, 14)),
   ].join(',') === 'false,false,false,false'
 );
 

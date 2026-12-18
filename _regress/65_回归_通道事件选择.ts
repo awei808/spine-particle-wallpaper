@@ -39,6 +39,7 @@
  */
 
 import * as fs from 'fs';
+import * as path from 'path';
 
 import { Configs, TriggerEventKind } from '../src/config.type';
 import {
@@ -49,6 +50,8 @@ import {
   resolveTriggerIntent,
   resolveTriggerKinds,
 } from '../src/dialogue';
+import { parseEventsFile } from '../src/eventsFile';
+import { normalizeEventTable } from '../src/eventModel';
 import { applyOverrides, readView, sameView } from '../src/settingsStore';
 
 /**
@@ -98,10 +101,21 @@ const sub = cfg.subtitle;
  */
 const hasLegacyPools =
   !!sub?.greeting && typeof (sub as { standby?: unknown }).standby === 'number';
-const hasExplicitChannels = (sub?.dialogues ?? []).some(
+/**
+ * 2026-10-19 后事件条目搬到同目录 `events.jsonc`；`sub.dialogues` 缺席时从事件文件读。
+ */
+let dialoguesForPrecheck = sub?.dialogues ?? [];
+if (!dialoguesForPrecheck.length) {
+  const eventsPath = path.join(path.dirname(CFG), 'events.jsonc');
+  if (fs.existsSync(eventsPath)) {
+    const parsed = parseEventsFile(fs.readFileSync(eventsPath, 'utf8'));
+    dialoguesForPrecheck = normalizeEventTable(parsed.events ?? []).events;
+  }
+}
+const hasExplicitChannels = dialoguesForPrecheck.some(
   (d) => ((d as { on?: unknown }).on as unknown[] | undefined)?.length
 );
-if (!sub || !sub.dialogues || (!hasLegacyPools && !hasExplicitChannels)) {
+if (!sub || (!hasLegacyPools && !hasExplicitChannels)) {
   console.error(
     'config 既没有旧池键（greeting/standby）也没有条目级 on，无法回归: ' + CFG
   );
@@ -396,14 +410,14 @@ ok(
     const arr: TriggerEventKind[] = ['chat'];
     const o = applyOverrides(cfg, { touchKinds: arr });
     arr.push('touch');
-    return JSON.stringify(o.subtitle.touchKinds) === JSON.stringify(['chat']);
+    return JSON.stringify(o.subtitle!.touchKinds) === JSON.stringify(['chat']);
   })()
 );
 eq(
   'C7 applyOverrides：只给 voiceVolume ⇒ audio.volume 变、enabled 不动',
   (() => {
     const o = applyOverrides(cfg, { voiceVolume: 0.3 });
-    return [o.subtitle.audio.volume, o.subtitle.audio.enabled];
+    return [o.subtitle!.audio!.volume, o.subtitle!.audio!.enabled];
   })(),
   [0.3, sub.audio?.enabled]
 );
@@ -418,7 +432,7 @@ eq(
     });
     const v = readView(o);
     return [
-      o.subtitle.standbyIdleMs,
+      o.subtitle!.standbyIdleMs,
       v.standbyKinds,
       v.touchKinds,
       v.resumeKinds,
@@ -458,9 +472,9 @@ ok(
     v0,
     readView(
       applyOverrides(cfg, {
-        standbyKinds: ['chat'].slice(),
-        touchKinds: ['touch'].slice(),
-        resumeKinds: ['greet'].slice(),
+        standbyKinds: ['chat'].slice() as TriggerEventKind[],
+        touchKinds: ['touch'].slice() as TriggerEventKind[],
+        resumeKinds: ['greet'].slice() as TriggerEventKind[],
       })
     )
   ) === true
@@ -476,11 +490,11 @@ ok(
 
 /* 向后兼容：旧 config 没有这些字段 */
 const legacy = JSON.parse(JSON.stringify(cfg)) as Configs;
-delete legacy.subtitle.standbyKinds;
-delete legacy.subtitle.touchKinds;
-delete legacy.subtitle.resumeKinds;
-delete legacy.subtitle.standbyGreetEnabled;
-delete legacy.subtitle.standbyTouchEnabled;
+delete legacy.subtitle!.standbyKinds;
+delete legacy.subtitle!.touchKinds;
+delete legacy.subtitle!.resumeKinds;
+delete legacy.subtitle!.standbyGreetEnabled;
+delete legacy.subtitle!.standbyTouchEnabled;
 const lv = readView(legacy);
 eq(
   'C16 ★旧 config（五个键都缺）⇒ 视图仍是三个缺省（缺字段绝不能被判成"全关"）',

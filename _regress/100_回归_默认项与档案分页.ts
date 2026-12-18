@@ -68,7 +68,7 @@ eq(
 );
 eq(
   '写无效值 ⇒ 回落按宽',
-  readView({ fitAspect: 'bogus' } as Configs).fitAspect,
+  readView({ fitAspect: 'bogus' } as unknown as Configs).fitAspect,
   'width'
 );
 

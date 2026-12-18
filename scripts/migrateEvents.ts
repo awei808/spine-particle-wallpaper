@@ -216,10 +216,10 @@ const FIELD_ORDER = [
   'voice',
 ];
 
-const die = (msg: string): never => {
+function die(msg: string): never {
   console.error('[migrateEvents] ' + msg);
   process.exit(2);
-};
+}
 
 if (!fs.existsSync(configPath)) {
   die('找不到 config.json: ' + configPath);

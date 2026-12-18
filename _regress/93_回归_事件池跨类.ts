@@ -50,14 +50,36 @@ const strip = (t: string): string =>
     .replace(/\/\/.*$/gm, '')
     .replace(/,(\s*[\]}])/g, '$1');
 
-const raw = JSON.parse(
-  strip(
-    fs.readFileSync(
-      path.resolve(__dirname, '../public/assets/events.jsonc'),
-      'utf8'
-    )
-  )
-) as { events: DialogueEntry[] };
+/**
+ * 真实事件表定位：`WK_EVENTS` 显式指定 > 与 `WK_CONFIG` 同目录的 `events.jsonc`
+ * > 本机 `public/assets` > 仓库内已跟踪的 demo S9 素材（CI 无 public/assets 时）。
+ */
+const eventsPath = ((): string => {
+  if (process.env.WK_EVENTS) {
+    return process.env.WK_EVENTS;
+  }
+  if (process.env.WK_CONFIG) {
+    const beside = path.join(
+      path.dirname(path.resolve(process.env.WK_CONFIG)),
+      'events.jsonc'
+    );
+    if (fs.existsSync(beside)) {
+      return beside;
+    }
+  }
+  const candidates = [
+    path.resolve(__dirname, '../public/assets/events.jsonc'),
+    path.resolve(__dirname, '../demo/S9_盛夏游乐场/assets/events.jsonc'),
+  ];
+  const hit = candidates.find((p) => fs.existsSync(p));
+  if (!hit) {
+    throw new Error('找不到 events.jsonc（可设 WK_EVENTS / WK_CONFIG）');
+  }
+  return hit;
+})();
+const raw = JSON.parse(strip(fs.readFileSync(eventsPath, 'utf8'))) as {
+  events: DialogueEntry[];
+};
 const table = normalizeEventTable(raw.events).events;
 
 const now = new Date(2026, 9, 21, 0, 30, 0);
@@ -114,8 +136,15 @@ eq(
     ?.id,
   'game:64003'
 );
+/**
+ * `custom:dawn-greet` 只存在于本机 public/assets 素材（demo S9 示例没有该条）
+ * ⇒ 期望按事件表实际内容回退，避免 CI 用 demo 素材时假 FAIL。
+ */
+const hasDawnGreet = table.some((e) => e.id === 'custom:dawn-greet');
 eq(
-  'D2b resume + greet类 @06:00（5–12 那条 + dawn-greet）',
+  'D2b resume + greet类 @06:00（5–12 那条' +
+    (hasDawnGreet ? ' + dawn-greet' : '') +
+    '）',
   keysOf(
     collectCandidates(table, {
       channel: 'resume',
@@ -123,7 +152,7 @@ eq(
       now: new Date(2026, 9, 21, 6, 0, 0),
     })
   ),
-  ['custom:dawn-greet', 'game:64001']
+  hasDawnGreet ? ['custom:dawn-greet', 'game:64001'] : ['game:64001']
 );
 /**
  * ★ 必须带 `ctx.zone='hand'`：表里有 `custom:hold-hand`（`when.ctx.zone=hand`），
@@ -190,7 +219,7 @@ const signalLocked: DialogueEntry = {
   on: ['resume'],
   kind: 'greet',
   pick: undefined,
-  when: { ctx: { signal: 'boot' } },
+  when: { ctx: { signal: ['boot'] } },
 };
 eq(
   'F1 when.ctx.signal=boot 在待机通道取不到',

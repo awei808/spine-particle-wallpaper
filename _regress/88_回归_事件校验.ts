@@ -57,7 +57,10 @@ const events: DialogueEntry[] = [
   E({ id: 'custom:cond', when: { calendar: { month: 13 } } }), // E_COND_INVALID
   E({ id: 'custom:particles', particles: ['p0', 'ghost'] }), // E_PARTICLES_UNKNOWN
   E({ id: 'custom:family', phase: 'ghost' }), //          E_FAMILY_UNKNOWN
-  E({ id: 'custom:unknown', when: { chance: 0.5 } }), //  E_COND_UNKNOWN
+  E({
+    id: 'custom:unknown',
+    when: { chance: 0.5 } as unknown as import('../src/config.type').Condition,
+  }), //  E_COND_UNKNOWN
   E({ id: 'custom:suffix', animation: 'chat' }), //       E_SUFFIX_MISSING（chat 存在、chat_marry 不存在）
   E({ id: 'custom:voice', voice: 'missing.ogg' }), //     E_VOICE_MISSING
   E({ id: 'custom:notenabled', phase: 'postMarry' }), //  W_FAMILY_NOT_ENABLED

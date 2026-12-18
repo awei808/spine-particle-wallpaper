@@ -9,8 +9,16 @@
       // `from 'core/src'`（它自己的 tsconfig 用 baseUrl: "." 能解析，根工程不能）。
       // 其 .js 产物已是相对路径 `../../core/src`，所以这只影响类型解析、不影响打包；
       // 映射到 build 里的 .d.ts 即可，不用改 vendor 产物（改了下次重新构建就丢）。
-      "core/*": ["packages/threejs-spine-3.8-runtime-es6/build/core/*"]
+      "core/*": ["packages/threejs-spine-3.8-runtime-es6/build/core/*"],
+      // `_regress/*` 直接 `import { SkeletonBinary } from 'threejs-spine-3.8-runtime-es6/core/src/...'`
+      // 用于 root 跑真身动画状态机。node_modules 里的包是 file: 软链，node 解析会落到子模块
+      // **源码 .ts**（没开 strict、会拖出上百条与主工程无关的类型错误）；类型检查时把
+      // 这个子路径映射到子模块既有产物里的 .d.ts。运行时仍走 ts-node 的原始解析。
+      "threejs-spine-3.8-runtime-es6/core/src/*": [
+        "packages/threejs-spine-3.8-runtime-es6/build/core/src/*"
+      ]
     },
+    "strict": true,
     "noImplicitAny": true,
     "module": "CommonJS",
     "target": "es6",
@@ -20,6 +28,6 @@
     "esModuleInterop": true,
     "resolveJsonModule": true
   },
-  "include": ["./src/**/*.ts"],
-  "exclude": ["node_modules"]
+  "include": ["./src/**/*.ts", "./scripts/**/*.ts", "./_regress/**/*.ts"],
+  "exclude": ["node_modules", "packages"]
 }

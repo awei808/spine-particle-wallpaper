@@ -133,7 +133,6 @@ function makeRig(mode?: TouchFeedbackMode) {
     idleAnimationName: 'idle',
     touchAnimations: ['touch2'],
     zones: [{ id: 'hit1', u0: 0, v0: 0, u1: 1, v1: 1 } as any],
-    touchPool: [],
     random: () => 0,
     touchFeedbackMode: mode,
   });

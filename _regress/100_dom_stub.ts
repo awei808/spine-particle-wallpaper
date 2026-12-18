@@ -36,7 +36,9 @@ export class StubEl {
   scrollHeight = 0;
   scrollTop = 0;
   style: {
-    [k: string]: string;
+    // 既存普通样式键（string），也挂 `setProperty` 方法 ⇒ 用 any 值类型
+    // （回归只把它当字符串/函数两用，不参与生产类型推导）。
+    [k: string]: any;
     setProperty: (k: string, v: string) => void;
   };
 

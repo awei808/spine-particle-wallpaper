@@ -311,7 +311,7 @@ eq(
   'D4 ★★并池：touch+greet ⇒ 内容 = touch + greet 全部条目（去重）',
   mergeKindPools(['touch', 'greet'], TOUCH_POOLS)
     .map((e) => e.actionId)
-    .sort((a, b) => a - b),
+    .sort((a, b) => (a ?? 0) - (b ?? 0)),
   [64001, 64002, 64003, 64005]
 );
 eq(
@@ -419,9 +419,9 @@ const queuedCfg = applyOverrides(cfgNew, {
 eq(
   'F3 applyOverrides ⇒ 两个字段都落到 subtitle，且**不就地改原 config**',
   [
-    queuedCfg.subtitle.touchFeedbackMode,
-    queuedCfg.subtitle.greetMode,
-    cfgNew.subtitle.touchFeedbackMode,
+    queuedCfg.subtitle!.touchFeedbackMode,
+    queuedCfg.subtitle!.greetMode,
+    cfgNew.subtitle!.touchFeedbackMode,
   ],
   ['queue', 'random', undefined]
 );
@@ -440,10 +440,10 @@ eq(
       standbyIdleSec: 60,
     });
     return [
-      o.subtitle.touchFeedbackMode,
-      o.subtitle.greetMode,
+      o.subtitle!.touchFeedbackMode,
+      o.subtitle!.greetMode,
       readView(o).standbyKinds,
-      o.subtitle.standbyIdleMs,
+      o.subtitle!.standbyIdleMs,
     ];
   })(),
   ['none', 'random', ['chat', 'touch'], 60000]
@@ -504,13 +504,13 @@ eq(
   [
     pickGreetingEntry(
       dialogues,
-      vOld && cfgOld.subtitle.greeting,
+      vOld && cfgOld.subtitle!.greeting,
       {},
       at(8),
       vOld.greetMode
     )?.actionId,
-    resolveChatIds(cfgOld.subtitle.chat, cfgOld.subtitle.standby),
-    resolveTouchIds(cfgOld.subtitle.touch),
+    resolveChatIds(cfgOld.subtitle!.chat, cfgOld.subtitle!.standby),
+    resolveTouchIds(cfgOld.subtitle!.touch),
   ],
   [64001, [64004], [64005, 64006]]
 );
@@ -523,8 +523,8 @@ eq(
   'F12 非法值 ⇒ 回落到缺省 legacy / time（"面板显示的和实际行为"不会劈叉）',
   (() => {
     const bad = JSON.parse(JSON.stringify(cfgNew)) as Configs;
-    bad.subtitle.touchFeedbackMode = 'bogus' as 'none';
-    bad.subtitle.greetMode = 'bogus' as 'random';
+    bad.subtitle!.touchFeedbackMode = 'bogus' as 'none';
+    bad.subtitle!.greetMode = 'bogus' as 'random';
     const v = readView(bad);
     return [v.touchFeedbackMode, v.greetMode];
   })(),
