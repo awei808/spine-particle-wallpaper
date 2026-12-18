@@ -684,9 +684,10 @@ class CliTests(unittest.TestCase):
             cli.main(["--help"])
         self.assertEqual(ctx.exception.code, 0)
         self.assertIn("extract", out.getvalue())
-        code, stdout, _ = self._run(["extract"])
-        self.assertEqual(code, 2)
-        self.assertIn("not-implemented", stdout)
+        # P1: extract is implemented; missing --plan is an argparse usage error.
+        with self.assertRaises(SystemExit) as ctx2, contextlib.redirect_stderr(io.StringIO()):
+            cli.main(["extract"])
+        self.assertEqual(ctx2.exception.code, 2)
 
     def test_doctor_without_root(self) -> None:
         code, stdout, _ = self._run(["doctor", "--json"])

@@ -1,0 +1,388 @@
+"""Unity ParticleSystem typetree -> WE ``ParticleMeshConfig`` normaliser."""
+
+from __future__ import annotations
+
+import math
+import struct
+from typing import Any
+
+from .asset_refs import read_typetree, resolve_pptr
+from .bundle_store import BundleStore
+from .material import describe_material
+from .prefab_walk import qrot
+
+
+def _curve(c: dict[str, Any] | None, default_a: float = 0.0, default_b: float = 0.0) -> dict[str, Any]:
+    if not isinstance(c, dict):
+        return {
+            "mode": 0,
+            "a": float(default_a),
+            "b": float(default_b),
+            "keysA": [],
+            "keysB": [],
+        }
+    mode = int(c.get("minMaxState", 0) or 0)
+    a = float(c.get("scalar", default_a))
+    b = float(c.get("minScalar", default_b))
+    keys_a = [
+        [round(float(k.get("time", 0.0)), 6), round(float(k.get("value", 0.0)), 6)]
+        for k in (c.get("maxCurve") or {}).get("m_Curve") or []
+    ]
+    keys_b = [
+        [round(float(k.get("time", 0.0)), 6), round(float(k.get("value", 0.0)), 6)]
+        for k in (c.get("minCurve") or {}).get("m_Curve") or []
+    ]
+    return {"mode": mode, "a": a, "b": b, "keysA": keys_a, "keysB": keys_b}
+
+
+def _alpha_keys(grad: dict[str, Any] | None) -> list[list[float]]:
+    if not isinstance(grad, dict):
+        return [[0.0, 1.0], [1.0, 1.0]]
+    mg = grad.get("maxGradient") or {}
+    n = int(mg.get("m_NumAlphaKeys", 0) or 0)
+    keys: list[list[float]] = []
+    for i in range(n):
+        t_raw = mg.get(f"atime{i}")
+        col = mg.get(f"key{i}") or {}
+        if t_raw is None:
+            continue
+        keys.append([round(float(t_raw) / 65535.0, 6), round(float(col.get("a", 1.0)), 6)])
+    if not keys:
+        return [[0.0, 1.0], [1.0, 1.0]]
+    return keys
+
+
+def _parse_mesh(
+    store: BundleStore,
+    source_bundle: str,
+    source_env: Any,
+    mesh_ref: dict[str, Any] | None,
+    candidates: list[str],
+) -> dict[str, Any] | None:
+    if not mesh_ref:
+        return None
+    pptr = {"m_FileID": mesh_ref.get("fid", 0), "m_PathID": mesh_ref.get("pid", 0)}
+    obj, rel, env = resolve_pptr(store, source_bundle, source_env, pptr, candidates)
+    if obj is None or env is None or obj.type.name != "Mesh":
+        return None
+    tt = read_typetree(obj)
+    vd = tt.get("m_VertexData") or {}
+    data = vd.get("m_DataSize") or b""
+    if isinstance(data, list):
+        data = bytes(data)
+    vc = int(vd.get("m_VertexCount", 0) or 0)
+    if not vc or not data:
+        return None
+    stride = len(data) // vc
+    channels = vd.get("m_Channels") or []
+
+    def read_channel(idx: int) -> list[float]:
+        if idx >= len(channels):
+            return []
+        ch = channels[idx]
+        dim = int(ch.get("dimension", 0) or 0)
+        off = int(ch.get("offset", 0) or 0)
+        if dim <= 0:
+            return []
+        out: list[float] = []
+        for v in range(vc):
+            base = v * stride + off
+            out.extend(struct.unpack_from("<" + "f" * dim, data, base))
+        return out
+
+    pos3 = read_channel(0)
+    uv0 = read_channel(4)
+    pos: list[float] = []
+    for v in range(vc):
+        if v * 3 + 1 < len(pos3):
+            pos.append(pos3[v * 3])
+            pos.append(pos3[v * 3 + 1])
+    ib = tt.get("m_IndexBuffer") or []
+    if isinstance(ib, (bytes, bytearray, list)):
+        raw_ib = bytes(ib) if isinstance(ib, (bytes, bytearray)) else bytes(i & 0xFF for i in ib)
+        indices = list(struct.unpack_from("<" + "H" * (len(raw_ib) // 2), raw_ib, 0))
+    else:
+        indices = []
+    submeshes = tt.get("m_SubMeshes") or []
+    if submeshes:
+        idx_count = int(submeshes[0].get("indexCount", len(indices)) or len(indices))
+        indices = indices[:idx_count]
+    return {
+        "name": str(tt.get("m_Name") or obj.peek_name() or ""),
+        "positions": [round(float(v), 7) for v in pos],
+        "uv0": [round(float(v), 6) for v in uv0],
+        "indices": [int(i) for i in indices],
+        "scale": 1.0,
+    }
+
+
+def _clip_rotation_deg_per_sec(
+    store: BundleStore,
+    source_bundle: str,
+    source_env: Any,
+    clip_ref: dict[str, Any] | None,
+    candidates: list[str],
+) -> dict[str, Any] | None:
+    if not clip_ref:
+        return None
+    pptr = {"m_FileID": clip_ref.get("fid", 0), "m_PathID": clip_ref.get("pid", 0)}
+    obj, rel, env = resolve_pptr(store, source_bundle, source_env, pptr, candidates)
+    if obj is None or env is None or obj.type.name != "AnimationClip":
+        return None
+    tt = read_typetree(obj)
+    curves: dict[str, float] = {}
+    for fc in tt.get("m_RotationCurves") or []:
+        path = str(fc.get("path") or "")
+        keys = (fc.get("curve") or {}).get("m_Curve") or []
+        if len(keys) < 2:
+            continue
+        k0, k1 = keys[0], keys[1]
+        v0 = k0.get("value") or {}
+        v1 = k1.get("value") or {}
+        q0 = (float(v0.get("x", 0)), float(v0.get("y", 0)), float(v0.get("z", 0)), float(v0.get("w", 1)))
+        q1 = (float(v1.get("x", 0)), float(v1.get("y", 0)), float(v1.get("z", 0)), float(v1.get("w", 1)))
+        dt = float(k1.get("time", 0.0)) - float(k0.get("time", 0.0))
+        if dt <= 1e-9:
+            continue
+        # delta = q1 * conj(q0)
+        conj = (-q0[0], -q0[1], -q0[2], q0[3])
+        x1, y1, z1, w1 = q1
+        x2, y2, z2, w2 = conj
+        dz = w1 * z2 + x1 * y2 - y1 * x2 + z1 * w2
+        dw = w1 * w2 - x1 * x2 - y1 * y2 - z1 * z2
+        ang = 2.0 * math.atan2(dz, dw)
+        while ang > math.pi:
+            ang -= 2.0 * math.pi
+        while ang < -math.pi:
+            ang += 2.0 * math.pi
+        curves[path] = round(math.degrees(ang) / dt, 6)
+    return {"name": str(tt.get("m_Name") or ""), "rotationDegPerSec": curves, "bundle": rel}
+
+
+def build_particle_model(
+    store: BundleStore,
+    raw: dict[str, Any],
+    candidates: list[str],
+    *,
+    material_cache: dict[str, Any] | None = None,
+) -> dict[str, Any] | None:
+    """Normalise one raw particle node; returns ``None`` when it is not drawable."""
+    ps = raw.get("ps") or {}
+    psr = raw.get("psr") or {}
+    if not ps.get("EmissionModule", {}).get("enabled", False):
+        return None
+    source_bundle = raw.get("source_bundle", "03_prefabs/art_prefabs.ab")
+    source_env = store.get(source_bundle)
+    mats = raw.get("materials") or []
+    if not mats:
+        return None
+    m0 = mats[0]
+    cache_key = f"{source_bundle}:{m0.get('fid')}:{m0.get('pid')}"
+    if material_cache is not None and cache_key in material_cache:
+        mat = material_cache[cache_key]
+    else:
+        mat = describe_material(
+            store,
+            source_bundle,
+            source_env,
+            {"m_FileID": m0.get("fid", 0), "m_PathID": m0.get("pid", 0)},
+            candidates,
+        )
+        if material_cache is not None:
+            material_cache[cache_key] = mat
+    if mat is None or not mat.get("main_tex"):
+        return None
+    main_tex = mat["main_tex"]
+    mask_tex = mat.get("mask_tex")
+    init = ps.get("InitialModule") or {}
+    shape = ps.get("ShapeModule") or {}
+    em = ps.get("EmissionModule") or {}
+    size_m = ps.get("SizeModule") or {}
+    col_m = ps.get("ColorModule") or {}
+    vel_m = ps.get("VelocityModule") or {}
+    clamp_m = ps.get("ClampVelocityModule") or {}
+    noise_m = ps.get("NoiseModule") or {}
+    rot_m = ps.get("RotationModule") or {}
+    uv_m = ps.get("UVModule") or {}
+    cd_m = ps.get("CustomDataModule") or {}
+
+    start_color = (init.get("startColor") or {}).get("maxColor") or {}
+    start_color_list = [
+        float(start_color.get("r", 1.0)),
+        float(start_color.get("g", 1.0)),
+        float(start_color.get("b", 1.0)),
+        float(start_color.get("a", 1.0)),
+    ]
+    bursts = []
+    for b in em.get("m_Bursts") or []:
+        bursts.append(
+            {
+                "time": float(b.get("time", 0.0)),
+                "count": _curve(b.get("countCurve") or {}, 0.0, 0.0),
+            }
+        )
+    shape_cfg: dict[str, Any] = {
+        "enabled": bool(shape.get("enabled", False)),
+        "type": int(shape.get("type", 0) or 0),
+        "angle": float(shape.get("angle", 25.0)),
+    }
+    if int(shape.get("type", 0) or 0) == 8:
+        sc = shape.get("m_Scale") or {}
+        shape_cfg["boxX"] = float(sc.get("x", 1.0))
+        shape_cfg["boxY"] = float(sc.get("y", 0.0))
+    radius = shape.get("radius") or {}
+    arc = shape.get("arc") or {}
+    shape_cfg.update(
+        {
+            "radius": float(radius.get("value", 1.0)),
+            "length": float(shape.get("length", 5.0)),
+            "radiusThickness": float(shape.get("radiusThickness", 1.0)),
+            "arc": float(arc.get("value", 360.0)),
+            "arcMode": int(arc.get("mode", 0) or 0),
+        }
+    )
+    noise_cfg = {
+        "enabled": bool(noise_m.get("enabled", False)),
+        "strength": float((noise_m.get("strength") or {}).get("scalar", 1.0)),
+        "frequency": float(noise_m.get("frequency", 0.5)),
+        "damping": bool(noise_m.get("damping", True)),
+        "quality": int(noise_m.get("quality", 2) or 2),
+        "positionAmount": float((noise_m.get("positionAmount") or {}).get("scalar", 1.0)),
+        "gain": 1.0,
+    }
+    clamp_cfg = {
+        "enabled": bool(clamp_m.get("enabled", False)),
+        "dampen": float(clamp_m.get("dampen", 0.0)),
+        "magnitude": _curve(clamp_m.get("magnitude") or {}, 1.0, 1.0),
+        "multiplyDragByParticleSize": bool(clamp_m.get("multiplyDragByParticleSize", True)),
+    }
+    uv_cfg = {
+        "enabled": bool(uv_m.get("enabled", False)),
+        "tilesX": int(uv_m.get("tilesX", 1) or 1),
+        "tilesY": int(uv_m.get("tilesY", 1) or 1),
+        "cycles": float(uv_m.get("cycles", 1.0)),
+        "animationType": int(uv_m.get("animationType", 0) or 0),
+        "frameOverTime": _curve(uv_m.get("frameOverTime") or {}, 1.0, 0.0),
+        "driftX": float(mat.get("drift_x", 0.0)),
+        "driftY": float(mat.get("drift_y", 0.0)),
+        "wrap": (
+            "repeat"
+            if abs(float(mat.get("drift_x", 0.0))) + abs(float(mat.get("drift_y", 0.0))) > 1e-12
+            else "clamp"
+        ),
+    }
+    vel_cfg = {
+        "enabled": bool(vel_m.get("enabled", False)),
+        "x": _curve(vel_m.get("x") or {}, 0.0, 0.0),
+        "y": _curve(vel_m.get("y") or {}, 0.0, 0.0),
+        "speedModifier": float((vel_m.get("speedModifier") or {}).get("scalar", 1.0)),
+    }
+    render_mode = int(psr.get("m_RenderMode", 0) or 0)
+    render_align = int(psr.get("m_RenderAlignment", 0) or 0)
+    pivot = psr.get("m_Pivot") or {}
+    flip = psr.get("m_Flip") or {}
+    renderer: dict[str, Any] = {
+        "renderMode": render_mode,
+        "alignment": render_align,
+        "pivot": [float(pivot.get("x", 0.0)), float(pivot.get("y", 0.0)), float(pivot.get("z", 0.0))],
+        "sortingFudge": float(psr.get("m_SortingFudge", 0.0)),
+        "flip": [float(flip.get("x", 0.0)), float(flip.get("y", 0.0)), float(flip.get("z", 0.0))],
+    }
+    if render_mode == 4:
+        mesh = _parse_mesh(store, source_bundle, source_env, raw.get("mesh"), candidates)
+        if mesh is not None:
+            renderer["mesh"] = mesh
+
+    lq = tuple(float(v) for v in (raw.get("lq") or (0.0, 0.0, 0.0, 1.0)))
+    node_quat = None
+    if abs(lq[0]) + abs(lq[1]) > 1e-4:
+        node_quat = [round(lq[0], 9), round(lq[1], 9), round(lq[2], 9), round(lq[3], 9)]
+    if node_quat is not None:
+        rad = math.radians(float(raw.get("local_zdeg", 0.0)))
+        emit_dir = [round(-math.sin(rad), 6), round(math.cos(rad), 6)]
+    else:
+        emit_dir = [0.0, 1.0]
+
+    model: dict[str, Any] = {
+        "type": "particle",
+        "name": str(raw.get("node_name", "")),
+        "textureFileName": str(main_tex["name"]) + ".png",
+        "maskFileName": (str(mask_tex["name"]) + ".png") if mask_tex else None,
+        "blend": "add" if mat.get("additive") else "normal",
+        "alphe": float(mat.get("alphe", 1.0)),
+        "startColor": start_color_list,
+        "localScale": float(raw.get("wsx", 1.0)),
+        "sizeScale": 1.0,
+        "startDelay": float((ps.get("startDelay") or {}).get("scalar", 0.0)),
+        "nodeRotZ": round(float(raw.get("local_zdeg", 0.0)), 6),
+        "emitDir": emit_dir,
+        "cycleSec": float(ps.get("lengthInSec", 1.0)),
+        "maxNumParticles": int(init.get("maxNumParticles", 50) or 50),
+        "prewarm": bool(ps.get("prewarm", False)),
+        "startLifetime": _curve(init.get("startLifetime") or {}, 1.0, 1.0),
+        "startSpeed": _curve(init.get("startSpeed") or {}, 0.0, 0.0),
+        "startSize": _curve(init.get("startSize") or {}, 1.0, 1.0),
+        "startSizeY": _curve(init.get("startSizeY") or {}, 1.0, 1.0),
+        "startSizeZ": _curve(init.get("startSizeZ") or {}, 1.0, 1.0),
+        "size3D": bool(init.get("size3D", False)),
+        "startRotation": _curve(init.get("startRotation") or {}, 0.0, 0.0),
+        "rotationEnabled": bool(rot_m.get("enabled", False)),
+        "rotationCurve": _curve(rot_m.get("curve") or {}, 0.0, 0.0),
+        "velocity": vel_cfg,
+        "sizeModule": {
+            "enabled": bool(size_m.get("enabled", False)),
+            "curve": _curve(size_m.get("curve") or {}, 1.0, 1.0),
+        },
+        "colorModule": {
+            "enabled": bool(col_m.get("enabled", False)),
+            "alphaKeys": _alpha_keys(col_m.get("gradient")),
+            "alphaSource": "colorModule" if col_m.get("enabled", False) else "constant",
+        },
+        "uv": uv_cfg,
+        "customData": {
+            "enabled": bool(cd_m.get("enabled", False)),
+            "offon": float(mat.get("offon", 0.0)),
+            "curve": _curve(cd_m.get("vector0_0") or {}, 0.0, 0.0),
+        },
+        "emission": {
+            "rateOverTime": _curve(em.get("rateOverTime") or {}, 0.0, 10.0),
+            "bursts": bursts,
+        },
+        "shape": shape_cfg,
+        "clamp": clamp_cfg,
+        "noise": noise_cfg,
+        "scale": 1,
+        "groupRotation": None,
+        "renderer": renderer,
+    }
+    if node_quat is not None:
+        model["nodeQuat"] = node_quat
+    if render_mode == 4:
+        model["clipToDesignFrame"] = True
+    # source metadata (stripped from config.json by projector)
+    meta = {
+        "unit_texture_file": str(main_tex["name"]) + ".png",
+        "main_texture": main_tex,
+        "mask_texture": mask_tex,
+        "source_bundle": source_bundle,
+        "material_name": mat.get("name"),
+        "render_mode": render_mode,
+        "order": raw.get("order", 0),
+        "dfs": raw.get("dfs", 0),
+        "ui_x": raw.get("ui_x", 0.0),
+        "ui_y": raw.get("ui_y", 0.0),
+        "local_zdeg": raw.get("local_zdeg", 0.0),
+        "path": raw.get("path", ""),
+    }
+    return {"model": model, "meta": meta}
+
+
+def animation_rotation_map(
+    store: BundleStore,
+    anim_raw: dict[str, Any],
+    candidates: list[str],
+) -> dict[str, float]:
+    source_bundle = anim_raw.get("source_bundle", "03_prefabs/art_prefabs.ab")
+    env = store.get(source_bundle)
+    info = _clip_rotation_deg_per_sec(store, source_bundle, env, anim_raw.get("clip"), candidates)
+    return dict((info or {}).get("rotationDegPerSec") or {})

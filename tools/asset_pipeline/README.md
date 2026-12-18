@@ -1,187 +1,197 @@
-# asset_pipeline（P0：只读数据源 + catalog + 索引骨架）
+# asset_pipeline（P1：S9 端到端闭环 + 批量骨架）
 
 把「游戏原始资源（`灵魂潮汐-resource/Android`）→ 批量解包/解码 → Wallpaper Engine
 Web 壁纸工程（`config.json` + `events.jsonc` + assets）」整理成可重复、可增量、可验收的
 工程化管线。方案真相见
 [`docx/PLAN_批量解包到WE壁纸工程化方案_2026-12-17.md`](../../docx/PLAN_批量解包到WE壁纸工程化方案_2026-12-17.md)。
 
-当前进度：**P0 已完成可运行骨架 + 真实只读 smoke 验证**（2026-12-18）。
-- 已实现：`doctor` / `restore`（默认 dry-run，`--apply` 才写且强制校验 MD5、不覆盖）/ `index`（sqlite）/
-  `catalog`（LuaJIT + CSV 数据源、角色/皮肤/controlId/prefab 依赖目录）/ `plan`（最小计划）。
-- 占位（P1/P2）：`extract` / `project` / `validate` / `batch` 返回退出码 2 并提示待实现。
-- 未导出任何成品素材；150 个缺失 AB **未**补齐（留给人工确认，见「阻断项」）。
+当前进度：**P0 完成；P1 S9 端到端闭环已跑通（2026-12-19）**。
+- 已实现命令：`doctor` / `restore`（dry-run 默认，`--apply` 才写且强制 MD5） / `index`（sqlite）/
+  `catalog` / `plan` / **`extract`** / **`project`** / **`validate`** / **`batch`**。
+- S9（`Asuna_S9`）从 AB 生成到 `build/wallpapers/Asuna_S9/`（12 texture / 2 spine / 8 particle /
+  10 内置事件 + 5 custom / 15 voice / 1 bgm），`validateEvents.ts --strict` 与 `voiceManifest.ts`
+  均通过；golden 对比见下节「P1 验证结果」。
+- 未导出任何成品素材到 git；所有产物只写 `work/`、`build/`（均 gitignore）。
+- 未操作 Wallpaper Engine 进程/部署工程。
 
 ## 分层与文件
 
-按 PLAN §3.1 布局；P0 落地部分如下：
-
 ```text
 tools/asset_pipeline/
-  cli.py                       # 子命令解析 / 最小实现 / 占位 / --help（不依赖硬编码路径）
+  cli.py                       # 子命令解析 / 实现 / --help（不硬编码本机绝对路径）
   errors.py                    # PipelineError / DependencyError / SourceError
   requirements.txt             # UnityPy + lupa
   sources/
     resource_root.py           # version.json 清单 / 磁盘差集 / MD5 / APK 只读核对与安全补齐
     lua_source.py              # LuaJIT 字节码 TextAsset → lupa.luajit21 + I18N 桩 + route 分片
-    csv_source.py              # 11_tables_base.ab 的 150 张 CSV（也支持解出目录）
-    asset_map.py               # assetMap.clv TSV 流式读取 + DressSpine 预编译 prefab 反查
+    csv_source.py              # 11_tables_base.ab 的 150 张 CSV
+    asset_map.py               # assetMap.clv TSV 流式读取 + DressSpine prefab 反查
     catalog.py                 # 角色/皮肤/SoulRes/controlId/slug/prefab 依赖目录
   decode/
     ab_reader.py               # iqigam 6 字节前缀 + UnityFS 校验 + 懒加载 TextAsset 索引
-    asset_index.py             # work/asset-cache/index.sqlite（bundles + assets + meta）
-  adapters/                    # P1/P2 规划占位：scene_model / we_projector / events_builder ...
-  validate/                    # P1/P2 规划占位：golden / skeleton
-  profiles/                    # P1 规划占位：base.config.template.json + overrides/<skin>.json
+    bundle_store.py            # P1：LRU(8) BundleEnv + 绕过 preload 表的快速 container 访问
+    asset_refs.py              # PPtr 跨 CAB 解析（外链 CAB→bundle 映射，带缓存）
+    asset_index.py             # work/asset-cache/index.sqlite
+    prefab_walk.py             # RectTransform/组件/排序/Sprite metadata/PS/Skeleton 节点遍历
+    spine_unit.py              # SDA → skel(atlas/texture) 三件套；PMA 反预乘；动画名存在性检查
+    material.py                # Material/Shader 混合模式/Texture 参数
+    particle.py                # ParticleSystem typetree → ParticleMeshConfig（单位/曲线/网格/clip 旋转）
+    audio.py                   # AudioClip.samples → WAV → OGG（ffmpeg 经 --ffmpeg / SOULTIDE_FFMPEG）
+  adapters/
+    jsonc.py                   # JSONC 解析（供 overrides/事件参考）
+    events_builder.py          # controlId → actions → CV/Sound/I18N → events.jsonc；custom 事件合并
+    scene_model.py             # 规范化中间模型（design 几何/z 全序/事件/BGM/warnings/unsupported）
+    we_projector.py            # scene_model → config.json + assets/* + events.jsonc
+  validate/
+    golden.py                  # 与 golden config/events/assets 对比（层级/贴图/骨架/粒子/事件）
+    skeleton.py                # 结构校验：文件存在、骨架动画名、voice/bgm、事件非空
+  profiles/
+    base.config.template.json  # 默认环境配置
+    overrides/Asuna_S9.json    # S9 人工校准值（canvas/calibration/config；custom 事件引用 demo 文件）
   tests/
-    test_sources.py            # 33 个离线 unittest（合成 fixture，不碰真实资源）
-    smoke_real_sources.py      # 真实资源只读 smoke（41 项检查）
+    test_sources.py            # P0 离线 unittest（合成 fixture）
+    test_p1_decode.py          # P1 离线 unittest（曲线/梯度/事件/投影/校验/批量目标）
+    smoke_real_sources.py      # P0 真实资源只读 smoke
+    report_golden.py           # P1 可重复 golden 对比摘要脚本（只打印指标，不含游戏文本）
 ```
 
-输出目录约定（均已 gitignore）：`work/asset-cache/`（`index.sqlite`、`catalog.json`）、
-`work/plans/`、`work/raw/`、`build/wallpapers/`。
+输出目录约定（均已 gitignore）：`work/asset-cache/`（`index.sqlite`、`catalog.json`、
+`cab_map.json`）、`work/plans/`、`work/raw/`、`work/batch-state/`、`build/wallpapers/`。
 
 ## 环境与依赖
 
-- Python 3.12（本机已验证 `C:\Python312\python.exe`；如使用 `D:/py-uv` 等环境，直接选那个
-  Python 解释器即可，脚本**不硬编码任何本机绝对路径**）。
-  2026-12-18 探测当前系统 Python：`UnityPy 1.25.3`、`lupa 2.8 (luajit21)`、`Pillow 12.3.0`
-  已安装；`soundfile` 未安装（P0 不使用，无需安装）。
-- P0 必需依赖（当前环境已安装）：
-  - `UnityPy 1.25.3` — 读取 `iqigam` 前缀的 UnityFS 包中 TextAsset 等对象。
-  - `lupa 2.8`（含 `lupa.luajit21.LuaRuntime`）— 直接执行游戏 LuaJIT 2.1 字节码。
-  - `Pillow 12.3.0` — UnityPy 附带；图片解码留待 P1 使用。
-- 缺失时安装：
-  ```bash
-  python -m pip install -r tools/asset_pipeline/requirements.txt
-  ```
-- `--help`、`doctor` 与纯离线单测对缺失依赖做了降级处理（会把依赖标记为 `MISSING` 并给出
-  安装提示，不会抛 traceback）；需要数据源的命令会输出 `[dependency] ...` / `[error] ...` 并返回 1。
-- P1 音频转 OGG 预计还需要 ffmpeg（经参数/环境变量传入，不写死在脚本里）。
+- Python 3.12，已探测：`UnityPy 1.25.3`、`lupa 2.8 (luajit21)`、`Pillow 12.3.0`、`numpy`。
+- 依赖安装：`python -m pip install -r tools/asset_pipeline/requirements.txt`
+- ffmpeg 不在 PATH 也可用参数传入（不写死默认值）：
+  `--ffmpeg <ffmpeg.exe>` 或环境变量 `SOULTIDE_FFMPEG`。缺失时 `project` 会记录
+  `skipped_audio` 与 warning，不伪造音频。
+- 游戏资源根用 `--root` 或 `SOULTIDE_RESOURCE_ROOT`；APK 用 `--apk` 或 `SOULTIDE_APK`；
+  catalog 默认 `work/asset-cache/catalog.json`。
 
 ## 常用命令（在仓库根运行）
 
-所有涉及游戏资源的命令接受 `--root` / `--apk` / `--out`，或环境变量
-`SOULTIDE_RESOURCE_ROOT` / `SOULTIDE_APK`。`--out` 缺省时写到仓库相对目录 `work/...`。
-
 ```bash
-# 状态检查（依赖 / 资源清单 / 缺失统计 / 关键文件）
+# P0：检查 / 补齐 / 建索引 / catalog / plan
 python tools/asset_pipeline/cli.py doctor --root "<Android>"
-
-# 补齐缺失 AB：默认 dry-run，只读 APK 中央目录核对，不写盘
 python tools/asset_pipeline/cli.py restore --root "<Android>" --apk "<base.apk>"
-# 仅在人工确认后，才显式 --apply（只补缺、校验 MD5、不覆盖已有文件）：
-# python tools/asset_pipeline/cli.py restore --root "<Android>" --apk "<base.apk>" --apply --verify-md5
-
-# 建索引：sqlite（manifest bundles + assetMap assets）+ 同目录 catalog.json
-python tools/asset_pipeline/cli.py index --root "<Android>" \
-  --out work/asset-cache/index.sqlite
-
-# 只重建 catalog（解析 LuaJIT 表 + assetMap），可顺手查询皮肤
 python tools/asset_pipeline/cli.py catalog --root "<Android>" \
   --out work/asset-cache/catalog.json --query "星见亚砂/盛夏游乐场"
-
-# 从 catalog 生成计划（P1 解码前的元数据/依赖清单）
 python tools/asset_pipeline/cli.py plan --skin "星见亚砂/盛夏游乐场" \
   --catalog work/asset-cache/catalog.json --out work/plans/Asuna_S9.json
 
-# 占位命令（P0 返回 2）
-python tools/asset_pipeline/cli.py extract --plan work/plans/Asuna_S9.json --out work/raw/Asuna_S9.json
-python tools/asset_pipeline/cli.py project --raw work/raw/Asuna_S9.json --out build/wallpapers/Asuna_S9
-python tools/asset_pipeline/cli.py validate --project build/wallpapers/Asuna_S9 --golden "demo/S9_盛夏游乐场/assets"
-python tools/asset_pipeline/cli.py batch --catalog work/asset-cache/catalog.json --workers 2 --continue-on-error --out build/wallpapers
+# P1：S9 端到端闭环
+python tools/asset_pipeline/cli.py extract --root "<Android>" \
+  --plan work/plans/Asuna_S9.json --out work/raw/Asuna_S9.json
+python tools/asset_pipeline/cli.py project --root "<Android>" \
+  --raw work/raw/Asuna_S9.json --out build/wallpapers/Asuna_S9 \
+  --ffmpeg "<ffmpeg.exe>" --shell-from "demo/S9_盛夏游乐场"
+python tools/asset_pipeline/cli.py validate --project build/wallpapers/Asuna_S9 \
+  --golden "demo/S9_盛夏游乐场/assets" --ts --json > work/validate_s9.json
+
+# 可重复的 golden 对比摘要
+python tools/asset_pipeline/tests/report_golden.py \
+  --project build/wallpapers/Asuna_S9 --golden "demo/S9_盛夏游乐场/assets"
+
+# TS 侧自检（等价于 validate --ts；也可手工跑）
+npx ts-node --transpile-only scripts/validateEvents.ts build/wallpapers/Asuna_S9/assets --strict
+npx ts-node --transpile-only scripts/voiceManifest.ts \
+  build/wallpapers/Asuna_S9/assets/voice build/wallpapers/Asuna_S9/assets/config.json
+
+# 批量（失败隔离 + per-skin state 到 work/batch-state/<slug>.json）
+python tools/asset_pipeline/cli.py batch --catalog work/asset-cache/catalog.json \
+  --only "星见亚砂/盛夏游乐场" --workers 1 --continue-on-error \
+  --root "<Android>" --ffmpeg "<ffmpeg.exe>" --out build/wallpapers --ts
 ```
 
-`index` 另有 `--skip-catalog`、`--catalog-out`、`--fail-on-missing`（P0 验收「索引缺包 0」
-可在补齐后用于 CI 门禁）；`restore` 有 `--apk-prefix`（默认自动探测 `assets/Android/`）、
-`--limit`（调试）；`catalog` 有 `--no-asset-map`。
+子命令要点：
+- `extract`：读 plan + catalog + LuaJIT；解析背景 prefab（`MainCity_Dress_BG/<slug>_Background.prefab`）
+  与 SoulAction entity prefab；输出 raw JSON（scene 层/骨架/粒子/事件/BGM/warnings/unsupported）。
+  仅支持 `runtime: spine`；Live2D 返回明确错误。
+- `project`：从 raw 重新读取 AB 导出贴图/`.skel`/`.atlas`/PMA Spine 图/粒子贴图/voice/bgm；
+  生成 `assets/config.json` + `assets/events.jsonc` + 可选 `--shell-from` 引擎壳。
+- `validate`：结构校验（文件存在、骨架动画名、voice/bgm、事件非空）+ 可选 golden 对比 +
+  可选 `--ts`（`validateEvents --strict` / `voiceManifest`）。报告默认写 `<project>/validation_report.json`。
+- `batch`：按 catalog 去重（同 slug 优先 spine）逐个跑 extract→project→validate（子进程隔离）；
+  `--only` 支持 slug/角色名；`--workers` 多线程启动独立子进程；失败/跳过/partial 都落 state；
+  `--continue-on-error` 控制失败后继续；`--ts` 每项跑 TS 校验。
 
-## 数据源要点（已实测）
+## P1 验证结果（2026-12-19，源 0.49.11 / 5407）
 
-- **只读源**：除 `restore --apply` 外，管线绝不写 `灵魂潮汐-resource`。本仓库工作副本里的
-  `work/`、`build/`、`__pycache__/` 都已加入 `.gitignore`；游戏素材/文本/音频不入库。
-- **清单 / APK 差集**：`version.json` 的 `AssetBundleList` 是 799 条（`0.49.11` / `5407`）；
-  当前磁盘 649 个存在、150 个缺失（`missing_bytes ≈ 1125.8 MiB`），缺失全部集中在资源版本
-  `5225`（`LastWriteTimeSecond - 800000000000000000`）。APK 内路径 =
-  `assets/Android/` + `RelativePath`；`restore` 的 dry-run 只读 zip 中央目录并核对
-  `Length`；`--apply` 会强制流式校验 MD5（显式 `--verify-md5` 可用于 dry-run 预检）。
-- **AB 读取**：`load_ab` 自动剥 6 字节 `iqigam` 前缀，并校验剩余内容以 `UnityFS` 开头；
-  `AbTextAssetIndex` 只用 `peek_name` 建名字索引，按需读取单个 TextAsset 字节，避免
-  `luajit` 包 3676 个脚本整包解成内存。
-- **LuaJIT**：`lupa.luajit21` 直接执行字节码；`getI18NValue` 桩返回带实参的标记串
-  `\x01i18n:<id>\x01`（不是空串），再通过 `CfgI18NTable_Route.lua` 的 `[lo, hi, shard]`
-  区间按需加载 `CfgI18NTable_<shard>.lua`，支持 `RefId` 跳转与 `{$br}` → 换行。字节串
-  编解码统一 `str.encode('utf-8', 'surrogateescape')`，禁止 `replace`。
-- **分片表**：`CfgCVTable` / `CfgSoundTable` / `CfgSoulActionTable` / `CfgI18NTable` 都通过
-  `*_Route.lua` 定位分片；`LuaTableRepository.lookup_many` 按 shard 批量取值，只转换命中的行。
-- **CSV 回退**：`11_tables_base.ab` 内 150 张 CSV（Soul/Dress/SoulRes/CV/Sound/SoulAction…）
-  已可作为 CV/Sound 等回退源；smoke 已逐字段核对 CSV 与 Lua 一致（如 CV `36010259`、
-  Sound `106002`）。CSV 的 `Name` 等字段是语言 ID（如 `180112409`），本地化文本要走 I18N。
-- **Catalog**：`slug` 优先从 `Dress.DressUnlockShow`（`/ART_Prefabs/Element/DressSpine/<slug>/`）
-  或 `SoulRes.BgPrefabs`（`MainCity_Dress_BG/<slug>_Background`）提取，再从 `assetMap.clv`
-  匹配 `DressSpine` / `MainCity_Dress_BG` prefab 行，汇总 prefab bundles 与 `DepAbList`
-  依赖，并对照磁盘存在集合标出 `missing_bundles`。`assetMap` 的依赖列表可能陈旧，只作
-  线索（真实解码在 P1 重新验证）。
+S9 产物：`build/wallpapers/Asuna_S9/`（含 `assets/`、`project_manifest.json`、
+`validation_report.json`）。对齐 `demo/S9_盛夏游乐场/assets`：
 
-## 验证
+- 层数：texture 12/12、spine 2/2、particle 8/8（`missing=0`、`extra=0`）；
+  texture 尺寸/位置最大误差 0.01（golden 两位小数舍入）；particle 参数与位置最大误差 0.01
+  （`nodeRotZ`/`nodeQuat`/`emitDir`/`uv`/`shape`/`clamp`/`noise`/`customData`/mesh 均对齐；
+  `renderer.mesh` 的 positions 按 golden 口径取 x,y 二维）。
+- 事件：15/15（内置 10 + custom 5），字段差异 0；`validateEvents.ts --strict` 通过
+  （0 reject / 0 coerce / 0 report）；`voiceManifest.ts` 通过（15 voice 全命中）。
+- 音频：15 voice + 1 bgm 均由 `06_sounds` AudioClip.samples → ffmpeg libvorbis 转码；无缺失。
+- 资源一致性：background/particle/Spine PNG 与 golden 逐像素对比除两项外一致：
+  - `Asuna_S9_Background_13.png`：1239 像素 alpha 与 golden 不同（golden 对透明边做过手工清理；
+    生成图忠实于源 Sprite）。
+  - `Asuna_S9_Background_01.png`/Spine 图集按纹理裁切与一次 PMA 反预乘导出（与 golden 最大 1 级舍入差）。
+- **已知 golden 差异（如实保留，未做伪造覆盖）**：
+  1. `SoulDress_Asuna_09.skel`（主骨架）`position.x` 与 golden 差 8.25（约 0.34%），
+     y/scale 在公差内；源 entity prefab（`SoulDress_Asuna.prefab` → `SoulDress_Asuna_Person`）
+     当前变换与 golden 生成时版本略有差异。
+  2. `SoulDress_Asuna_09_BJ_01.skel`（BJ 骨架）`scale` 差 0.0889、position 差约 160/142：
+     当前 `Asuna_S9_Background.prefab` 的 `SoulDress_Asuna_Bg_01` 节点（scale 0.55 @ -833,-564）
+     与 golden 隐含节点（≈0.51 @ -760,-499）不同，疑似资源包版本变化；未用 golden 数值覆盖源提取。
+  3. `config.json` 中 `maxFps` 为框架值，demo golden 未写（`public/assets/config.json` 有）；
+     对比脚本按 golden 缺省键不比较。
+  4. `Asuna_S9_Background_04` 在当前 prefab 中 `m_IsActive=false`，通过 `profiles/overrides/Asuna_S9.json`
+     的 `calibration.includeSprites` 显式纳入（与 golden 12 层对齐）；不启用 override 的皮肤不会包含
+     非激活图片。`Asuna_S9_Background_03` 等未激活层被跳过（PLAN §2.1）。
+- 批量冒烟（`batch --only ... --continue-on-error`）：
+  - `Asuna_S9`（`星见亚砂/盛夏游乐场`）：`ok`（extract/project/validate + `--ts` 通过）。
+  - `Asuna_S8`（`星语心恋`）：`partial` —— 提取出 4 texture / 6 spine / 1 particle / 10 events +
+    bgm/voice；state 记录 `unsupported: per_skin_framing（无 override，fov/fitAspect 用默认）、
+    action_families_marry（MarryAction/婚皮动作族 P2）`。
+  - `Freesia_S6`（`蝶语吟花`）：`partial` —— 2 texture / 4 spine / 6 particles / 10 events + bgm/voice；
+    同上 P2 `unsupported`（S6 golden 的 actionEffects/多层 Spine/婚皮族尚未在 P1 投影）。
+  状态文件示例：`work/batch-state/Asuna_S9.json`、`Asuna_S8.json`、`Freesia_S6.json`。
+
+## 关键实现口径（与 PLAN §2 对齐）
+
+- 坐标：design 画布 1700×750；`s(z) = 2|z|·tan(fov/2)/H`；S9 override 的 `calibration.designOffset`
+  记录 golden 遗留的视图校准（x=`cameraX/s_base`、y=33.6086），`origin` 设为 0；没有 override 的皮肤
+  按 PLAN 公式 `world = cameraX + design*s(z)`。
+- 层 z：S9 用 `calibration.zLayout`（图片按含 inactive 的顺序 -1520 起步长 10；主骨架 -1000；
+  BJ -1455；Layer_01 粒子 -1454.5 起 0.5 步长；Layer_02 粒子 -1390 起 1 步长）。其它皮肤走通用
+  按绘制序排 z 的兜底。
+- Spine：`.skel` 原样拷贝（不转 JSON）；`.atlas` 行尾转 CRLF（与 golden 一致）；PMA 图集仅做一次
+  反预乘 `round(RGB*255/A)`；骨架动画名用长度前缀字节检查（不依赖外部 Spine 工具）。
+- 粒子：`obj.read_typetree()` 读取并尊重模块 `enabled`；曲线 `mode/a/b/keysA/keysB`；单位 =
+  `s(z)` + prefab `localScale`；`nodeRotZ` 取节点本地 z 旋转、`nodeQuat` 仅在 x/y 非零时写入、
+  `emitDir` 由 nodeRotZ 导出；`uv.wrap` 在 drift≠0 时 repeat 否则 clamp（匹配 golden）；
+  `renderMode=4` 的 mesh 原样带 positions/uv0/indices；legacy Animation 旋转曲线→`groupRotation`
+  （`alignment==2` 追加 `rotateSelf`）；`unsupported/warnings` 写入 scene_model。
+- 事件：`CfgSoulSpineActionControlTable → CfgSoulSpineActionTable → CfgCVTable → CfgSoundTable` +
+  I18N；custom 事件不入 Lua 推断，来自 `profiles/overrides/<slug>.json` 的 `customEvents` 或
+  `customEventsFrom`（S9 引用仓库已跟踪的 `demo/S9_盛夏游乐场/assets/events.jsonc`，避免新增游戏
+  文本入库）。
+- 取景/风格人工值（S9 的 canvas/subtitle/touch/pointerTrail/bgm 音量等）放
+  `profiles/overrides/Asuna_S9.json`，自动生成不覆盖；`minAspect/maxAspect` 不再生成。
+- 只读源：除 `restore --apply` 外不写资源目录；不拷贝 `soultide-live2d-spine-tools` 实现。
+
+## 验证命令
 
 ```bash
-# 离线单测（33 项，合成 fixture，不读真实资源）
-python -m unittest discover -s tools/asset_pipeline/tests -t . -v
-
-# 真实只读 smoke（41 项检查；不会写任何文件）
-python tools/asset_pipeline/tests/smoke_real_sources.py --root "<Android>"
-# 或：SOULTIDE_RESOURCE_ROOT="<Android>" python tools/asset_pipeline/tests/smoke_real_sources.py
+python -m unittest discover -s tools/asset_pipeline/tests -t . -v   # 离线单测（47 项，合成 fixture）
+python tools/asset_pipeline/tests/smoke_real_sources.py --root "<Android>"  # P0 真实只读 smoke
 ```
 
-本次已验证（2026-12-18，源 `0.49.11` / `5407`）：
-- 离线单测 `33 passed`；smoke `41 passed, 0 failed`。
-- 清单 799 / 存在 649 / 缺失 150（按版本 `{'5225': 150}`）；抽检磁盘文件 MD5 一致；
-  APK 中央目录内 150 个缺失包全部存在且大小一致（`assets/Android/`）。
-- CSV 150 张表、表头/样本行校验通过；CSV 与 Lua 的 CV/Sound 字段一致。
-- LuaJIT 3676 个脚本；S9 `33000690` → `Asuna_S9` → controlId `604` → actions
-  `64001..64010`；`64001` → `greet` / CV `36010259` → Sound `106002` →
-  `CV/Asuna/Asuna_Sunny_Morning_Greet_02.ogg`，文本 `180908414` 解析为
-  非空台词，且与仓库内 `demo/S9_盛夏游乐场/assets/events.jsonc` 中 `actionId 64001`
-  的 `text` 一致（smoke 运行时读取对比，不在脚本中内嵌游戏文本）。
-- Catalog：116 灵魂 / 498 皮肤（spine 250、live2d 248）/ 112 control / 1205 动作 /
-  1910 prefab 条目；S9/S8/S6 映射分别 control `604/603/601`，prefab 依赖分别落在
-  `23_spine/dressspine/_batch7.ab` / `_batch3.ab` / `_batch1.ab`。
-- **2026-12-18 已按用户指令补齐 150 个缺失 AB**（`restore --apply --verify-md5`，
-  150/150 写入、0 失败；磁盘 799/799、缺失 0）；重跑 `index --fail-on-missing`：
-  R=0、catalog `missing_bundles=[]`、`skins_with_missing_bundles=0`、warnings 0。
-  （此前 S8 缺的 `_batch2/_batch3` 等 6 个依赖包均已补齐。）
-
-## 当前状态与后续
-
-1. P0 已完成：资源补齐（799/799）、sqlite 索引、catalog（498 皮肤）、LuaJIT/CSV/assetMap 数据源、
-   离线单测 33 项与真实只读 smoke 41 项全部通过。
-2. P0 之外尚无解码/投影/校验实现（`extract/project/validate/batch` 占位），因此尚未生成
-   任何壁纸工程或素材，也未操作 Wallpaper Engine / 部署。
-3. `assetMap.clv` 的 `DepAbList` 仅作依赖线索；P1 需在 AB 解码时实测对象依赖确认。
-
-## P1 建议（最小闭环优先，先 S9）
-
-1. `decode/ab_reader.py` 补 LRU（8–16 个 env，避免 `art_prefabs.ab` 68 万对象常驻致 17GB
-   峰值）；`decode/asset_index.py` 增加 AB 对象索引表。
-2. 按 §1.3 的允许范围**独立实现**（不要整段拷贝工具仓库实现；该仓库无独立 LICENSE）：
-   `prefab_walk.py`（RectTransform/组件/排序/九宫格/mask）、`spine_unit.py`（skel/atlas/贴图；
-   仅对 Spine atlas 副本做一次反预乘；不要把 skel 转 JSON）、`material.py`、
-   `particle.py`（`obj.read_typetree()` + 模块 `enabled` 判断；记录 unsupported/warnings）、
-   `audio.py`（AudioClip.samples → wav → ogg）。
-3. `adapters/scene_model.py` + `we_projector.py`：设计画布坐标/z 全序/fov/fitAspect 按工程
-   反推（S9 用 width/59.255924）；热区一律输出 `touch.zones[].design{x,y,w,h}`；人工校准
-   值与节日 `custom:*` 放 `profiles/overrides/<skin>.json`，自动生成不覆盖。
-4. `adapters/events_builder.py`：复用已验证链路
-   `CfgSoulSpineActionControlTable → CfgSoulSpineActionTable → CfgCVTable → CfgSoundTable` +
-   I18N（smoke 已打通 S9 的 10 条内置事件字段），生成 `events.jsonc` 并用
-   `scripts/validateEvents.ts --strict`、`scripts/voiceManifest.ts` 与骨架动画存在性校验。
-5. `validate/golden.py`：对比 `demo/S9_盛夏游乐场`、`public/assets/config.json` 与已部署 S9；
-   通过后再做 S8/S6（多层 Spine、`_marry` 动作族/`phaseAnimations`、`fitAspect:height`、
-   `spinDegPerSec/groupRotation`、S6 旧绕过已撤）和 P3 批量（失败隔离、`--resume`、manifest）。
+本次已验证（2026-12-19）：
+- 离线单测 **47 passed**。
+- S9：`extract` → `project` → `validate --golden ... --ts` 通过结构/TS/golden（除上述已知 Spine 差异）。
+- `batch`：S9 `ok`；S8/S6 `partial`（失败隔离与 state 已落盘，原因明确）。
 
 ## 许可与素材红线
 
 - 游戏贴图 / 骨架 / 语音 / 文本不得入库；`public/assets/*` 与 `demo/S9_盛夏游乐场` 现有跟踪
   样本不扩大。生成物只写 `work/`、`build/`（gitignore）。
+- `profiles/overrides/Asuna_S9.json` 只存框架配置/校准值，不含台词；custom 事件通过引用 demo
+  已有跟踪文件保留，不新增游戏文本。
 - 本目录代码为独立实现，仅参考方案 §1.3 所列算法思路；未拷贝 `soultide-live2d-spine-tools`
   或旧 `_work_tmp` 源码。仓库整体保持 GPL-3.0。

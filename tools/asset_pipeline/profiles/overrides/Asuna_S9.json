@@ -1,0 +1,293 @@
+{
+  "skin": "Asuna_S9",
+  "canvas": {
+    "width": 1700,
+    "height": 750,
+    "fov": 59.255924,
+    "cameraX": -33.96,
+    "dpr": "auto",
+    "antialias": false,
+    "maxFps": 60,
+    "fitAspect": "width"
+  },
+  "calibration": {
+    "zBase": -1520.0,
+    "zStep": 10.0,
+    "designOffset": {
+      "x": -14.731712,
+      "y": 33.6086
+    },
+    "origin": {
+      "x": 0.0,
+      "y": 0.0
+    },
+    "includeSprites": [
+      "Asuna_S9_Background_04"
+    ],
+    "excludeSprites": [],
+    "mainSpineZ": -1000.0,
+    "bgSpineZ": -1455.0,
+    "zLayout": {
+      "spine": {
+        "SoulDress_Asuna_09.skel": -1000.0,
+        "SoulDress_Asuna_09_BJ_01.skel": -1455.0
+      },
+      "particleGroups": {
+        "1": {
+          "start": -1454.5,
+          "step": 0.5
+        },
+        "2": {
+          "start": -1390.0,
+          "step": 1.0
+        }
+      }
+    },
+    "textureAliases": {
+      "FX_Home_lizi01": "FX_cf_star1"
+    }
+  },
+  "config": {
+    "touch": {
+      "enabled": true,
+      "showZones": false,
+      "zones": [
+        {
+          "id": "hit1",
+          "label": "S9解包#1(整屏兜底)",
+          "design": {
+            "x": -4435.671,
+            "y": -3147.66,
+            "w": 7138.49,
+            "h": 5464.632
+          }
+        },
+        {
+          "id": "hand",
+          "label": "手",
+          "design": {
+            "x": 1012,
+            "y": 96,
+            "w": 88,
+            "h": 126
+          }
+        },
+        {
+          "id": "head",
+          "label": "头",
+          "design": {
+            "x": 1120,
+            "y": 0,
+            "w": 340,
+            "h": 230
+          }
+        }
+      ]
+    },
+    "subtitle": {
+      "enabled": true,
+      "position": "game",
+      "gameOffset": {
+        "x": -389.6,
+        "y": 8.6
+      },
+      "charAnchor": {
+        "u": 0.7753,
+        "v": 0.176
+      },
+      "anchorU": 0.42,
+      "anchorV": 0.9,
+      "wrap": {
+        "mode": "game",
+        "viewportRatio": 0.72,
+        "designWidth": 210,
+        "maxViewportRatio": 1
+      },
+      "minWidth": 260,
+      "minHeight": 60,
+      "fontSize": 20,
+      "lineSpacing": 1.05,
+      "paddingX": 15,
+      "paddingY": 12,
+      "fadeMs": 260,
+      "referenceHeight": 750,
+      "audio": {
+        "enabled": true,
+        "volume": 1,
+        "path": "./assets/voice/"
+      },
+      "greetInTouchPool": false,
+      "greetingRanges": {
+        "morning": {
+          "start": 5,
+          "end": 12
+        },
+        "noon": {
+          "start": 12,
+          "end": 18
+        },
+        "evening": {
+          "start": 18,
+          "end": 5
+        }
+      },
+      "greetingDelayMs": 3000,
+      "standbyIdleMs": 25000,
+      "standbyGreetEnabled": false,
+      "standbyTouchEnabled": false,
+      "eventFamilies": [
+        {
+          "id": "normal",
+          "label": "普通事件",
+          "fallback": true,
+          "default": true
+        },
+        {
+          "id": "festival",
+          "label": "节日事件",
+          "default": true
+        },
+        {
+          "id": "custom",
+          "label": "自定义事件",
+          "default": true,
+          "keyPrefix": "custom:"
+        }
+      ],
+      "skin": {
+        "mode": "css",
+        "image": "bubble_frame.png",
+        "border": {
+          "left": 65,
+          "bottom": 25,
+          "right": 65,
+          "top": 25
+        },
+        "alpha": 0.4,
+        "radius": 9,
+        "blur": {
+          "enabled": true,
+          "radiusPx": 8.04,
+          "inset": {
+            "x": 0,
+            "y": 0
+          }
+        }
+      }
+    },
+    "bgm": {
+      "enabled": true,
+      "file": "Anniversary_03.ogg",
+      "path": "./assets/bgm/",
+      "volume": 0.5,
+      "loop": true
+    },
+    "idleSequence": {
+      "enabled": false,
+      "items": [],
+      "gapMs": 0,
+      "startIndex": 0
+    },
+    "ferrisWheel": {
+      "cabinMode": "gravity",
+      "spriteTiltDeg": 15
+    },
+    "wallpaperSettings": {
+      "label": "盛夏游乐场",
+      "items": [
+        "cabinMode"
+      ]
+    },
+    "probe": {
+      "enabled": false,
+      "hud": true
+    },
+    "pointerTrail": {
+      "enabled": true,
+      "planeZ": -100,
+      "emitters": [
+        {
+          "name": "trailA",
+          "textureFileName": "FX_glow04_01.png",
+          "spacingPx": 19,
+          "lifetime": [
+            0.5,
+            0.5
+          ],
+          "sizePx": [
+            16,
+            16
+          ],
+          "colors": [
+            [
+              0.069,
+              0.576,
+              0.934,
+              0.553
+            ],
+            [
+              0.293,
+              0.381,
+              0.971,
+              0.566
+            ]
+          ],
+          "alphaMul": 0.5,
+          "blend": "normal",
+          "sizeOverLife": [
+            [
+              0,
+              1
+            ],
+            [
+              1,
+              0
+            ]
+          ],
+          "maxParticles": 120
+        },
+        {
+          "name": "trailB",
+          "textureFileName": "FX_glow_05.png",
+          "spacingPx": 19,
+          "lifetime": [
+            0.3,
+            0.5
+          ],
+          "sizePx": [
+            4,
+            9
+          ],
+          "colors": [
+            [
+              0.225,
+              0.491,
+              0.926,
+              0.566
+            ],
+            [
+              0.504,
+              0.682,
+              0.926,
+              0.497
+            ]
+          ],
+          "alphaMul": 1.0,
+          "blend": "normal",
+          "sizeOverLife": [
+            [
+              0,
+              1
+            ],
+            [
+              1,
+              0
+            ]
+          ],
+          "maxParticles": 120
+        }
+      ]
+    }
+  },
+  "customEventsFrom": "demo/S9_盛夏游乐场/assets/events.jsonc"
+}
