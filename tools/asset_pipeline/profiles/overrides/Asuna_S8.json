@@ -1,0 +1,413 @@
+{
+  "skin": "Asuna_S8",
+  "canvas": {
+    "width": 1700,
+    "height": 750,
+    "fov": 29.990158,
+    "cameraX": 0.0,
+    "dpr": "auto",
+    "fitAspect": "height"
+  },
+  "particleSchema": "extended",
+  "particleRendererStyle": "alignment_only",
+  "emitIsCharacter": false,
+  "emitTextureScaleX": false,
+  "calibration": {
+    "includeLimitLayers": false,
+    "zLayout": {
+      "mode": "draw_schedule",
+      "start": -1440.0,
+      "step": 3.0,
+      "fixedZ": {
+        "texture:Asuna_S8_Background_02": -1445.0
+      },
+      "spineOrder": [
+        "SoulDress_Asuna_08_BJ_05.skel",
+        "SoulDress_Asuna_08.skel",
+        "SoulDress_Asuna_08_BJ_04.skel"
+      ],
+      "actionParticles": {
+        "mode": "anchor",
+        "anchor": "SoulDress_Asuna_08.skel",
+        "offset": 1.0,
+        "step": 0.1
+      }
+    },
+    "particleOverrides": {
+      "_note": "Golden S8 deployed config carries manual/legacy particle values that are NOT reproducible from the current source prefab. Pinned only these legacy values here; everything else decodes from source. Evidence: source trail01 material is additive, noise/rotation/shape radius 7/arc 360 and size3D=false; source action prefab gives localScale=1.0, position 95.41/1856.43, startColor 1.0/0.50196, alphe 1.5.",
+      "trail01": {
+        "_note": "Golden trail01 is older/manual legacy: blend normal, size3D true, alphaKeys=[] and zeroed noise/rotation/shape radius+arc.",
+        "blend": "normal",
+        "size3D": true,
+        "colorModule": {
+          "enabled": false,
+          "alphaKeys": [],
+          "alphaSource": "constant"
+        },
+        "emission": {
+          "rateOverTime": {
+            "mode": 0,
+            "a": 0.0,
+            "b": 0.0,
+            "keysA": [],
+            "keysB": []
+          },
+          "bursts": [
+            {
+              "time": 0.0,
+              "count": {
+                "mode": 3,
+                "a": 1.0,
+                "b": 1.0,
+                "keysA": [],
+                "keysB": []
+              }
+            }
+          ]
+        },
+        "emitDir": [
+          0.0,
+          0.0
+        ],
+        "noise": {
+          "enabled": false,
+          "strength": 0.0,
+          "frequency": 0.2,
+          "damping": true,
+          "quality": 2,
+          "positionAmount": 0.0,
+          "gain": 1.0
+        },
+        "rotationCurve": {
+          "mode": 0,
+          "a": 0.0,
+          "b": 0.0,
+          "keysA": [],
+          "keysB": []
+        },
+        "shape": {
+          "enabled": true,
+          "type": 5,
+          "angle": 90.0,
+          "radius": 0.0,
+          "length": 5.0,
+          "radiusThickness": 0.0,
+          "arc": 0.0,
+          "arcMode": 0,
+          "boxX": 50.0,
+          "boxY": 300.0
+        },
+        "sizeModule": {
+          "enabled": false,
+          "curve": {
+            "mode": 1,
+            "a": 1.0,
+            "b": 1.0,
+            "keysA": [],
+            "keysB": []
+          }
+        },
+        "startRotation": {
+          "mode": 0,
+          "a": 0.0,
+          "b": 0.0,
+          "keysA": [],
+          "keysB": []
+        }
+      },
+      "fx_touch1_glow": {
+        "_note": "Golden legacy/manual action-effect calibration (old source transform/color): localScale 0.39989055, position 238.68/-23.315, startColor 1.358491/alpha 0.503929.",
+        "localScale": 0.39989055,
+        "position": {
+          "x": 238.68,
+          "y": -23.315,
+          "z": -1421.0
+        },
+        "startColor": [
+          1.358491,
+          1.358491,
+          1.358491,
+          0.503929
+        ],
+        "startColorGradient": {
+          "mode": 2,
+          "colorKeys": [
+            [
+              0.0,
+              [
+                1.358491,
+                1.358491,
+                1.358491
+              ]
+            ],
+            [
+              1.0,
+              [
+                1.358491,
+                1.358491,
+                1.358491
+              ]
+            ]
+          ],
+          "alphaKeys": [
+            [
+              0.0,
+              0.212595
+            ],
+            [
+              1.0,
+              0.503929
+            ]
+          ]
+        }
+      },
+      "fx_touch1_glow_1": {
+        "_note": "Golden legacy/manual action-effect calibration (old source transform/color/alpha): alphe 1.0, localScale 0.39989055, position 238.664/-23.313, startColor 1.490566/alpha 0.503929.",
+        "alphe": 1.0,
+        "localScale": 0.39989055,
+        "position": {
+          "x": 238.664,
+          "y": -23.313,
+          "z": -1420.9
+        },
+        "startColor": [
+          1.490566,
+          1.490566,
+          1.490566,
+          0.503929
+        ],
+        "startColorGradient": {
+          "mode": 2,
+          "colorKeys": [
+            [
+              0.0,
+              [
+                1.490566,
+                1.490566,
+                1.490566
+              ]
+            ],
+            [
+              1.0,
+              [
+                1.490566,
+                1.490566,
+                1.490566
+              ]
+            ]
+          ],
+          "alphaKeys": [
+            [
+              0.0,
+              0.212595
+            ],
+            [
+              1.0,
+              0.503929
+            ]
+          ]
+        }
+      }
+    }
+  },
+  "config": {
+    "subtitle": {
+      "enabled": true,
+      "position": "game",
+      "charAnchor": {
+        "u": 0.6238,
+        "v": 0.3
+      },
+      "gameOffset": {
+        "x": -300,
+        "y": 120
+      },
+      "anchorU": 0.42,
+      "anchorV": 0.9,
+      "wrap": {
+        "mode": "game",
+        "viewportRatio": 0.72,
+        "designWidth": 210,
+        "maxViewportRatio": 1
+      },
+      "minWidth": 260,
+      "minHeight": 60,
+      "fontSize": 20,
+      "lineSpacing": 1.05,
+      "paddingX": 15,
+      "paddingY": 12,
+      "fadeMs": 260,
+      "referenceHeight": 750,
+      "audio": {
+        "enabled": true,
+        "volume": 1,
+        "path": "./assets/voice/"
+      },
+      "greetInTouchPool": false,
+      "phases": [
+        "postMarry",
+        "festival",
+        "normal"
+      ],
+      "actionPhase": "postMarry",
+      "actionPhaseBaseLabel": "誓约前",
+      "eventFamilies": [
+        {
+          "id": "postMarry",
+          "label": "誓约后事件",
+          "actionLabel": "誓约后",
+          "default": true,
+          "matchSuffix": "_marry"
+        },
+        {
+          "id": "festival",
+          "label": "节日事件",
+          "default": true
+        },
+        {
+          "id": "normal",
+          "label": "普通事件",
+          "default": true,
+          "fallback": true
+        }
+      ],
+      "greetingRanges": {
+        "morning": {
+          "start": 5,
+          "end": 12
+        },
+        "noon": {
+          "start": 12,
+          "end": 18
+        },
+        "evening": {
+          "start": 18,
+          "end": 5
+        }
+      },
+      "greetingDelayMs": 3000,
+      "standbyIdleMs": 25000,
+      "standbyKinds": [
+        "chat"
+      ],
+      "skin": {
+        "mode": "css",
+        "image": "bubble_frame.png",
+        "border": {
+          "left": 65,
+          "bottom": 25,
+          "right": 65,
+          "top": 25
+        },
+        "alpha": 0.4,
+        "radius": 9,
+        "blur": {
+          "enabled": true,
+          "radiusPx": 8.04,
+          "inset": {
+            "x": 0,
+            "y": 0
+          }
+        }
+      }
+    },
+    "touch": {
+      "enabled": true,
+      "showZones": false,
+      "fullscreen": false,
+      "zones": [
+        {
+          "id": "hit1",
+          "label": "S8解包#1(SoulSpineHitArea)",
+          "design": {
+            "x": 680.17,
+            "y": -92.4,
+            "w": 532.78,
+            "h": 1256.55
+          }
+        }
+      ]
+    },
+    "bgm": {
+      "enabled": true,
+      "file": "BGM_SkinMusic05_Asuna_S8.ogg",
+      "path": "./assets/bgm/",
+      "volume": 0.5,
+      "loop": true
+    },
+    "idleSequence": {
+      "enabled": false,
+      "items": [],
+      "gapMs": 0,
+      "startIndex": 0
+    },
+    "disclaimer": {
+      "enabled": true,
+      "sourceName": "灵魂潮汐",
+      "rightsHolder": "鬼脸科技 / 英雄游戏"
+    },
+    "probe": {
+      "enabled": false,
+      "hud": false
+    },
+    "pointerTrail": {
+      "enabled": true,
+      "planeZ": -100,
+      "emitters": [
+        {
+          "name": "trailA",
+          "textureFileName": "FX_by_trail01.png",
+          "spacingPx": 19,
+          "lifetime": [
+            0.5,
+            0.5
+          ],
+          "sizePx": [
+            16,
+            16
+          ],
+          "colors": [
+            [
+              0.69,
+              0.58,
+              0.93,
+              0.55
+            ],
+            [
+              0.29,
+              0.38,
+              0.97,
+              0.57
+            ]
+          ],
+          "alphaMul": 0.5,
+          "blend": "normal",
+          "sizeOverLife": [
+            [
+              0,
+              1
+            ],
+            [
+              1,
+              0
+            ]
+          ],
+          "maxParticles": 120
+        }
+      ]
+    }
+  },
+  "events": {
+    "voiceMode": "basename"
+  },
+  "customEventsFrom": "${SOULTIDE_S8_GOLDEN_EVENTS:-work/golden-events/Asuna_S8.jsonc}",
+  "eventOverridesFrom": "${SOULTIDE_S8_GOLDEN_EVENTS:-work/golden-events/Asuna_S8.jsonc}",
+  "omitNullMaskScene": false,
+  "noiseCurveExtended": false,
+  "uvDriftFromMaterial": false,
+  "particleSchemaOverrides": {
+    "trail01": "legacy"
+  },
+  "particleTrailField": true,
+  "shapeBoxFieldsAll": true
+}

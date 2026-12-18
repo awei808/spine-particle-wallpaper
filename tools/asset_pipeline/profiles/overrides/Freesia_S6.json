@@ -1,0 +1,192 @@
+{
+  "skin": "Freesia_S6",
+  "canvas": {
+    "width": 1700,
+    "height": 750,
+    "fov": 29.990158,
+    "cameraX": 0.0,
+    "dpr": "auto",
+    "fitAspect": "height"
+  },
+  "particleSchema": "extended",
+  "particleRendererStyle": "full",
+  "emitIsCharacter": true,
+  "emitTextureScaleX": true,
+  "calibration": {
+    "includeLimitLayers": true,
+    "zLayout": {
+      "mode": "draw_schedule",
+      "start": -1520.0,
+      "step": 10.0,
+      "actionParticles": {
+        "mode": "append",
+        "order": [
+          "fx_chat_glow01_1",
+          "fx_chat_bao",
+          "fx_chat_lizi_san",
+          "fx_chat_shan",
+          "fx_chat_glow01",
+          "fx_touch2_huaban_1",
+          "fx_touch2_huaban_2"
+        ]
+      }
+    },
+    "particleOverrides": {
+      "hua01": {
+        "fadeBelowDesignFrame": 50
+      },
+      "hua02": {
+        "fadeBelowDesignFrame": 50
+      }
+    }
+  },
+  "config": {
+    "subtitle": {
+      "enabled": true,
+      "position": "game",
+      "charAnchor": {
+        "u": 0.718235,
+        "v": 0.141333
+      },
+      "gameOffset": {
+        "x": -238,
+        "y": 165
+      },
+      "anchorU": 0.42,
+      "anchorV": 0.9,
+      "wrap": {
+        "mode": "game",
+        "viewportRatio": 0.72,
+        "designWidth": 210,
+        "maxViewportRatio": 1
+      },
+      "minWidth": 260,
+      "minHeight": 60,
+      "fontSize": 20,
+      "lineSpacing": 1.05,
+      "paddingX": 15,
+      "paddingY": 12,
+      "fadeMs": 260,
+      "referenceHeight": 750,
+      "audio": {
+        "enabled": true,
+        "volume": 1,
+        "path": "./assets/voice/"
+      },
+      "greetingRanges": {
+        "morning": {
+          "start": 5,
+          "end": 12
+        },
+        "noon": {
+          "start": 12,
+          "end": 18
+        },
+        "evening": {
+          "start": 18,
+          "end": 5
+        }
+      },
+      "greetingDelayMs": 3000,
+      "standbyIdleMs": 25000,
+      "standbyKinds": [
+        "chat"
+      ],
+      "phases": [
+        "postMarry",
+        "festival",
+        "normal"
+      ],
+      "actionPhase": "postMarry",
+      "actionPhaseBaseLabel": "誓约前",
+      "eventFamilies": [
+        {
+          "id": "postMarry",
+          "label": "誓约后事件",
+          "actionLabel": "誓约后",
+          "default": true,
+          "matchSuffix": "_marry"
+        },
+        {
+          "id": "festival",
+          "label": "节日事件",
+          "default": true
+        },
+        {
+          "id": "normal",
+          "label": "普通事件",
+          "default": true,
+          "fallback": true
+        }
+      ],
+      "skin": {
+        "mode": "css",
+        "image": "bubble_frame.png",
+        "border": {
+          "left": 65,
+          "bottom": 25,
+          "right": 65,
+          "top": 25
+        },
+        "alpha": 0.4,
+        "radius": 9,
+        "blur": {
+          "enabled": true,
+          "radiusPx": 8.04,
+          "inset": {
+            "x": 0,
+            "y": 0
+          }
+        }
+      }
+    },
+    "touch": {
+      "enabled": true,
+      "showZones": false,
+      "fullscreen": false,
+      "zones": [
+        {
+          "id": "hit1",
+          "label": "蝶语吟花解包#1(SoulSpineHitArea)",
+          "design": {
+            "x": 629.432,
+            "y": -384.898,
+            "w": 1028.085,
+            "h": 1784.598
+          }
+        }
+      ]
+    },
+    "bgm": {
+      "enabled": true,
+      "file": "BGM_SkinMusic05_Freesia_S6.ogg",
+      "path": "./assets/bgm/",
+      "volume": 0.5,
+      "loop": true
+    },
+    "idleSequence": {
+      "enabled": false,
+      "items": [],
+      "gapMs": 0,
+      "startIndex": 0
+    },
+    "disclaimer": {
+      "enabled": true,
+      "sourceName": "灵魂潮汐",
+      "rightsHolder": "鬼脸科技 / 英雄游戏"
+    },
+    "probe": {
+      "enabled": false,
+      "hud": false
+    },
+    "pointerTrail": null
+  },
+  "events": {
+    "voiceMode": "basename"
+  },
+  "customEventsFrom": "${SOULTIDE_S6_GOLDEN_EVENTS:-work/golden-events/Freesia_S6.jsonc}",
+  "eventOverridesFrom": "${SOULTIDE_S6_GOLDEN_EVENTS:-work/golden-events/Freesia_S6.jsonc}",
+  "omitNullMaskScene": true,
+  "noiseCurveExtended": true,
+  "uvDriftFromMaterial": false
+}

@@ -221,6 +221,26 @@ class BundleStore:
         except Exception:
             pass
 
+    def fallback_bundles(self) -> list[str]:
+        """All bundles under effect/shader/model/common subtrees (cached)."""
+        cached = getattr(self, "_fallback_cache", None)
+        if cached is not None:
+            return cached
+        out: list[str] = []
+        for sub in ("14_effect", "15_shader", "04_models", "common"):
+            base = self.root / sub
+            if not base.is_dir():
+                continue
+            for p in sorted(base.rglob("*.ab")):
+                try:
+                    rel = p.relative_to(self.root).as_posix()
+                except Exception:
+                    continue
+                if rel not in out:
+                    out.append(rel)
+        self._fallback_cache = out
+        return out
+
     def close(self) -> None:
         self._envs.clear()
         gc.collect()

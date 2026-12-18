@@ -28,6 +28,19 @@ SKIP_BG_NAMES = {
 }
 
 
+def _limit_edge_of(name: str) -> str | None:
+    low = (name or "").lower()
+    if low in ("image_up", "image_top"):
+        return "top"
+    if low in ("image_down", "image_bottom"):
+        return "bottom"
+    if low in ("image_left", "image_lift"):
+        return "left"
+    if low == "image_right":
+        return "right"
+    return None
+
+
 def qmul(a: tuple[float, float, float, float], b: tuple[float, float, float, float]) -> tuple[float, float, float, float]:
     x1, y1, z1, w1 = a
     x2, y2, z2, w2 = b
@@ -153,10 +166,6 @@ class _WalkContext:
             return
         if self.from_entity and ("hitarea" in low or "cv_point" in low):
             return
-        # Limit/mask border graphics are not scene layers.
-        if "layer_05_limit" in low_path or low in SKIP_BG_NAMES:
-            return
-
         rt_obj = None
         rt_kind = ""
         lr = (0.0, 0.0, 0.0, 1.0)
@@ -244,7 +253,17 @@ class _WalkContext:
         mono_ord: int | None = None
         canv_ord: int | None = None
         sg_ord: int | None = None
+        spin_deg_per_sec: float | None = None
         for ctn, co, ctt, sn in comps:
+            if ctn == "MonoBehaviour" and sn == "TweenRotation":
+                try:
+                    dur = float(ctt.get("duration", 0.0) or 0.0)
+                    frm = ctt.get("from") or {}
+                    to = ctt.get("to") or {}
+                    if dur > 1e-6:
+                        spin_deg_per_sec = (float(to.get("z", 0.0)) - float(frm.get("z", 0.0))) / dur
+                except Exception:
+                    pass
             if ctn == "Canvas":
                 try:
                     if ctt.get("m_OverrideSorting") or int(ctt.get("m_SortingOrder", 0) or 0) != 0:
@@ -300,6 +319,7 @@ class _WalkContext:
                     self._record_image(
                         name, cur_path, node_order, node_dfs, wx, wy, wsx, wsy, wq, is_rect,
                         rect_w, rect_h, piv, cdxw, cdyw, img_cx, img_cy, co, ctt, sn, active,
+                        spin_deg_per_sec,
                     )
                 continue
             if ctn == "SpriteRenderer":
@@ -314,6 +334,7 @@ class _WalkContext:
                     self._record_image(
                         name, cur_path, node_order, node_dfs, wx, wy, wsx, wsy, wq, is_rect,
                         rect_w, rect_h, piv, cdxw, cdyw, img_cx, img_cy, co, ctt, sn, active,
+                        spin_deg_per_sec,
                     )
                 elif "skeletonDataAsset" in ctt and ctt.get("m_Enabled", 1):
                     node_has_spine = True
@@ -352,8 +373,10 @@ class _WalkContext:
                                 if sda_obj is not None
                                 else None
                             ),
-                            "flip_x": bool(ctt.get("initialFlipX", 0)),
-                            "flip_y": bool(ctt.get("initialFlipY", 0)),
+                            "flip_x": bool(ctt.get("initialFlipX", 0))
+                            or qrot(wq, (1.0, 0.0, 0.0))[0] < -0.5,
+                            "flip_y": bool(ctt.get("initialFlipY", 0))
+                            or qrot(wq, (0.0, 1.0, 0.0))[1] < -0.5,
                             "starting_animation": ctt.get("startingAnimation") or ctt.get("_animationName"),
                             "node_scale": (wsx, wsy),
                             "pivot_offset": None,
@@ -498,6 +521,7 @@ class _WalkContext:
         ctt: dict[str, Any],
         sn: str,
         active: bool,
+        spin_deg_per_sec: float | None = None,
     ) -> None:
         sp = self._resolve_sprite(co, ctt)
         if sp is None:
@@ -548,6 +572,8 @@ class _WalkContext:
                 ],
                 "image_type": int(ctt.get("m_Type", 0) or 0),
                 "border": sp["border"],
+                "spin_deg_per_sec": float(spin_deg_per_sec) if spin_deg_per_sec is not None else 0.0,
+                "limit_edge": _limit_edge_of(name),
             }
         )
 

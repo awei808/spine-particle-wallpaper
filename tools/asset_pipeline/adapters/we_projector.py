@@ -27,6 +27,7 @@ PARTICLE_CONFIG_KEYS = [
     "blend",
     "alphe",
     "startColor",
+    "startColorGradient",
     "unitScale",
     "localScale",
     "sizeScale",
@@ -44,6 +45,7 @@ PARTICLE_CONFIG_KEYS = [
     "startSizeZ",
     "size3D",
     "startRotation",
+    "gravityModifier",
     "rotationEnabled",
     "rotationCurve",
     "velocity",
@@ -58,6 +60,10 @@ PARTICLE_CONFIG_KEYS = [
     "scale",
     "position",
     "groupRotation",
+    "trail",
+    "autoplay",
+    "looping",
+    "fadeBelowDesignFrame",
 ]
 
 
@@ -122,6 +128,48 @@ def _export_sprite(store: BundleStore, bundle_rel: str | None, pid: int | None, 
     return fname
 
 
+_UI_THEME_ASSETS = ("bubble_frame.png",)
+
+
+def _copy_ui_theme_assets(
+    cfg: dict[str, Any],
+    assets_dir: Path,
+    repo_root: Path | str | None,
+    warnings: list[str],
+) -> list[str]:
+    """Copy framework UI skin images (never game content, never pointerTrail).
+
+    The bubble skin is a local framework asset looked up in ``public/assets``
+    (no demo fallback copy).
+    """
+    names: list[str] = []
+    sub = cfg.get("subtitle")
+    skin = sub.get("skin") if isinstance(sub, dict) else None
+    if isinstance(skin, dict) and isinstance(skin.get("image"), str):
+        names.append(Path(skin["image"]).name)
+    for n in _UI_THEME_ASSETS:
+        if n not in names:
+            names.append(n)
+    root = Path(repo_root) if repo_root else Path(__file__).resolve().parents[3]
+    roots = [root / "public" / "assets"]
+    copied: list[str] = []
+    for name in names:
+        if not name:
+            continue
+        if (assets_dir / name).is_file():
+            copied.append(name)
+            continue
+        for r in roots:
+            src = r / name
+            if src.is_file():
+                shutil.copy2(src, assets_dir / name)
+                copied.append(name)
+                break
+        else:
+            warnings.append(f"framework UI asset {name} not found in repo theme directories")
+    return copied
+
+
 def _clean_particle_model(model: dict[str, Any]) -> dict[str, Any]:
     out: dict[str, Any] = {}
     for k in PARTICLE_CONFIG_KEYS:
@@ -130,7 +178,8 @@ def _clean_particle_model(model: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
-def _build_meshes(scene: dict[str, Any]) -> list[dict[str, Any]]:
+def _build_meshes(scene: dict[str, Any], profile: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+    profile = profile or {}
     meshes: list[dict[str, Any]] = []
     for t in sorted(scene.get("textures") or [], key=lambda x: x["position"]["z"]):
         m: dict[str, Any] = {
@@ -150,6 +199,12 @@ def _build_meshes(scene: dict[str, Any]) -> list[dict[str, Any]]:
             m["color"] = col
         if abs(float(t.get("zdeg", 0.0))) > 1e-4:
             m["rotation"] = float(t["zdeg"])
+        if "scaleX" in t:
+            m["scaleX"] = t["scaleX"]
+        if t.get("limitEdge"):
+            m["limitEdge"] = t["limitEdge"]
+        if "spinDegPerSec" in t and abs(float(t["spinDegPerSec"])) > 1e-9:
+            m["spinDegPerSec"] = float(t["spinDegPerSec"])
         meshes.append(m)
     for sp in scene.get("spines") or []:
         m = {
@@ -164,6 +219,9 @@ def _build_meshes(scene: dict[str, Any]) -> list[dict[str, Any]]:
             m["flipX"] = True
         if sp.get("flip_y"):
             m["flipY"] = True
+        calib = profile.get("calibration") or {}
+        if bool(profile.get("emitIsCharacter", calib.get("emitIsCharacter", False))):
+            m["isCharacter"] = bool(sp.get("is_main"))
         meshes.append(m)
     for pt in scene.get("particles") or []:
         meshes.append(_clean_particle_model(pt["model"]))
@@ -186,7 +244,14 @@ def project_scene(
     assets_dir = out_dir / "assets"
     assets_dir.mkdir(parents=True, exist_ok=True)
     warnings: list[str] = list(scene.get("warnings") or [])
-    exported: dict[str, Any] = {"textures": [], "spines": [], "particle_textures": [], "audio": [], "skipped_audio": []}
+    exported: dict[str, Any] = {
+        "textures": [],
+        "spines": [],
+        "particle_textures": [],
+        "theme_assets": [],
+        "audio": [],
+        "skipped_audio": [],
+    }
 
     # ---------------- config ------------------------------------------
     template = dict(profile.get("template") or {})
@@ -200,7 +265,9 @@ def project_scene(
     # remove deprecated aspect gates (PLAN §2.1/§2.4)
     cfg.pop("minAspect", None)
     cfg.pop("maxAspect", None)
-    cfg["meshes"] = _build_meshes(scene)
+    if scene.get("actionEffects"):
+        cfg["actionEffects"] = scene["actionEffects"]
+    cfg["meshes"] = _build_meshes(scene, profile)
 
     # touch: always design-pixel zones
     touch = dict(cfg.get("touch") or {})
@@ -229,6 +296,8 @@ def project_scene(
         bgm["volume"] = profile_bgm.get("volume", 0.5)
         bgm["loop"] = bool(profile_bgm.get("loop", bgm_scene.get("loop", True)))
     cfg["bgm"] = bgm
+    if "pointerTrail" in cfg and cfg.get("pointerTrail") is None:
+        cfg.pop("pointerTrail", None)
 
     # ---------------- assets: textures --------------------------------
     for t in scene.get("textures") or []:
@@ -260,22 +329,39 @@ def project_scene(
             else:
                 warnings.append(f"particle texture export failed: {tex.get('name')}")
 
-    # ---------------- assets: pointerTrail textures ------------------
+    # ---------------- assets: extra textures (pointerTrail) ----------
+    exported["pointer_trail_textures"] = []
+    for item in scene.get("extra_textures") or []:
+        fname = _export_texture(
+            store, item.get("bundle"), item.get("pid"), item.get("file_name") or item.get("name", ""), assets_dir
+        )
+        if fname:
+            if fname not in exported["particle_textures"]:
+                exported["particle_textures"].append(fname)
+            exported["pointer_trail_textures"].append(
+                {
+                    "file": fname,
+                    "source": item.get("source", ""),
+                    "bundle": item.get("bundle"),
+                    "pid": item.get("pid"),
+                    "texture_name": item.get("name"),
+                }
+            )
+        else:
+            warnings.append(f"pointerTrail source texture export failed: {item}")
     pointer_trail = cfg.get("pointerTrail")
     if isinstance(pointer_trail, dict) and pointer_trail.get("enabled"):
         for em in pointer_trail.get("emitters") or []:
             fname = em.get("textureFileName") if isinstance(em, dict) else None
             if not fname:
                 continue
-            if (assets_dir / fname).is_file():
-                continue
-            base = Path(repo_root) if repo_root else Path.cwd()
-            golden_demo = base / "demo" / "S9_盛夏游乐场" / "assets" / fname
-            if golden_demo.is_file():
-                shutil.copy2(golden_demo, assets_dir / fname)
+            if not (assets_dir / fname).is_file():
                 warnings.append(
-                    f"pointerTrail texture {fname} not found in source bundles; copied from demo sample"
+                    f"pointerTrail texture {fname} missing from generated assets (source resolution failed)"
                 )
+
+    # ---------------- assets: framework UI theme ----------------------
+    exported["theme_assets"] = _copy_ui_theme_assets(cfg, assets_dir, repo_root, warnings)
 
     # ---------------- assets: audio ----------------------------------
     events_doc = scene.get("events") or {"schema": 1, "events": []}
@@ -376,6 +462,8 @@ def project_scene(
         "textures": len(exported["textures"]),
         "spines": len(exported["spines"]),
         "particle_textures": len(exported["particle_textures"]),
+        "pointer_trail_textures": exported.get("pointer_trail_textures", []),
+        "theme_assets": exported.get("theme_assets", []),
         "audio": len(exported["audio"]),
         "skipped_audio": exported["skipped_audio"],
     }

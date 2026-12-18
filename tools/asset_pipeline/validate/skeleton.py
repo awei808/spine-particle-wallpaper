@@ -89,6 +89,37 @@ def validate_project(project_dir: Path | str) -> dict[str, Any]:
             errors.append(f"skeleton animation not found in any .skel: {anim}")
     report["checks"]["animations"] = {"required": required_anims, "found_in": anim_report, "ok": all_ok}
 
+    # pointerTrail textures
+    pt = cfg.get("pointerTrail")
+    pt_missing: list[str] = []
+    pt_files: list[str] = []
+    if isinstance(pt, dict) and pt.get("enabled"):
+        for em in pt.get("emitters") or []:
+            fname = em.get("textureFileName") if isinstance(em, dict) else None
+            if not fname:
+                continue
+            pt_files.append(fname)
+            if not (assets / fname).is_file():
+                pt_missing.append(fname)
+        if pt_missing:
+            errors.append(f"missing pointerTrail textures: {sorted(set(pt_missing))}")
+    report["checks"]["pointerTrail"] = {
+        "enabled": bool(isinstance(pt, dict) and pt.get("enabled")),
+        "files": pt_files,
+        "missing": sorted(set(pt_missing)),
+    }
+
+    # framework UI skin image (e.g. bubble_frame.png) referenced by subtitle.skin
+    sub = cfg.get("subtitle") if isinstance(cfg.get("subtitle"), dict) else {}
+    skin = sub.get("skin") if isinstance(sub, dict) else None
+    skin_image = skin.get("image") if isinstance(skin, dict) else None
+    skin_missing = False
+    if isinstance(skin_image, str) and skin_image:
+        skin_missing = not ((assets / Path(skin_image).name).is_file() or (assets / skin_image).is_file())
+        if skin_missing:
+            errors.append(f"missing UI skin image: {skin_image}")
+    report["checks"]["uiSkin"] = {"image": skin_image, "exists": not skin_missing}
+
     # voice / bgm existence
     voices = collect_voice_files(events)
     missing_voices = []

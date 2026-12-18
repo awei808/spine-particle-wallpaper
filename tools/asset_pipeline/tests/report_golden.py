@@ -56,19 +56,42 @@ def main() -> int:
     assets = report["assets"]
     print(
         f"assets: missing_files={len(assets['missing_files'])} "
+        f"missing={assets['missing_files']} "
+        f"golden_only_png={assets.get('golden_only_png')} "
+        f"generated_only_png={assets.get('generated_only_png')} "
         f"voice={assets['voice_generated']}/{assets['voice_golden']} "
+        f"voice_missing={assets.get('voice_missing')} voice_extra={assets.get('voice_extra')} "
         f"bgm={assets['bgm_generated']}/{assets['bgm_golden']}"
     )
     pix = assets.get("pixel_checks") or {}
     if pix:
-        worst = max(
-            (v for v in pix.values() if isinstance(v, dict) and v.get("max_abs") is not None),
-            key=lambda v: v["max_abs"],
-            default=None,
-        )
-        if worst:
-            names = [k for k, v in pix.items() if v is worst]
-            print(f"png pixel checks: {len(pix)} files, worst={names[0]} max_abs={worst['max_abs']}")
+        nonzero = {
+            k: v
+            for k, v in pix.items()
+            if isinstance(v, dict)
+            and (v.get("max_abs") or v.get("nonzero_pixels") or v.get("mean_abs"))
+        }
+        print(f"png pixel checks: {len(pix)} files, differing={len(nonzero)}")
+        for name, v in sorted(nonzero.items()):
+            print(
+                f"  - {name}: max_abs={v.get('max_abs')} mean_abs={v.get('mean_abs')} "
+                f"nonzero_pixels={v.get('nonzero_pixels')} "
+                f"size_generated={v.get('size_generated')} size_golden={v.get('size_golden')}"
+            )
+    manifest_path = Path(args.project) / "project_manifest.json"
+    if manifest_path.is_file():
+        try:
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            exported = manifest.get("exported") or {}
+            print(
+                "pointerTrail textures: "
+                + json.dumps(exported.get("pointer_trail_textures") or [], ensure_ascii=False)
+            )
+            print(
+                "theme assets: " + json.dumps(exported.get("theme_assets") or [], ensure_ascii=False)
+            )
+        except Exception as exc:
+            print(f"project_manifest read failed: {exc}")
     print(f"summary: ok={report['summary']['ok']}")
     for issue in report["summary"]["issues"]:
         print(f"  issue: {issue}")

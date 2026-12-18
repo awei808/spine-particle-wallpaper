@@ -41,6 +41,20 @@ def animation_exists(skel_raw: bytes, name: str) -> bool:
     return raw in skel_raw
 
 
+def animation_names_with_suffix(skel_raw: bytes, suffix: str) -> set[str]:
+    """Find animation names ending with ``suffix`` using length-prefixed scans."""
+    if not suffix:
+        return set()
+    import re
+
+    suf = re.escape(suffix.encode("utf-8"))
+    cands = {
+        m.group(0).decode("ascii", "ignore")
+        for m in re.finditer(rb"[A-Za-z0-9_]{1,40}" + suf, skel_raw)
+    }
+    return {c for c in cands if animation_exists(skel_raw, c)}
+
+
 def _container_path_for_pid(env: Any, pid: int) -> str | None:
     for p, cpid in env.container.items():
         if int(cpid) == int(pid):
