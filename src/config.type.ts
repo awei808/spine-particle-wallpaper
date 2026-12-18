@@ -2949,6 +2949,13 @@ export type ParticleMeshConfig = MeshConfig & {
     boxX?: number;
     boxY?: number;
     /**
+     * `m_Scale.z`（缺省 1）：对 Cone/ConeVolume 只在 `nodeQuat` 路径下参与方向投影
+     * （Unity 实测 `ParticleProbe7`：方向横向分量按 x/y 缩放、轴向按 z 缩放；
+     * S8 的 `(150,150,150)` 与 `(1,1,1)` 方向一致，S9 `niao` 的 `(1,0,1)` 本地 vy≡0）。
+     * 2D 位置采样仍只消费 `boxX/boxY`。
+     */
+    boxZ?: number;
+    /**
      * `m_Position`：形状相对发射器的平移（**最后**叠加，不随 `rotZ` 旋转）。
      * ★ 2026-10-16 起对**全部**形状生效（此前只有 Box 消费它）。
      */

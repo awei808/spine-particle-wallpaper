@@ -766,6 +766,54 @@ function shapeScale(v: number | undefined): number {
   return typeof v === 'number' && isFinite(v) ? v : 1;
 }
 
+/* ── 逐属性独立的粒子随机系数（2026-12-18，Unity 实测：不同属性的随机量独立）──
+ *
+ * Unity 探针 `ParticleProbe5`：2000 颗粒子 `startSize X/Y` 都取 TwoConstants(0,10)
+ * 时 `corr(sizeX,sizeY)=0.010`、`corr(sizeX,rotation)=-0.073`（独立抽签）。
+ * 旧实现所有 `MinMaxCurve` 随机支路都复用同一个 `Particle.vmix` ⇒ 同一颗粒子的
+ * velocity.x/y（S6 `huaban (1)`、S8 `trail01`）落成同一条对角线上的 1D 分布。
+ * 这里保留 `p.vmix` 作为 sizeModule 主系数（既有快照/回归兼容），其他属性用
+ * `vmix` 经确定性哈希派生的独立 `[0,1)` 系数（不额外消耗 rng ⇒ 抽签序列不变）。
+ */
+const MIX_SIZE = 0;
+const MIX_START_COLOR = 1;
+const MIX_VEL_X = 2;
+const MIX_VEL_Y = 3;
+const MIX_VEL_Z = 4;
+const MIX_FORCE_X = 5;
+const MIX_FORCE_Y = 6;
+const MIX_FORCE_Z = 7;
+const MIX_NOISE_SCROLL = 8;
+const MIX_NOISE_ROT = 9;
+const MIX_NOISE_SIZE = 10;
+const MIX_SIZE_BY_SPEED = 11;
+const MIX_SIZE_BY_SPEED_Y = 12;
+const MIX_COLOR_BY_SPEED = 13;
+const MIX_ALPHA = 14;
+const MIX_UV_START = 15;
+const MIX_UV_FRAME = 16;
+const MIX_ROT = 17;
+const MIX_ROT_BY_SPEED = 18;
+const MIX_INHERIT = 19;
+const MIX_FLIP_X = 20;
+const MIX_FLIP_Y = 21;
+const MIX_ORBITAL_X = 22;
+const MIX_ORBITAL_Y = 23;
+const MIX_ORBITAL_Z = 24;
+const MIX_RADIAL = 25;
+
+/** 由 `p.vmix`（salt=0 原样返回）派生的逐属性独立随机系数，返回 `[0,1)` */
+function mixFor(vmix: number, salt: number): number {
+  if (salt === 0) {
+    return vmix;
+  }
+  let x = (Math.floor(vmix * 4294967296) | 0) ^ Math.imul(salt, 0x85ebca6b);
+  x = Math.imul(x ^ (x >>> 16), 0x7feb352d);
+  x = Math.imul(x ^ (x >>> 15), 0x846ca68b);
+  x ^= x >>> 16;
+  return (x >>> 0) / 4294967296;
+}
+
 /**
  * 绕 **X / Y / Z 三轴同时**旋转一个 3D 向量（欧拉角 → 四元数 → 旋转）。
  *
@@ -1246,11 +1294,11 @@ type Particle = {
   ly: number;
 
   /**
-   * 逐粒子随机系数（出生时抽一次、终生不变），`[0,1)`。
+   * 逐粒子随机主系数（出生时抽一次、终生不变），`[0,1)`。
    *
-   * 两处用途：
-   *  1. `keysB` 非空时做**双曲线插值比例**（见 `lifeMulMix`，S8 `trail01` 靠它分开轨迹）；
-   *  2. 否则作为 `mode = 2/3`（随机两常量）的**抽签系数**（见 `lifeMul`）。
+   * 保留作为 `sizeModule`（`MIX_SIZE=0`）的抽签系数；其他属性（velocity x/y/z、force、
+   * noise、sizeBySpeed、colorBySpeed、alpha、uv、flip…）改用 `mixFor(p.vmix, salt)`
+   * 派生的独立系数（Unity 实测不同属性独立抽签；不额外消耗 rng ⇒ 抽签序列不变）。
    */
   vmix: number;
 
@@ -1271,9 +1319,8 @@ type Particle = {
    * `gravityModifier ≠ 0` 时每帧 `gvy += gravAccY · dt`（半隐式欧拉，与 Unity 一致），
    * 位置积分时为 `(p.vy + vvy + p.gvy) · dt`。恒 0 ⇒ 对旧 config 逐位无影响。
    *
-   * ⚠️ 已知近似：引擎既有的 `ClampVelocityModule` 只作用于**出生速度** `p.vx/vy`
-   *   （该行为已按实录验收过），这里**不**把 `gvy` 并进限速 —— 否则会改变
-   *   `lizi` / `huaban (1)` 两个启用 clamp 的系统的既有表现。
+   * ★ 2026-12-18：限速（ClampVelocityModule）已按 Unity 实测改为钳制**总速度**
+   *   （含 `vvx/vvy/vvz` 与 `gvy`），不再只钳出生速度；`p.spd` 也是钳后总速度。
    */
   gvy: number;
 
@@ -2340,7 +2387,7 @@ export class ParticleAnimator {
       spd: 0,
     };
     // ★ 复用 `vmix` 抽起始色（不额外 rng ⇒ 既有抽签序列零回归；见 pickStartColor）
-    p.sc = pickStartColor(c, p.vmix);
+    p.sc = pickStartColor(c, mixFor(p.vmix, MIX_START_COLOR));
 
     // ── 初始位置/速度：ShapeModule ──
     const sh = c.shape;
@@ -2786,10 +2833,16 @@ export class ParticleAnimator {
       const ratio = rhoMax > 1e-9 ? rho / rhoMax : 0;
       const spd = spawnValue(c.startSpeed, r) * s * u * spdMul;
       if (useNq) {
-        // 本地方向 = normalize( (cosφ, sinφ, 0)·tan(angle)·ratio + (0,0,1) )，再经节点
-        // 四元数投到屏幕。方向长度恒 1（Unity 实测 |v| = startSpeed），屏幕分量因深度投影缩短。
+        // 本地方向 = normalize( (cosφ·scX, sinφ·scY)·tan(angle)·ratio + (0,0,scZ) )，再经
+        // 节点四元数投到屏幕。★ 2026-12-18 Unity 实测（ParticleProbe7）：Cone 的方向
+        // 横向分量按 `m_Scale` 的 x/y 缩放（S9 niao m_Scale=(1,0,1) ⇒ 本地 vy≡0）、
+        // 轴向分量按 z 缩放；各向等比缩放（如 S8 的 150,150,150）方向不变。
         const lat = kAx * ratio;
-        const d = dirNq(Math.cos(phi) * lat, Math.sin(phi) * lat, 1);
+        const d = dirNq(
+          Math.cos(phi) * lat * scX,
+          Math.sin(phi) * lat * scY,
+          shapeScale(sh.boxZ)
+        );
         const len = Math.sqrt(d.x * d.x + d.y * d.y + d.z * d.z) || 1;
         p.vx = (d.x / len) * spd;
         p.vy = (d.y / len) * spd;
@@ -2862,7 +2915,7 @@ export class ParticleAnimator {
       const mul = lifeMul(
         c.inheritVelocity!.curve ?? { mode: 0, a: 1, b: 1 },
         0,
-        p.vmix
+        mixFor(p.vmix, MIX_INHERIT)
       );
       p.vx += mul * this.ivEvX;
       p.vy += mul * this.ivEvY;
@@ -2895,8 +2948,8 @@ export class ParticleAnimator {
       let vvy0 = 0;
       if (c.velocity && c.velocity.enabled) {
         const rv0 = rotVec(
-          lifeMulMix(c.velocity.x, 0, p.vmix) * s * u,
-          lifeMulMix(c.velocity.y, 0, p.vmix) * s * u,
+          lifeMulMix(c.velocity.x, 0, mixFor(p.vmix, MIX_VEL_X)) * s * u,
+          lifeMulMix(c.velocity.y, 0, mixFor(p.vmix, MIX_VEL_Y)) * s * u,
           p.localRot
         );
         vvx0 = rv0.x;
@@ -3158,10 +3211,18 @@ export class ParticleAnimator {
          *   · 旧路径：按节点绕 Z 的旋角 `p.localRot` 旋转 x/y，z 只进入速度大小。
          * ★ P2：`space === 1`(World) ⇒ **不**做这个折算。
          */
-        const lvx = lifeMulMix(c.velocity.x, pr, p.vmix);
-        const lvy = lifeMulMix(c.velocity.y, pr, p.vmix);
+        const lvx = lifeMulMix(
+          c.velocity.x,
+          pr,
+          mixFor(p.vmix, MIX_VEL_X)
+        );
+        const lvy = lifeMulMix(
+          c.velocity.y,
+          pr,
+          mixFor(p.vmix, MIX_VEL_Y)
+        );
         const lvz = this.volZOn
-          ? lifeMulMix(c.velocity.z!, pr, p.vmix)
+          ? lifeMulMix(c.velocity.z!, pr, mixFor(p.vmix, MIX_VEL_Z))
           : 0;
         if (this.volWorld) {
           vvx = lvx * s * u;
@@ -3221,7 +3282,7 @@ export class ParticleAnimator {
            *   ⇒ 等价写法 `(粒子本地坐标 + 偏移) × frequency`。
            */
           const off =
-            lifeMulMix(c.noise.scrollSpeed!, pr, p.vmix) * this.systemTime;
+            lifeMulMix(c.noise.scrollSpeed!, pr, mixFor(p.vmix, MIX_NOISE_SCROLL)) * this.systemTime;
           sx = (p.x / (s * u) + off) * freq;
           sy = (p.y / (s * u) + off) * freq;
           sz = off * freq;
@@ -3251,7 +3312,11 @@ export class ParticleAnimator {
          */
         if (this.nzRotOn) {
           p.nzRot = nv.z;
-          const rAmt = lifeMulMix(c.noise.rotationAmount!, pr, p.vmix);
+          const rAmt = lifeMulMix(
+            c.noise.rotationAmount!,
+            pr,
+            mixFor(p.vmix, MIX_NOISE_ROT)
+          );
           p.rot -= nv.z * this.nzEffX * rAmt * DEG2RAD * pdt;
         }
         /**
@@ -3295,9 +3360,13 @@ export class ParticleAnimator {
        */
       if (this.folOn) {
         const fo = c.force!;
-        const fax = lifeMulMix(fo.x, pr, p.vmix) * s * u;
-        const fay = lifeMulMix(fo.y, pr, p.vmix) * s * u;
-        const faz = fo.z ? lifeMulMix(fo.z, pr, p.vmix) * s * u : 0;
+        const fax =
+          lifeMulMix(fo.x, pr, mixFor(p.vmix, MIX_FORCE_X)) * s * u;
+        const fay =
+          lifeMulMix(fo.y, pr, mixFor(p.vmix, MIX_FORCE_Y)) * s * u;
+        const faz = fo.z
+          ? lifeMulMix(fo.z, pr, mixFor(p.vmix, MIX_FORCE_Z)) * s * u
+          : 0;
         if (this.folWorld) {
           p.vx += fax * pdt;
           p.vy += fay * pdt;
@@ -3348,7 +3417,11 @@ export class ParticleAnimator {
       let tx = p.vx + vvx;
       let ty = p.vy + vvy + p.gvy;
       let tz = p.vz + vvz;
-      if (c.clamp.enabled && p.clampLimit > 0) {
+      if (
+        c.clamp.enabled &&
+        Number.isFinite(p.clampLimit) &&
+        p.clampLimit >= 0
+      ) {
         const sp = Math.sqrt(tx * tx + ty * ty + tz * tz);
         if (sp > p.clampLimit && sp > 1e-6) {
           const damp = Math.min(1, Math.max(0, c.clamp.dampen));
@@ -3396,7 +3469,15 @@ export class ParticleAnimator {
           const L = Math.sqrt(rx * rx + ry * ry + rz * rz);
           if (L > 1e-5) {
             const k =
-              (lifeMulMix(c.velocity!.radial!, pr, p.vmix) * s * u * pdt) / L;
+              (lifeMulMix(
+                c.velocity!.radial!,
+                pr,
+                mixFor(p.vmix, MIX_RADIAL)
+              ) *
+                s *
+                u *
+                pdt) /
+              L;
             rx += rx * k;
             ry += ry * k;
             rz += rz * k;
@@ -3408,9 +3489,18 @@ export class ParticleAnimator {
             rx,
             ry,
             rz,
-            vo.orbitalX ? lifeMulMix(vo.orbitalX, pr, p.vmix) * pdt : 0,
-            vo.orbitalY ? lifeMulMix(vo.orbitalY, pr, p.vmix) * pdt : 0,
-            vo.orbitalZ ? lifeMulMix(vo.orbitalZ, pr, p.vmix) * pdt : 0
+            vo.orbitalX
+              ? lifeMulMix(vo.orbitalX, pr, mixFor(p.vmix, MIX_ORBITAL_X)) *
+                pdt
+              : 0,
+            vo.orbitalY
+              ? lifeMulMix(vo.orbitalY, pr, mixFor(p.vmix, MIX_ORBITAL_Y)) *
+                pdt
+              : 0,
+            vo.orbitalZ
+              ? lifeMulMix(vo.orbitalZ, pr, mixFor(p.vmix, MIX_ORBITAL_Z)) *
+                pdt
+              : 0
           );
           rx = w[0];
           ry = w[1];
@@ -3430,7 +3520,7 @@ export class ParticleAnimator {
         const mul = lifeMul(
           c.inheritVelocity!.curve ?? { mode: 0, a: 1, b: 1 },
           pr,
-          p.vmix
+          mixFor(p.vmix, MIX_INHERIT)
         );
         p.x += mul * this.ivEvX * pdt;
         p.y += mul * this.ivEvY * pdt;
@@ -3450,12 +3540,14 @@ export class ParticleAnimator {
        * ⚠️ 序列化里主曲线 `curve` 是 **z 轴**（`x`/`y` 是另外两轴，2D 下用不上）
        *   —— 默认常量 0.7854 = π/4 与 feng3d 的默认值逐位吻合，互为佐证。
        */
-      let spin = c.rotationEnabled ? -lifeMul(c.rotationCurve, pr, p.vmix) : 0;
+      let spin = c.rotationEnabled
+        ? -lifeMul(c.rotationCurve, pr, mixFor(p.vmix, MIX_ROT))
+        : 0;
       if (this.rbsOn) {
         spin -= lifeMulMix(
           c.rotationBySpeed!.curve,
           speedRate(p.spd, this.rbsR0, this.rbsR1),
-          p.vmix
+          mixFor(p.vmix, MIX_ROT_BY_SPEED)
         );
       }
       if (spin !== 0) {
@@ -3628,8 +3720,10 @@ export class ParticleAnimator {
       //   快照里就会读到一颗已经不该渲染的粒子上的陈旧值。
       p.uvFrame = -1;
       const pr = p.age / p.life;
-      // ★ 传 p.vmix：sizeModule 若为"随机两常量"，各粒子抽自己的尺寸倍率
-      let sm = useSize ? lifeMul(c.sizeModule.curve, pr, p.vmix) : 1;
+      // ★ sizeModule 用主系数 MIX_SIZE（= p.vmix 本身；快照/既有回归口径不变）
+      let sm = useSize
+        ? lifeMul(c.sizeModule.curve, pr, mixFor(p.vmix, MIX_SIZE))
+        : 1;
       let smY = sm;
       /**
        * ── SizeBySpeedModule（P2）：**倍率**乘在 `sizeOverLifetime` 之外 ──
@@ -3640,11 +3734,19 @@ export class ParticleAnimator {
        */
       if (this.sbsOn) {
         const rr = speedRate(p.spd, this.sbsR0, this.sbsR1);
-        const kx = lifeMulMix(c.sizeBySpeed!.curve, rr, p.vmix);
+        const kx = lifeMulMix(
+          c.sizeBySpeed!.curve,
+          rr,
+          mixFor(p.vmix, MIX_SIZE_BY_SPEED)
+        );
         sm *= kx;
         smY *=
           this.sbsSep && c.sizeBySpeed!.y
-            ? lifeMulMix(c.sizeBySpeed!.y, rr, p.vmix)
+            ? lifeMulMix(
+                c.sizeBySpeed!.y,
+                rr,
+                mixFor(p.vmix, MIX_SIZE_BY_SPEED_Y)
+              )
             : kx;
       }
       /**
@@ -3660,7 +3762,11 @@ export class ParticleAnimator {
        *   乘子下界钳在 0（不让尺寸取负），上界不钳。
        */
       if (this.nzSizeOn) {
-        const sa = lifeMulMix(c.noise!.sizeAmount!, pr, p.vmix);
+        const sa = lifeMulMix(
+          c.noise!.sizeAmount!,
+          pr,
+          mixFor(p.vmix, MIX_NOISE_SIZE)
+        );
         const mul = 1 + p.nzS * this.nzEffX * sa * c.noise!.gain;
         const kk = mul > 0 ? mul : 0;
         sm *= kk;
@@ -3691,10 +3797,11 @@ export class ParticleAnimator {
         let ma = hi[3];
         if (bs.mode === 3 && bs.minAlphaKeys && bs.minAlphaKeys.length) {
           const lo = sampleGradient(bs.minColorKeys, bs.minAlphaKeys, u01);
-          mr += (lo[0] - mr) * p.vmix;
-          mg += (lo[1] - mg) * p.vmix;
-          mb += (lo[2] - mb) * p.vmix;
-          ma += (lo[3] - ma) * p.vmix;
+          const cmix = mixFor(p.vmix, MIX_COLOR_BY_SPEED);
+          mr += (lo[0] - mr) * cmix;
+          mg += (lo[1] - mg) * cmix;
+          mb += (lo[2] - mb) * cmix;
+          ma += (lo[3] - ma) * cmix;
         }
         cr *= mr;
         cg *= mg;
@@ -3709,7 +3816,12 @@ export class ParticleAnimator {
       if (!useTrail && (hw <= 0.01 || hh <= 0.01)) {
         continue;
       }
-      const al = alphaAt(alKeys, pr, alKeysMin, p.vmix);
+      const al = alphaAt(
+        alKeys,
+        pr,
+        alKeysMin,
+        mixFor(p.vmix, MIX_ALPHA)
+      );
       if (al <= 0.003) {
         continue;
       }
@@ -3917,7 +4029,9 @@ export class ParticleAnimator {
          * 复用 `lifeMulMix` ⇒ 曲线随寿命、随机两常量按 `p.vmix` 逐粒子抽
          * （**不额外消耗 rng**）。缺省 `null` ⇒ 0 ⇒ `0 + x` 与旧式**逐位相同**。
          */
-        const sf = this.uvStart ? lifeMulMix(this.uvStart, pr, p.vmix) : 0;
+        const sf = this.uvStart
+          ? lifeMulMix(this.uvStart, pr, mixFor(p.vmix, MIX_UV_START))
+          : 0;
         let fi: number;
         if (this.uvTimeMode === 2) {
           /** FPS：`⌊年龄 × fps⌋` 帧，加起始帧后对帧数回绕（与寿命、速度都无关） */
@@ -3936,7 +4050,7 @@ export class ParticleAnimator {
            */
           const cv =
             foMM && (foMM.mode === 1 || foMM.mode === 2)
-              ? lifeMul(foMM, pr, p.vmix)
+              ? lifeMul(foMM, pr, mixFor(p.vmix, MIX_UV_FRAME))
               : null;
           const over = !foMM
             ? pr // 兼容不带该字段的旧 config：等价于曲线 0→1（= 旧行为）
@@ -4124,8 +4238,10 @@ export class ParticleAnimator {
       const ox = this.pvX * sX2;
       const oy = this.pvY * sY2;
       /** 逐轴镜像：用出生抽签的 `p.vmix` 判定（**不**额外消耗 rng ⇒ 既有抽签序列零回归） */
-      const flipU = this.rFlipX > 0 && p.vmix < this.rFlipX;
-      const flipV = this.rFlipY > 0 && p.vmix < this.rFlipY;
+      const flipU =
+        this.rFlipX > 0 && mixFor(p.vmix, MIX_FLIP_X) < this.rFlipX;
+      const flipV =
+        this.rFlipY > 0 && mixFor(p.vmix, MIX_FLIP_Y) < this.rFlipY;
       const meshUse =
         this.rMode === 4 && !!(this.rMeshPos && this.rMeshUv && this.rMeshIdx);
       if (meshUse) {

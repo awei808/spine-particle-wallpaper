@@ -23,6 +23,10 @@
  *       屏幕深度 —— 形状底面圆盘在 Unity 里投影为沿本地 X 的线段（qiqiu）或
  *       由本地 X + 本地 Z 张成的楔形（niao）；给出世界投影逐项断言。
  *   [8] 配置一致性：S9 `config.json` 的 qiqiu/niao 带 `nodeQuat`，niao `shape.boxY=0`。
+ *   [9] 不同属性随机系数独立（Unity `ParticleProbe5`：sizeX/sizeY/rotation 独立抽签），
+ *       以及 `LimitVelocity.limit=0` 是合法的零速度上限（不是关闭限速）。
+ *   [10] `nodeQuat` 下 Cone/ConeVolume 的速度投影：世界 |v|=startSpeed·s·u；
+ *        `m_Scale.y=0` 使本地 vy≡0（Unity `ParticleProbe6/7`，niao 世界 vz≡0）。
  *
  * 用法：`npx ts-node --transpile-only _regress/115_回归_Unity粒子语义修正.ts`
  */
@@ -71,6 +75,12 @@ function chk(label: string, cond: boolean, detail?: string) {
 }
 const near = (a: number, b: number, eps = 1e-6) => Math.abs(a - b) <= eps;
 const K = (a: number) => ({ mode: 0, a, b: a });
+const angDiff = (a: number, b: number) => {
+  let d = a - b;
+  while (d > Math.PI) d -= 2 * Math.PI;
+  while (d <= -Math.PI) d += 2 * Math.PI;
+  return d;
+};
 
 function makeBase(over: any = {}): any {
   const c: any = {
@@ -254,6 +264,33 @@ function main() {
     );
   }
 
+  {
+    // Unity ParticleProbe5 实测：limit=0 不是“关闭限速”，而是合法的零速度上限
+    const z1 = makeBase({
+      startSpeed: K(10),
+      clamp: { enabled: true, dampen: 1, magnitude: K(0) },
+    });
+    const az1 = run(z1, 0.5);
+    const pz1 = az1.particles[0];
+    chk(
+      'limit=0 + dampen=1 ⇒ 被钳到 0（旧代码 `> 0` 会直接跳过限速）',
+      Math.abs(pz1.spd) < 1e-9 && Math.abs(pz1.x) < 1e-9,
+      `x=${pz1.x.toFixed(4)} spd=${pz1.spd.toFixed(4)}`
+    );
+    const z2 = makeBase({
+      startSpeed: K(10),
+      clamp: { enabled: true, dampen: 0.03, magnitude: K(0) },
+    });
+    const az2 = run(z2, 0.5);
+    const pz2 = az2.particles[0];
+    const wantZ2 = 10 * Math.pow(0.97, 15); // 30 步 × (1-0.03)^(30/60)
+    chk(
+      'limit=0 + dampen=0.03 ⇒ 向 0 收敛（0.5 s 速度 = 10·0.97^15）',
+      Math.abs(pz2.spd - wantZ2) < 0.05,
+      `spd=${pz2.spd.toFixed(4)} want=${wantZ2.toFixed(4)}`
+    );
+  }
+
   /* ── [3] 重力不乘 localScale ── */
   console.log('');
   console.log('[3] gravityModifier 世界加速度不乘 localScale');
@@ -368,6 +405,69 @@ function main() {
       'Initial.startSpeed(mode=2)：值落在 [minCurve(0), maxCurve(0)] = [0,10] 且有随机差异',
       spread > 1 && speeds.every((v: number) => v >= -1e-9 && v <= 10 + 1e-9),
       `spread=${spread.toFixed(3)}`
+    );
+  }
+
+  /* ── [4b] 逐属性随机系数独立（Unity 实测不同属性独立抽签） ── */
+  console.log('');
+  console.log('[4b] 不同属性的逐粒子随机系数互不相关');
+  {
+    const c = makeBase({
+      maxNumParticles: 2000,
+      startLifetime: K(10),
+      startSpeed: K(0),
+      startSize: K(100),
+      shape: {
+        enabled: false,
+        type: 10,
+        angle: 25,
+        radius: 1,
+        length: 5,
+        radiusThickness: 1,
+        arc: 360,
+        arcMode: 0,
+      },
+      sizeModule: { enabled: true, curve: { mode: 3, a: 2, b: 1 } },
+      velocity: {
+        enabled: true,
+        x: { mode: 3, a: 1, b: -1, keysA: [], keysB: [] },
+        y: { mode: 3, a: 1, b: -1, keysA: [], keysB: [] },
+        speedModifier: 1,
+      },
+      emission: { rateOverTime: K(0), bursts: [{ time: 0, count: K(2000) }] },
+    });
+    const a = run(c, 0.01, 0.01);
+    const ps: any[] = a.particles;
+    const xs = ps.map((p: any) => p.x);
+    const ys = ps.map((p: any) => p.y);
+    const sz = ps.map((p: any) => p.sizeX * (1 + p.vmix));
+    const corr = (u: number[], v: number[]) => {
+      const n = u.length;
+      const mu = u.reduce((q, z) => q + z, 0) / n;
+      const mv = v.reduce((q, z) => q + z, 0) / n;
+      let suv = 0;
+      let suu = 0;
+      let svv = 0;
+      for (let i = 0; i < n; i++) {
+        const a1 = u[i] - mu;
+        const b1 = v[i] - mv;
+        suv += a1 * b1;
+        suu += a1 * a1;
+        svv += b1 * b1;
+      }
+      return suv / Math.sqrt(Math.max(1e-18, suu * svv));
+    };
+    const cxy = corr(xs, ys);
+    const cxz = corr(xs, sz);
+    chk(
+      'velocity.x / velocity.y 独立（|corr| < 0.15；旧实现共用 vmix ⇒ |corr| ≈ 1）',
+      ps.length === 2000 && Math.abs(cxy) < 0.15,
+      `n=${ps.length} corr(x,y)=${cxy.toFixed(4)}`
+    );
+    chk(
+      'velocity.x / sizeModule 独立（|corr| < 0.15）',
+      Math.abs(cxz) < 0.15,
+      `corr(x,size)=${cxz.toFixed(4)}`
     );
   }
 
@@ -565,6 +665,81 @@ function main() {
       'niao：轴向范围 ∈ [0, H] 且远盘半径 ≈ R + H·tan(angle)',
       zmin >= -1e-3 && zmax <= Hn + 1e-3 && zmax > 0.9 * Hn && rmax <= Rn + k * Hn + 1e-3 && rmax > 0.8 * (Rn + k * Hn),
       `zmax=${zmax.toFixed(1)}/${Hn.toFixed(1)} rmax=${rmax.toFixed(1)}/${(Rn + k * Hn).toFixed(1)}`
+    );
+
+    // ★ 速度投影：startSpeed=1（非 0）下验证四元数旋转后的方向/幅值（Unity ParticleProbe6 实测）
+    const qv = JSON.parse(JSON.stringify(qiqiu));
+    qv.prewarm = false;
+    qv.maxNumParticles = 4000;
+    qv.startLifetime = K(100);
+    qv.startSpeed = K(1);
+    qv.velocity = Object.assign({}, qv.velocity, { enabled: false });
+    qv.emission = { rateOverTime: K(0), bursts: [] };
+    const qva: any = new ParticleAnimator(qv, new THREE.Texture());
+    const qSpd = qiqiu.localScale * qiqiu.unitScale;
+    const qEmit = Math.atan2(qiqiu.emitDir[1], qiqiu.emitDir[0]);
+    let qSpeedErr = 0;
+    let qMaxDev = 0;
+    let qMinScreenRatio = 1;
+    let qMaxVz = 0;
+    for (let i = 0; i < 500; i++) {
+      qva.particles.length = 0;
+      qva.spawn();
+      const p = qva.particles[0];
+      const mag = Math.hypot(p.vx, p.vy, p.vz);
+      qSpeedErr = Math.max(qSpeedErr, Math.abs(mag - qSpd));
+      const screen = Math.hypot(p.vx, p.vy);
+      qMinScreenRatio = Math.min(qMinScreenRatio, screen / qSpd);
+      qMaxVz = Math.max(qMaxVz, Math.abs(p.vz));
+      qMaxDev = Math.max(qMaxDev, Math.abs(angDiff(Math.atan2(p.vy, p.vx), qEmit)));
+    }
+    chk(
+      'qiqiu 速度：世界 |v| = startSpeed·s·u（四元数旋转保幅值）',
+      qSpeedErr < 1e-6,
+      `maxErr=${qSpeedErr.toExponential(2)}`
+    );
+    chk(
+      'qiqiu 速度：屏幕偏轴角覆盖到 ~angle=10°（旧 2D 路径最多 5°），且部分速度落入深度 vz≠0',
+      qMaxDev > 8 * (Math.PI / 180) &&
+        qMaxDev <= 10 * (Math.PI / 180) + 1e-3 &&
+        qMinScreenRatio < 0.995 &&
+        qMaxVz > 0.05 * qSpd,
+      `maxDev=${((qMaxDev * 180) / Math.PI).toFixed(2)}° minScreen=${qMinScreenRatio.toFixed(4)} maxVz=${(qMaxVz / qSpd).toFixed(3)}`
+    );
+
+    const nv = JSON.parse(JSON.stringify(niao));
+    nv.prewarm = false;
+    nv.maxNumParticles = 4000;
+    nv.startLifetime = K(100);
+    nv.startSpeed = K(1);
+    nv.velocity = Object.assign({}, nv.velocity, { enabled: false });
+    nv.emission = { rateOverTime: K(0), bursts: [] };
+    const nva: any = new ParticleAnimator(nv, new THREE.Texture());
+    const nSpd = niao.localScale * niao.unitScale;
+    const nEmit = Math.atan2(niao.emitDir[1], niao.emitDir[0]);
+    let nSpeedErr = 0;
+    let nMaxDev = 0;
+    let nMaxVz = 0;
+    for (let i = 0; i < 500; i++) {
+      nva.particles.length = 0;
+      nva.spawn();
+      const p = nva.particles[0];
+      const mag = Math.hypot(p.vx, p.vy, p.vz);
+      nSpeedErr = Math.max(nSpeedErr, Math.abs(mag - nSpd));
+      nMaxVz = Math.max(nMaxVz, Math.abs(p.vz));
+      nMaxDev = Math.max(nMaxDev, Math.abs(angDiff(Math.atan2(p.vy, p.vx), nEmit)));
+    }
+    chk(
+      'niao 速度：世界 |v| = startSpeed·s·u',
+      nSpeedErr < 1e-6,
+      `maxErr=${nSpeedErr.toExponential(2)}`
+    );
+    chk(
+      'niao 速度：m_Scale.y=0 ⇒ 本地 vy≡0 ⇒ 世界 vz≡0；屏幕偏轴覆盖到 ~angle=11.86°（旧 2D 路径最多 5.9°）',
+      nMaxVz < 1e-9 &&
+        nMaxDev > 8 * (Math.PI / 180) &&
+        nMaxDev <= 11.87 * (Math.PI / 180) + 1e-3,
+      `maxDev=${((nMaxDev * 180) / Math.PI).toFixed(2)}° maxVz=${nMaxVz.toExponential(2)}`
     );
   }
 
