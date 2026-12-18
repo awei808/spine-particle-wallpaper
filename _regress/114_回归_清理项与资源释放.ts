@@ -181,8 +181,10 @@ console.log('\nA. 死代码接线 / 移除 + pagehide dispose 统一入口');
   const cleanups = [
     /clearTimeout\(\s*bootGreetTimer\s*\)/,
     /clearInterval\(\s*standbyTimer\s*\)/,
-    /removeEventListener\(\s*'visibilitychange',\s*onVisibilityResume/,
+    // N2 之后 visibility 监听在总闸创建前注册（onEarlyVisibility）⇒ 摘它而不是 onVisibilityResume
+    /removeEventListener\(\s*'visibilitychange',\s*onEarlyVisibility/,
     /removeEventListener\(\s*'focus',\s*onFocusResume/,
+    /removeEventListener\(\s*'blur',\s*onBlurResume/,
     /offPauseSubscription\(\)/,
   ];
   ok(

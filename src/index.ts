@@ -818,10 +818,10 @@ const main = async () => {
    * 再被 reset 停掉 —— 短暂先在旧位置响一下。这里在总闸之前只挂一个转发器，
    * 让 `resetPlaybackOnResume` 先复位，再由总闸统一 `push(false)` 从 0 续播。
    */
-  let preAudioVisibilityRelay: (() => void) | null = null;
+  let onVisibilityResume: (() => void) | null = null;
   const onEarlyVisibility = () => {
-    if (preAudioVisibilityRelay) {
-      preAudioVisibilityRelay();
+    if (onVisibilityResume) {
+      onVisibilityResume();
     }
   };
   if (typeof document !== 'undefined') {
@@ -898,7 +898,6 @@ const main = async () => {
   let bootGreetTimer = 0;
   let standbyTimer = 0;
   let offPauseSubscription: (() => void) | null = null;
-  let onVisibilityResume: (() => void) | null = null;
   let onFocusResume: (() => void) | null = null;
   let onBlurResume: (() => void) | null = null;
   // ★ `settingsUI` 的声明已上移到 `applyWePatch` 之前（TDZ 时序要求），这里不再重复声明
@@ -1989,9 +1988,8 @@ const main = async () => {
       onVisibilityResume = onVis;
       onFocusResume = onFocus;
       onBlurResume = onBlur;
-      // visibilitychange 由总闸之前注册的 `onEarlyVisibility` 转发到 onVis，
+      // visibilitychange 由总闸之前注册的 `onEarlyVisibility` 转发到 onVisibilityResume，
       // 保证 reset 先于 audioMaster 的 unpause 执行（避免旧位置先响一下）。
-      preAudioVisibilityRelay = onVis;
       window.addEventListener('focus', onFocus, false);
       window.addEventListener('blur', onBlur, false);
     }
@@ -3213,10 +3211,7 @@ const main = async () => {
           window.clearInterval(standbyTimer);
           standbyTimer = 0;
         }
-        preAudioVisibilityRelay = null;
-        if (onVisibilityResume) {
-          onVisibilityResume = null;
-        }
+        onVisibilityResume = null;
         if (typeof document !== 'undefined') {
           document.removeEventListener(
             'visibilitychange',
