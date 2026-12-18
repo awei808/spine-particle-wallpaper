@@ -106,6 +106,13 @@ export type IdleSequenceController = {
    *        由调用方（`touch.ts`）传它自己的 `TOUCH_MIX_OUT`，避免本模块重复定义常量。
    */
   resume: (mixSeconds?: number) => void;
+  /**
+   * **回到起点重新接管 track 0**（2026-12-18 N2，恢复重置用）。
+   *
+   * 清掉推进/交还定时器，摘掉旧 entry 的 listener，按 `startIndex` 重新播放首项。
+   * **不回调 `onItem`**：台词/语音由调用方统一收起，重置不应顺手再播一条。
+   */
+  reset: () => void;
   snapshot: () => {
     enabled: boolean;
     /** 当前项的索引 */
@@ -280,6 +287,8 @@ export const createIdleSequence = (
   if (typeof cfg.startIndex === 'number' && isFinite(cfg.startIndex)) {
     index = ((Math.floor(cfg.startIndex) % n) + n) % n;
   }
+  /** 起始项下标（`reset()` 回到这里，而不是硬编码 0） */
+  const startIndex = index;
 
   /** 当前挂在 track 0 上的 entry；用于判断"complete 是不是这条发出的" */
   let activeEntry: threejsSpine.TrackEntry | null = null;
@@ -299,7 +308,7 @@ export const createIdleSequence = (
 
   const onItem = options.onItem;
 
-  const playIndex = (i: number, mixSeconds = 0): string => {
+  const playIndex = (i: number, mixSeconds = 0, silent = false): string => {
     index = ((i % n) + n) % n;
     const item = items[index];
 
@@ -388,7 +397,7 @@ export const createIdleSequence = (
       };
     }
 
-    if (onItem) {
+    if (!silent && onItem) {
       onItem(item.entry, item.animation);
     }
     return item.animation;
@@ -409,6 +418,27 @@ export const createIdleSequence = (
       scheduled = false;
       resumePending = false;
       return playIndex(index + 1);
+    },
+    reset: () => {
+      if (disposed) {
+        return;
+      }
+      if (timer) {
+        window.clearTimeout(timer);
+        timer = 0;
+      }
+      scheduled = false;
+      resumePending = false;
+      const prev = activeEntry;
+      activeEntry = null;
+      if (prev) {
+        // Spine 运行时允许 listener 为 null；vendor d.ts 标成非空 ⇒ 显式切可空
+        (
+          prev as { listener: threejsSpine.AnimationStateListener | null }
+        ).listener = null;
+      }
+      // 静默重播首项：台词/语音由调用方统一收起，reset 本身不制造新念白
+      playIndex(startIndex, 0, true);
     },
     resume: (mixSeconds) => {
       if (disposed || resumePending) {

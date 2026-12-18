@@ -247,6 +247,16 @@ export type SettingsOverrides = {
    */
   resumeKinds?: TriggerEventKind[];
   /**
+   * **回到壁纸时重置播放状态** —— 对应 `config.subtitle.resetOnResume`。
+   *
+   * 缺省（不写本字段）= `false`（保持"暂停位置恢复"语义：BGM/语音从暂停处续播，
+   * 当前动作与队列不受影响）。开启后页面可见 / focus / WE 取消暂停统一重置：
+   * 取消动作与排队、收起字幕并停语音、BGM 从 0 开始、待机计时复位；
+   * 首次进入的自动问候规则保留。
+   * 改了要重载（恢复监听在 `startAutoPlay` 时一次性挂上）。
+   */
+  resetOnResume?: boolean;
+  /**
    * ⚠️ **旧口径**（兼容输入）：待机到点是否也自动触发「问候」（greet）事件。
    * 对应 `config.subtitle.standbyGreetEnabled`。
    *
@@ -405,6 +415,8 @@ export type SettingsView = {
    * ⚠️ 同样是**意向列表**，不判可用性；缺省 `['greet']`（= 只播问候）。
    */
   resumeKinds: TriggerEventKind[];
+  /** 回到壁纸时是否重置播放状态（对应 `config.subtitle.resetOnResume`；缺省 false） */
+  resetOnResume: boolean;
   /** 正在播动作时点击的处理方式（对应 `config.subtitle.touchFeedbackMode`；缺省 `legacy`） */
   touchFeedbackMode: TouchFeedbackMode;
   /** 问候事件的取条方式（对应 `config.subtitle.greetMode`） */
@@ -591,6 +603,7 @@ export const applyOverrides = (cfg: Configs, o: SettingsOverrides): Configs => {
     o.touchPhases !== undefined ||
     o.actionPhase !== undefined ||
     o.resumeKinds !== undefined ||
+    o.resetOnResume !== undefined ||
     o.standbyGreetEnabled !== undefined ||
     o.standbyTouchEnabled !== undefined ||
     o.touchFeedbackMode !== undefined ||
@@ -657,6 +670,9 @@ export const applyOverrides = (cfg: Configs, o: SettingsOverrides): Configs => {
     }
     if (o.resumeKinds !== undefined) {
       out.subtitle.resumeKinds = o.resumeKinds.slice();
+    }
+    if (o.resetOnResume !== undefined) {
+      out.subtitle.resetOnResume = o.resetOnResume;
     }
     if (o.standbyGreetEnabled !== undefined) {
       out.subtitle.standbyGreetEnabled = o.standbyGreetEnabled;
@@ -949,6 +965,8 @@ export const readView = (cfg: Configs): SettingsView => ({
   ),
   /** ★ 缺省 `['greet']`（= 四个自动时机仍只播问候） */
   resumeKinds: resolveTriggerIntent('resume', cfg.subtitle?.resumeKinds),
+  /** ★ 缺省 `false`（= 保持暂停位置恢复语义）；只认显式 `true` */
+  resetOnResume: cfg.subtitle?.resetOnResume === true,
   /**
    * ★ 缺省 `'legacy'`（= 改动前的规则表，见 `TouchFeedbackMode` 注释）。
    *
@@ -1201,7 +1219,9 @@ export const sameView = (a: SettingsView, b: SettingsView): boolean => {
     // ★ 问候触发方式同理（2026-10-08）：漏比 ⇒"只改了这一项"不重载
     a.greetMode !== b.greetMode ||
     // ★ 动作族（2026-10-17，单选标量）：漏比 ⇒"只切了誓约前/誓约后"不重载
-    a.actionPhase !== b.actionPhase
+    a.actionPhase !== b.actionPhase ||
+    // ★ 回到壁纸重置开关（2026-12-18）：漏比 ⇒"只勾了这一项"不重载
+    a.resetOnResume !== b.resetOnResume
   ) {
     return false;
   }

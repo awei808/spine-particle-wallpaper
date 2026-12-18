@@ -2091,6 +2091,21 @@ export const createSettingsPanel = (
     true
   );
 
+  /**
+   * ★★ **回到壁纸时重置播放状态**（2026-12-18，TODO §1.4 N2）。
+   *
+   * 默认关闭（= 保持"暂停位置恢复"：BGM / 语音从暂停处续播）。开启后，页面可见 /
+   * 窗口聚焦 / WE 取消暂停三个恢复入口统一：取消当前动作与排队事件、收起字幕并
+   * 停止语音、BGM 从 0 开始、待机计时复位；首次进入的自动问候规则保留不变。
+   * 保存后重载生效（`index.ts` 的恢复监听在 `startAutoPlay` 时一次性挂上）。
+   */
+  const cbResetOnResume = createToggle(
+    'wb-set-reset-on-resume',
+    '回到壁纸时重置播放状态',
+    '打开后，重新看到壁纸（页面可见 / 聚焦 / WE 恢复）会让动画回到待机、收起字幕并停语音、BGM 从头播放；' +
+      '关闭＝从暂停处续播（默认）'
+  );
+
   /* ── tab 4：事件池（原「触摸」，2026-10-10 改名并接管三个通道的池）── */
   /**
    * ★★ **两页的分工**（2026-10-10 用户口径重组；此前是「动作」+「触摸」）：
@@ -3417,6 +3432,7 @@ export const createSettingsPanel = (
       selActionPhase.value = draft.actionPhase;
     }
     cbTouchFullscreen.checked = draft.touchFullscreen;
+    cbResetOnResume.checked = draft.resetOnResume;
     selTouchFeedback.value = draft.touchFeedbackMode;
     selGreetMode.value = draft.greetMode;
     seqBody.style.opacity = draft.idleSequenceEnabled ? '1' : '0.45';
@@ -3609,6 +3625,10 @@ export const createSettingsPanel = (
       draft.greetMode = v;
     }
   });
+  /* 回到壁纸时重置播放状态（「事件触发」页）—— 保存后重载生效 */
+  cbResetOnResume.addEventListener('change', () => {
+    draft.resetOnResume = cbResetOnResume.checked;
+  });
 
   /* 调试（探针）四个开关 —— 保存后重载生效 */
   cbProbe.addEventListener('change', () => {
@@ -3760,6 +3780,7 @@ export const createSettingsPanel = (
       /** ★ 动作族是标量（单选）；`''` = 誓约前/不换名，是合法值 */
       actionPhase: draft.actionPhase,
       resumeKinds: draft.resumeKinds.slice(),
+      resetOnResume: draft.resetOnResume,
       touchFeedbackMode: draft.touchFeedbackMode,
       greetMode: draft.greetMode,
       /**

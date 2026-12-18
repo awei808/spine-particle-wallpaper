@@ -440,6 +440,19 @@ export type TouchController = {
   /** 注册到 mesh 更新循环之外——只负责挂/卸监听，无每帧开销 */
   dispose: () => void;
   /**
+   * **取消当前动作与全部排队，回到待机**（2026-12-18 N2，恢复重置用）。
+   *
+   * - 清掉待播槽 / 推进定时器 / 纯台词停留计时；
+   * - 摘掉全部已挂 `listener` 的 TrackEntry（当前与排队中的）⇒ 之后的旧回调不会
+   *   再触发字幕/语音/记账；
+   * - 叠加模式清 `TOUCH_TRACK`（track 2）；排队模式清 `queueTrack`（track 0，
+   *   随后的 `idleSequence.reset()` 会把常驻序列从起点静默接管回来）；
+   * - 复位骨架到 setup pose，避免被打断动作独占的通道残留。
+   *
+   * 不改变诊断计数（`firedCount` 等）—— 它们记录的是"发生过什么"。
+   */
+  reset: () => void;
+  /**
    * 主动播一个动作（待机 / 问候用）。
    *
    * 只在**完全空闲**时生效：不打断正在播的触摸动作（那是用户的点击结果，
@@ -547,6 +560,7 @@ const createNoopController = (
   poolSize: number
 ): TouchController => ({
   dispose: () => undefined,
+  reset: () => undefined,
   trigger: () => false,
   /** 骨架还没就绪时的空实现（同其它方法：`false` = 没播起来） */
   playAnimation: () => false,
@@ -766,6 +780,56 @@ export const createTouchController = (
     if (skeleton) {
       skeleton.setToSetupPose();
     }
+  };
+
+  /**
+   * 摘掉一条 TrackEntry 的 listener（Spine 运行时允许为 null，vendor d.ts 标成非空）。
+   * 抽成小函数是为了 `dispose()` 与 `reset()` 共用同一口径。
+   */
+  const detach = (entry: threejsSpine.TrackEntry | null) => {
+    if (!entry) {
+      return;
+    }
+    (
+      entry as { listener: threejsSpine.AnimationStateListener | null }
+    ).listener = null;
+  };
+
+  /**
+   * **取消当前动作与排队，回到待机**（N2）。
+   *
+   * 顺序要紧：先把状态引用清空、摘 listener，再清轨道 ⇒ 清轨道触发的旧
+   * end/dispose 回调不会反过来动状态，也不会把旧动作的 `onAction`/回调再放出来。
+   * 排队模式清 track 0 会连常驻序列一起清掉 —— 由调用方（`index.ts`）紧接着
+   * 调 `idleSequence.reset()` 从起点静默接管；单独使用控制器时轨道为空。
+   */
+  const reset = () => {
+    if (controllerDisposed) {
+      return;
+    }
+    if (pendingTimer) {
+      window.clearTimeout(pendingTimer);
+      pendingTimer = 0;
+    }
+    pendingQueue.length = 0;
+    /**
+     * 摘掉所有挂过 listener 的 entry（当前在播的 + 排队等待接力的），
+     * 并清空集合 —— 与 dispose 的清理口径一致，但不清控制器本身。
+     */
+    const prevActive = activeEntry;
+    activeEntry = null;
+    activeSource = null;
+    activePriority = 0;
+    textOnlyUntil = 0;
+    attachedEntries.forEach((entry) => detach(entry));
+    attachedEntries.clear();
+    detach(prevActive);
+    if (queueTrack === null) {
+      state.clearTrack(TOUCH_TRACK);
+    } else {
+      state.clearTrack(queueTrack);
+    }
+    resetToSetupPose();
   };
 
   /**
@@ -1378,21 +1442,12 @@ export const createTouchController = (
        *   会漏掉其余监听闭包，它们之后仍可能收到 start/complete/dispose。
        *   销毁后控制器不再有任何回调义务。
        */
-      const detach = (entry: threejsSpine.TrackEntry | null) => {
-        if (!entry) {
-          return;
-        }
-        // Spine 运行时允许 listener 为 null（有 `entry.listener != null` 判空），
-        // 但 vendor d.ts 标成非空 ⇒ 显式切回可空类型。
-        (
-          entry as { listener: threejsSpine.AnimationStateListener | null }
-        ).listener = null;
-      };
       attachedEntries.forEach((entry) => detach(entry));
       attachedEntries.clear();
       clearActive();
       detach(prevActive);
     },
+    reset,
     trigger,
     /** 见类型注释：与点击同路径、不过闸门、`entry = null`（不出台词） */
     playAnimation: (name: string) => playAction(name, 'touch', null),

@@ -110,6 +110,11 @@ export type VoiceBubble = {
   show: (entry: DialogueEntry, durationSec: number) => void;
   /** 立即淡出收起（不等自动计时） */
   hide: () => void;
+  /**
+   * **立即收起**（2026-12-18 N2，恢复重置用）：清掉自动收起/淡出计时器，
+   * 同步把气泡置为隐藏 —— 不经过淡出，恢复瞬间不会残留半透明旧字幕。
+   */
+  reset: () => void;
   /** 视口变化后重算比例尺寸（监听 window resize 已在内部挂，外部一般不用调） */
   resize: () => void;
   dispose: () => void;
@@ -802,6 +807,19 @@ export const createVoiceBubble = (cfg?: SubtitleConfig): VoiceBubble | null => {
     }, style.fadeMs);
   };
 
+  /**
+   * 立即收起（N2）：取消所有计时器并同步隐藏。
+   *
+   * 与 `hide()` 的差别：`hide()` 是正常淡出（走 `fadeMs` 定时器后才 `visibility:hidden`），
+   * `reset()` 要的是"恢复瞬间旧字幕已经没了"⇒ 直接置隐藏，不排淡出定时器、不碰
+   * `frame.opacity`（保持为 1，见 show 注释里的 backdrop-filter 约束）。
+   */
+  const reset = () => {
+    clearTimers();
+    contentGroup.style.opacity = '0';
+    frame.style.visibility = 'hidden';
+  };
+
   const show = (entry: DialogueEntry, durationSec: number) => {
     if (!entry?.text) {
       return;
@@ -893,6 +911,7 @@ export const createVoiceBubble = (cfg?: SubtitleConfig): VoiceBubble | null => {
   return {
     show,
     hide,
+    reset,
     resize,
     dispose: () => {
       disposed = true;
