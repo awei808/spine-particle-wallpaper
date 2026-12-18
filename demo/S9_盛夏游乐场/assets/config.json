@@ -433,6 +433,12 @@
         0.438315,
         0.898821
       ],
+      "nodeQuat": [
+        -0.688988745,
+        0.1590426,
+        -0.1590426,
+        0.688988745
+      ],
       "cycleSec": 1.0,
       "maxNumParticles": 7,
       "prewarm": true,
@@ -1043,6 +1049,12 @@
         0.998001,
         0.063192
       ],
+      "nodeQuat": [
+        -0.5155563,
+        0.483943939,
+        -0.483943939,
+        0.5155563
+      ],
       "cycleSec": 1.0,
       "maxNumParticles": 15,
       "prewarm": true,
@@ -1238,6 +1250,8 @@
         "enabled": true,
         "type": 8,
         "angle": 11.859999656677246,
+        "boxX": 1.0,
+        "boxY": 0.0,
         "radius": 1.5,
         "length": 14.069999694824219,
         "radiusThickness": 1.0,
