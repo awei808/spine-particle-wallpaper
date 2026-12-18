@@ -732,7 +732,7 @@ class CliTests(unittest.TestCase):
         self.assertEqual(report["restorable"], 1)
         self.assertFalse((root / "foo" / "missing.ab").exists())
         code, stdout, _ = self._run(
-            ["restore", "--root", str(root), "--apk", str(apk), "--verify-md5", "--apply", "--json"]
+            ["restore", "--root", str(root), "--apk", str(apk), "--apply", "--json"]
         )
         self.assertEqual(code, 0)
         report = json.loads(stdout)

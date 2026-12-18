@@ -239,11 +239,13 @@ def cmd_restore(args: argparse.Namespace) -> int:
     root = ResourceRoot(_require_root(args))
     apk_path = _require_apk(args)
     disk = root.disk_report()
+    # --apply 写源目录是唯一变更操作 ⇒ 自动强制 MD5，不再允许裸 apply 只验长度
+    verify_md5 = bool(args.verify_md5) or bool(args.apply)
     report, plan = restore_plan(
         root,
         apk_path,
         apk_prefix=args.apk_prefix,
-        verify_md5=bool(args.verify_md5),
+        verify_md5=verify_md5,
         limit=args.limit,
     )
     summary: dict[str, Any] = {
@@ -276,7 +278,7 @@ def cmd_restore(args: argparse.Namespace) -> int:
             apk_path,
             plan,
             apk_prefix=report.prefix,
-            verify_md5=bool(args.verify_md5),
+            verify_md5=verify_md5,
         )
         summary.update(
             {
@@ -657,7 +659,7 @@ def build_parser() -> argparse.ArgumentParser:
     # restore
     p = sub.add_parser(
         "restore",
-        help="按 version.json 差集从 APK 补齐缺失 AB（默认 dry-run，--apply 才写盘）",
+        help="按 version.json 差集从 APK 补齐缺失 AB（默认 dry-run，--apply 写盘并强制校验 MD5）",
     )
     _add_root_arg(p)
     p.add_argument("--apk", help=f"base.apk 路径（缺省读环境变量 {ENV_APK}）")
@@ -668,12 +670,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--verify-md5",
         action="store_true",
-        help="流式校验 APK 内（或写入后）的 MD5",
+        help="流式校验 APK 内（或写入后）的 MD5（--apply 时自动开启）",
     )
     p.add_argument(
         "--apply",
         action="store_true",
-        help="实际写入缺失文件（不覆盖已有；需人工确认后再用）",
+        help="实际写入缺失文件（不覆盖已有、自动校验 MD5；需人工确认后再用）",
     )
     p.add_argument(
         "--limit",

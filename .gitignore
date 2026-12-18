@@ -14,7 +14,7 @@ _promo/
 *.mp4
 _tmp_abtest
 # Python asset-pipeline: cache/output and bytecode (game assets never tracked)
-work/
-build/
+/work/
+/build/
 __pycache__/
 *.pyc

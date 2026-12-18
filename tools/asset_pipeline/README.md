@@ -6,7 +6,7 @@ Web 壁纸工程（`config.json` + `events.jsonc` + assets）」整理成可重�
 [`docx/PLAN_批量解包到WE壁纸工程化方案_2026-12-17.md`](../../docx/PLAN_批量解包到WE壁纸工程化方案_2026-12-17.md)。
 
 当前进度：**P0 已完成可运行骨架 + 真实只读 smoke 验证**（2026-12-18）。
-- 已实现：`doctor` / `restore`（默认 dry-run，`--apply` 才写且不覆盖）/ `index`（sqlite）/
+- 已实现：`doctor` / `restore`（默认 dry-run，`--apply` 才写且强制校验 MD5、不覆盖）/ `index`（sqlite）/
   `catalog`（LuaJIT + CSV 数据源、角色/皮肤/controlId/prefab 依赖目录）/ `plan`（最小计划）。
 - 占位（P1/P2）：`extract` / `project` / `validate` / `batch` 返回退出码 2 并提示待实现。
 - 未导出任何成品素材；150 个缺失 AB **未**补齐（留给人工确认，见「阻断项」）。
@@ -103,7 +103,7 @@ python tools/asset_pipeline/cli.py batch --catalog work/asset-cache/catalog.json
   当前磁盘 649 个存在、150 个缺失（`missing_bytes ≈ 1125.8 MiB`），缺失全部集中在资源版本
   `5225`（`LastWriteTimeSecond - 800000000000000000`）。APK 内路径 =
   `assets/Android/` + `RelativePath`；`restore` 的 dry-run 只读 zip 中央目录并核对
-  `Length`，`--verify-md5` 才流式校验内容。
+  `Length`；`--apply` 会强制流式校验 MD5（显式 `--verify-md5` 可用于 dry-run 预检）。
 - **AB 读取**：`load_ab` 自动剥 6 字节 `iqigam` 前缀，并校验剩余内容以 `UnityFS` 开头；
   `AbTextAssetIndex` 只用 `peek_name` 建名字索引，按需读取单个 TextAsset 字节，避免
   `luajit` 包 3676 个脚本整包解成内存。
