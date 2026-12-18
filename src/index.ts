@@ -796,6 +796,22 @@ const main = async () => {
    *   登记时还会对齐当前暂停态 ⇒ 不存在"BGM 已 start 但信号被漏掉"的窗口。
    *   （未启用的播放器为 `null`，跳过登记即可 —— 那条路本来就没声音。）
    */
+  /**
+   * visibilitychange 的提前转发（N2）：`audioMaster` 创建时会先挂自己的
+   * `visibilitychange` 监听（把 hidden 合进总闸）。若把「重置恢复」的监听在
+   * `startAutoPlay()` 才挂，切回可见时总闸会先把 BGM/语音 `resume()` 出来、
+   * 再被 reset 停掉 —— 短暂先在旧位置响一下。这里在总闸之前只挂一个转发器，
+   * 让 `resetPlaybackOnResume` 先复位，再由总闸统一 `push(false)` 从 0 续播。
+   */
+  let preAudioVisibilityRelay: (() => void) | null = null;
+  const onEarlyVisibility = () => {
+    if (preAudioVisibilityRelay) {
+      preAudioVisibilityRelay();
+    }
+  };
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', onEarlyVisibility, false);
+  }
   const audioMaster: AudioMaster = createAudioMaster();
   if (bgmPlayer) {
     audioMaster.register('bgm', bgmPlayer);
@@ -869,6 +885,7 @@ const main = async () => {
   let offPauseSubscription: (() => void) | null = null;
   let onVisibilityResume: (() => void) | null = null;
   let onFocusResume: (() => void) | null = null;
+  let onBlurResume: (() => void) | null = null;
   // ★ `settingsUI` 的声明已上移到 `applyWePatch` 之前（TDZ 时序要求），这里不再重复声明
 
   /**
@@ -1945,10 +1962,23 @@ const main = async () => {
         onResumeEntry('visible');
       };
       const onFocus = () => onResumeEntry('focus');
+      /**
+       * 失焦即意味着下一次 focus 是新一轮恢复：清掉合并窗口标记，
+       * 否则「刚 reset 完 <1s 内失焦再聚焦」会把第二次恢复误判成重复信号。
+       */
+      const onBlur = () => {
+        if (resetOnResume) {
+          lastResumeResetAt = -Infinity;
+        }
+      };
       onVisibilityResume = onVis;
       onFocusResume = onFocus;
-      document.addEventListener('visibilitychange', onVis, false);
+      onBlurResume = onBlur;
+      // visibilitychange 由总闸之前注册的 `onEarlyVisibility` 转发到 onVis，
+      // 保证 reset 先于 audioMaster 的 unpause 执行（避免旧位置先响一下）。
+      preAudioVisibilityRelay = onVis;
       window.addEventListener('focus', onFocus, false);
+      window.addEventListener('blur', onBlur, false);
     }
     /**
      * ★ WE 的暂停/恢复信号（"回到主界面"）。订阅而非直接写 `wpl.setPaused`
@@ -3166,17 +3196,24 @@ const main = async () => {
           window.clearInterval(standbyTimer);
           standbyTimer = 0;
         }
+        preAudioVisibilityRelay = null;
         if (onVisibilityResume) {
+          onVisibilityResume = null;
+        }
+        if (typeof document !== 'undefined') {
           document.removeEventListener(
             'visibilitychange',
-            onVisibilityResume,
+            onEarlyVisibility,
             false
           );
-          onVisibilityResume = null;
         }
         if (onFocusResume) {
           window.removeEventListener('focus', onFocusResume, false);
           onFocusResume = null;
+        }
+        if (onBlurResume) {
+          window.removeEventListener('blur', onBlurResume, false);
+          onBlurResume = null;
         }
         if (offPauseSubscription) {
           offPauseSubscription();
