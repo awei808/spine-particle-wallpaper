@@ -192,7 +192,7 @@ export type ProbeReadout = {
   touches: Array<{ file: string; state: ProbeTouchRow }>;
 };
 
-let hud: ReturnType<typeof createProbeHud> = null;
+let hud: ReturnType<typeof createProbeHud> | null = null;
 
 let moveCount = NO_EVENT;
 let moveRaw = NO_EVENT;

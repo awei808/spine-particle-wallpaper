@@ -17,8 +17,9 @@
  *      `z.mismatch` / `emission.notBurstOnly` / `subOnly.unreferenced` / `cycle`；
  *   ⑤ **缺省值**：`trigger` 缺省 `birth`、`inherit` 缺省 `[]`、`probability` 缺省 `1`、
  *      `instances` 缺省 `4`（= Unity 模板/本项目口径）；
- *   ⑥ ★ **P5-a 的边界**：`dist/bundle.js` 里**不含**校验器的字符串 ⇒ 证明"未接线、对壁纸零影响"。
- *      （P5-b 接线后这条应改成反向断言 —— 那时它就该出现了。）
+ *   ⑥ **接线状态（2026-12-18，#25）**：`index.ts` 在装配期调用 `validateSubEmitters(configs)`，
+ *      把配置错误打到控制台；`dist/bundle.js` 里应**包含**校验器字符串（证明已进产物）。
+ *      引擎仍不消费 `subEmitters` / `subOnly` 字段（P5-b 才接线）。
  *
  * ⚠️ 校验器是**纯函数、不依赖 three.js**（`src/subEmitterConfig.ts`）；本脚本直接 import 它，
  *   与 69 号"直接 import `src/dialogue` 的纯函数"同一路数。
@@ -441,20 +442,30 @@ function main() {
   }
   chk('畸形输入不抛异常（空 config / null mesh / null 绑定项）', !threw);
 
-  /* ── ⑦ P5-a 的边界：未接线 ⇒ bundle 里不该出现校验器 ── */
+  /* ── ⑦ 接线状态：#25 起校验器在 index.ts 装配期被调用 ── */
   console.log('');
-  console.log('[7] P5-a 边界：引擎尚未接线（bundle 里不应出现校验器字符串）');
+  console.log(
+    '[7] 校验器接线：index.ts 调用 validateSubEmitters + 产物包含校验器'
+  );
+  const indexSrc = fs.readFileSync(path.join(ROOT, 'src', 'index.ts'), 'utf8');
+  chk(
+    'index.ts 装配期调用 validateSubEmitters(configs)（纯校验、无副作用）',
+    /validateSubEmitters\(configs\)/.test(indexSrc)
+  );
   const bundle = path.join(ROOT, 'dist', 'bundle.js');
   if (fs.existsSync(bundle)) {
     const src = fs.readFileSync(bundle, 'utf8');
     chk(
-      'dist/bundle.js 不含 "subOnly.unreferenced"（⇒ 校验器未进产物、对壁纸零影响）',
-      src.indexOf('subOnly.unreferenced') < 0,
-      '★ P5-b 接线后本条应改为反向断言'
+      'dist/bundle.js 含 "subOnly.unreferenced"（⇒ 校验器已随装配进产物）',
+      src.indexOf('subOnly.unreferenced') >= 0
     );
     chk(
-      'dist/bundle.js 不含 "instanceMaxNum"',
-      src.indexOf('instanceMaxNum') < 0
+      'dist/bundle.js 含 "instanceMaxNum"',
+      src.indexOf('instanceMaxNum') >= 0
+    );
+    chk(
+      'dist/bundle.js 含 "[subEmitters]"（⇒ 装配期日志路径被打包）',
+      src.indexOf('[subEmitters]') >= 0
     );
   } else {
     console.log('   （dist/bundle.js 不存在 ⇒ 跳过；先 npm run build）');

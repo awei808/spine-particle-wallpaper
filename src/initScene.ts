@@ -20,11 +20,11 @@
 import THREE from 'three';
 import { Configs, TextureMeshConfig, VideoMeshConfig } from './config.type';
 
-export let scene: THREE.Scene = null;
-export let renderer: THREE.WebGLRenderer = null;
+export let scene: THREE.Scene | null = null;
+export let renderer: THREE.WebGLRenderer | null = null;
 export let cursorX: number = 0;
 export let cursorY: number = 0;
-export let camera: THREE.PerspectiveCamera = null;
+export let camera: THREE.PerspectiveCamera | null = null;
 
 export type DesignFrameRect = {
   left: number;
@@ -731,14 +731,20 @@ export const initScene = (configs: Configs) => {
     if (!v) {
       return false;
     }
+    const cam = camera;
+    const ren = renderer;
+    if (!cam || !ren) {
+      pendingFit = null;
+      return false;
+    }
     pendingFit = null;
-    camera.aspect = v.w / v.h;
-    camera.fov = v.fov;
-    camera.position.y = v.camY;
-    camera.updateProjectionMatrix();
+    cam.aspect = v.w / v.h;
+    cam.fov = v.fov;
+    cam.position.y = v.camY;
+    cam.updateProjectionMatrix();
     // dpr 一并刷新：`"auto"` 下屏幕 DPI 变化（如跨屏）时，setSize 会沿用旧倍率
-    renderer.setPixelRatio(v.dpr);
-    renderer.setSize(v.w, v.h);
+    ren.setPixelRatio(v.dpr);
+    ren.setSize(v.w, v.h);
     fit.warn(v);
     return true;
   }

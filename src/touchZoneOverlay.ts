@@ -166,12 +166,18 @@ export const createTouchZoneOverlay = (
     container.appendChild(box);
   });
 
+  let disposed = false;
+  let bootRaf = 0;
   const boot = () => {
-    if (!document.body) {
-      // 脚本在 <head> 里执行时 body 还不存在，等下一帧
-      requestAnimationFrame(boot);
+    if (disposed) {
       return;
     }
+    if (!document.body) {
+      // 脚本在 <head> 里执行时 body 还不存在，等下一帧
+      bootRaf = requestAnimationFrame(boot);
+      return;
+    }
+    bootRaf = 0;
     document.body.appendChild(container);
   };
   boot();
@@ -200,13 +206,19 @@ export const createTouchZoneOverlay = (
           : '3px dashed ' + color;
         box.style.background = color + (winner ? '66' : covered ? '44' : '22');
         if (tag) {
-          const base = tag.dataset['base'] || tag.textContent;
+          const base = tag.dataset['base'] || tag.textContent || '';
           tag.dataset['base'] = base;
           tag.textContent = base + (winner ? ' ★赢' : covered ? ' 被压住' : '');
         }
       });
     },
     dispose: () => {
+      disposed = true;
+      // 审查 P2：boot() 的 rAF 递归在 dispose 时未取消（body 尚未就绪的窗口期内）
+      if (bootRaf && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(bootRaf);
+        bootRaf = 0;
+      }
       if (container.parentNode) {
         container.parentNode.removeChild(container);
       }

@@ -64,6 +64,17 @@ import { Rng } from './animator/ParticleAnimator';
 
 const DEG2RAD = Math.PI / 180;
 
+/**
+ * 四边形 6 个顶点（两个三角形）的常量表，模块级只建一次。
+ *
+ * 此前 `buildGeometry` 在每颗粒子循环里新建 4 个数组字面量（qx/qy/qu/qv）
+ * ⇒ 120 颗 × 4 × 60fps ≈ 2.9 万次数组分配/秒（审查 P2）。数值顺序与旧写法逐位一致。
+ */
+const QUAD_SX: readonly number[] = [-1, 1, 1, -1, 1, -1];
+const QUAD_SY: readonly number[] = [-1, -1, 1, -1, 1, 1];
+const QUAD_U: readonly number[] = [0, 1, 1, 0, 1, 0];
+const QUAD_V: readonly number[] = [0, 0, 1, 0, 1, 1];
+
 /** 相邻粒子间距缺省值（屏幕 CSS px）；推导见 `config.type.ts` 的 `spacingPx` */
 const DEFAULT_SPACING_PX = 19;
 /** 同屏粒子上限缺省值 */
@@ -172,8 +183,10 @@ class TrailEmitter {
   private particles: TrailParticle[] = [];
   /** 自上次发射以来累计的世界距离（= 原版 rateOverDistance 的积分量） */
   private travel = 0;
-  /** 上一帧光标 NDC；`null` = 尚未建立参照点（首帧不发射） */
-  private prevNdc: { x: number; y: number } | null = null;
+  /** 上一帧光标 NDC；`hasPrevNdc === false` = 尚未建立参照点（首帧不发射） */
+  private hasPrevNdc = false;
+  private prevNdcX = 0;
+  private prevNdcY = 0;
   /** 诊断：`update` 被调用的次数 —— 用来区分"没跑"与"跑了但没发" */
   private frames = 0;
   /** 诊断：上一帧的 NDC 位移与世界位移 */
@@ -335,18 +348,22 @@ class TrailEmitter {
   private spawnAlongCursor(): void {
     const nx = Scene.cursorX;
     const ny = Scene.cursorY;
-    const prev = this.prevNdc;
-    this.prevNdc = { x: nx, y: ny };
-    if (!prev) {
+    const prevX = this.prevNdcX;
+    const prevY = this.prevNdcY;
+    const hadPrev = this.hasPrevNdc;
+    this.hasPrevNdc = true;
+    this.prevNdcX = nx;
+    this.prevNdcY = ny;
+    if (!hadPrev) {
       // 首帧只建立参照点：此时 cursorX/cursorY 可能还是初始 (0,0)
       return;
     }
-    const step = Math.hypot(nx - prev.x, ny - prev.y);
+    const step = Math.hypot(nx - prevX, ny - prevY);
     if (!(step > 0) || step > MAX_STEP_NDC) {
       return;
     }
     this.lastStep = step;
-    const from = this.ndcToWorld(prev.x, prev.y);
+    const from = this.ndcToWorld(prevX, prevY);
     const to = this.ndcToWorld(nx, ny);
     if (!from || !to) {
       return;
@@ -397,19 +414,21 @@ class TrailEmitter {
     });
   }
 
-  /** 推进寿命并淘汰死亡粒子 */
+  /** 推进寿命并淘汰死亡粒子（原地压缩，不每帧新建 `alive` 数组） */
   private advance(delta: number): void {
     if (!(delta > 0) || this.particles.length === 0) {
       return;
     }
-    const alive: TrailParticle[] = [];
-    for (const p of this.particles) {
+    const ps = this.particles;
+    let w = 0;
+    for (let i = 0; i < ps.length; i++) {
+      const p = ps[i];
       p.age += delta;
       if (p.age < p.life) {
-        alive.push(p);
+        ps[w++] = p;
       }
     }
-    this.particles = alive;
+    ps.length = w;
   }
 
   /**
@@ -420,6 +439,14 @@ class TrailEmitter {
    *   `alpha` 全程用 `p.a` 常量，**不做淡出** —— 这是与"常见拖尾"最容易搞反的一点。
    */
   private buildGeometry(): void {
+    /**
+     * 空系统早退（同 ParticleAnimator 的 2026-10-20 优化）。
+     * `update()` 每帧无条件调用本函数；没有存活粒子且上一帧也没画东西时，
+     * 既不用遍历也不用标脏 4 个属性（否则仍会触发整块缓冲上传）。
+     */
+    if (this.particles.length === 0 && this.geometry.drawRange.count === 0) {
+      return;
+    }
     const pos = this.posAttr.array as Float32Array;
     const uvs = this.uvAttr.array as Float32Array;
     const cols = this.colorAttr.array as Float32Array;
@@ -427,7 +454,8 @@ class TrailEmitter {
     const wpp = this.worldPerPx();
 
     let n = 0;
-    for (const p of this.particles) {
+    for (let i = 0; i < this.particles.length; i++) {
+      const p = this.particles[i];
       const t = p.life > 0 ? p.age / p.life : 1;
       const half = (p.sizePx * wpp * sampleCurve(this.sizeCurve, t)) / 2;
       if (!(half > 0)) {
@@ -435,16 +463,12 @@ class TrailEmitter {
         continue;
       }
       // 两个三角形（顶点顺序与 ParticleAnimator 一致）
-      const qx = [-half, half, half, -half, half, -half];
-      const qy = [-half, -half, half, -half, half, half];
-      const qu = [0, 1, 1, 0, 1, 0];
-      const qv = [0, 0, 1, 0, 1, 1];
       for (let q = 0; q < 6; q++) {
-        pos[n * 3 + 0] = p.x + qx[q];
-        pos[n * 3 + 1] = p.y + qy[q];
+        pos[n * 3 + 0] = p.x + QUAD_SX[q] * half;
+        pos[n * 3 + 1] = p.y + QUAD_SY[q] * half;
         pos[n * 3 + 2] = 0;
-        uvs[n * 2 + 0] = qu[q];
-        uvs[n * 2 + 1] = qv[q];
+        uvs[n * 2 + 0] = QUAD_U[q];
+        uvs[n * 2 + 1] = QUAD_V[q];
         cols[n * 3 + 0] = p.r;
         cols[n * 3 + 1] = p.g;
         cols[n * 3 + 2] = p.b;
@@ -453,10 +477,22 @@ class TrailEmitter {
       }
     }
 
-    this.posAttr.needsUpdate = true;
-    this.uvAttr.needsUpdate = true;
-    this.colorAttr.needsUpdate = true;
-    this.alphaAttr.needsUpdate = true;
+    // 只上传本帧真正写到的那一段；n === 0（最后一帧全缩没了）不标脏，
+    // `setDrawRange(0, 0)` 已把旧顶点排除在绘制外。
+    if (n > 0) {
+      this.posAttr.updateRange.offset = 0;
+      this.posAttr.updateRange.count = n * 3;
+      this.posAttr.needsUpdate = true;
+      this.uvAttr.updateRange.offset = 0;
+      this.uvAttr.updateRange.count = n * 2;
+      this.uvAttr.needsUpdate = true;
+      this.colorAttr.updateRange.offset = 0;
+      this.colorAttr.updateRange.count = n * 3;
+      this.colorAttr.needsUpdate = true;
+      this.alphaAttr.updateRange.offset = 0;
+      this.alphaAttr.updateRange.count = n;
+      this.alphaAttr.needsUpdate = true;
+    }
     this.geometry.setDrawRange(0, n);
   }
 

@@ -134,7 +134,7 @@ export const createBgmPlayer = (cfg?: BgmConfig): BgmPlayer | null => {
   const initialVolume = typeof cfg?.volume === 'number' ? cfg.volume : 0.5;
   const loop = cfg?.loop !== false; // 缺省循环
 
-  let el: HTMLAudioElement = null;
+  let el: HTMLAudioElement | null = null;
   /** 当前音量（`ensure()` 创建元素时写进去；`setVolume` 也改它） */
   let volume = initialVolume;
   /** 自动播放被拒只警告一次，避免刷屏 */
@@ -153,6 +153,10 @@ export const createBgmPlayer = (cfg?: BgmConfig): BgmPlayer | null => {
   let unlocked = false;
   /** 一次性交互解锁监听是否已挂上（避免 `armUnlock` 重复累积监听） */
   let unlockArmed = false;
+  /** 已挂上的交互解锁回调（`dispose()` 要按同一个引用摘除，审查 P2 泄漏） */
+  let unlockHandler: (() => void) | null = null;
+  /** `dispose()` 后禁止再挂监听（尚未落定的 `play()` 拒绝回调可能迟到） */
+  let disposed = false;
   /**
    * ★ 总闸是否处于暂停态（`pause()` 之后、`resume()` 之前，2026-12-17 P1-8）。
    *
@@ -224,6 +228,9 @@ export const createBgmPlayer = (cfg?: BgmConfig): BgmPlayer | null => {
    *   否则用户之后点击/按键也永远不会重试，BGM 一直不响。
    */
   const onPlayRejected = (err: unknown): void => {
+    if (disposed) {
+      return;
+    }
     wasPlaying = false;
     if (!warnedAutoplay) {
       warnedAutoplay = true;
@@ -275,13 +282,14 @@ export const createBgmPlayer = (cfg?: BgmConfig): BgmPlayer | null => {
 
   /** 首次用户交互时自动重试（只挂一次、只解一次锁） */
   const armUnlock = () => {
-    if (unlockArmed) {
+    if (unlockArmed || disposed) {
       return;
     }
     unlockArmed = true;
     const onInteract = () => {
       unlockArmed = false;
       unlocked = true;
+      unlockHandler = null;
       document.removeEventListener('pointerdown', onInteract, true);
       document.removeEventListener('keydown', onInteract, true);
       document.removeEventListener('touchstart', onInteract, true);
@@ -289,12 +297,28 @@ export const createBgmPlayer = (cfg?: BgmConfig): BgmPlayer | null => {
       // `start()` 会尊重 `suspended`（暂停期间只记意图，不在暂停壁纸上出声）。
       start();
     };
+    unlockHandler = onInteract;
     document.addEventListener('pointerdown', onInteract, true);
     document.addEventListener('keydown', onInteract, true);
     document.addEventListener('touchstart', onInteract, true);
   };
 
+  /** 摘掉尚未触发的一次性交互监听（`dispose()` 用，避免 document 上残留回调） */
+  const disarmUnlock = () => {
+    const onInteract = unlockHandler;
+    if (onInteract) {
+      document.removeEventListener('pointerdown', onInteract, true);
+      document.removeEventListener('keydown', onInteract, true);
+      document.removeEventListener('touchstart', onInteract, true);
+      unlockHandler = null;
+    }
+    unlockArmed = false;
+  };
+
   const start = () => {
+    if (disposed) {
+      return;
+    }
     if (suspended) {
       // ★ 暂停期间不许起播：只记下起播意图，由 `resume()` 从头起播。
       //   注意必须在 `ensure()` 之前 —— 不创建元素也不调 `play()`。
@@ -310,6 +334,9 @@ export const createBgmPlayer = (cfg?: BgmConfig): BgmPlayer | null => {
   };
 
   const pause = () => {
+    if (disposed) {
+      return;
+    }
     // ★ 先记 suspended：即使 el 尚未创建也要拦住随后的 `start()`
     suspended = true;
     if (!el) {
@@ -347,6 +374,9 @@ export const createBgmPlayer = (cfg?: BgmConfig): BgmPlayer | null => {
   };
 
   const resume = () => {
+    if (disposed) {
+      return;
+    }
     suspended = false;
     // ★ 只在"此前起播过/有起播意图"时续播：避免 enabled:false / 从未 start 的场景被唤醒。
     //   `el` 可能还没建（暂停期间先到的 `start()` 只记了意图）⇒ ensure() 后从头起播。
@@ -386,6 +416,10 @@ export const createBgmPlayer = (cfg?: BgmConfig): BgmPlayer | null => {
     getVolume: () => volume,
     hasWallpaperPause: isPauseSignalArmed,
     dispose: () => {
+      disposed = true;
+      // ★ 摘掉一次性交互监听（审查 P2：此前 dispose 后残留 3 个 document 监听，
+      //   且元素重建后会累积触发多次 `start()`）
+      disarmUnlock();
       if (el) {
         try {
           el.pause();
@@ -397,6 +431,8 @@ export const createBgmPlayer = (cfg?: BgmConfig): BgmPlayer | null => {
       }
       wasPlaying = false;
       suspended = false;
+      unlocked = false;
+      warnedAutoplay = false;
       // ★ 无需退订：本模块 2026-10-03 起不再自己订阅 `subscribePause`，
       //   暂停/恢复一律由 `audioMaster` 驱动（那边 `dispose()` 时统一退订）。
     },

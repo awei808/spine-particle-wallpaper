@@ -80,7 +80,7 @@ export type WallpaperPropertyListener = {
    * 由 `settingsStore.installWallpaperPropertyListener` 安装。
    *
    * ⚠️ 属性值的形状并不统一（有的给标量、有的包一层 `.value`），
-   * 解析一律走 `settingsStore` 里的 `pickValue` / `toBool` / `toNumber`。
+   * 解析一律走 `settingsStore` 里的 `pickValue` / `toBool`。
    */
   applyUserProperties?: (properties: Record<string, unknown>) => void;
 };

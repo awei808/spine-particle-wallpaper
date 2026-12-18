@@ -678,9 +678,17 @@ export const createTouchController = (
   const warnedEmptyEvent: { [key: string]: boolean } = {};
 
   /** 当前 track 2 上的 entry；非空且未被 end/dispose 即视为"忙" */
-  let activeEntry: threejsSpine.TrackEntry = null;
+  let activeEntry: threejsSpine.TrackEntry | null = null;
   /** 当前动作的来源；`null` = 没在播 */
-  let activeSource: ActionSource = null;
+  let activeSource: ActionSource | null = null;
+  /**
+   * 本控制器挂过 `listener` 的全部 TrackEntry。
+   *
+   * 排队模式下 `addAnimation` 可能在 track 0 上排着多条（当前在播的 + 等待接力的），
+   * 只清 `activeEntry` 一条会漏掉其余 entry 的监听闭包；`dispose()` 必须按集合全摘。
+   * end/dispose/complete 时顺手移出，避免长期持有已结束 entry 的引用。
+   */
+  const attachedEntries = new Set<threejsSpine.TrackEntry>();
   /**
    * 当前在播事件的 `pick.priority`（0 = 没写）。只给 `decidePlay` 的抢占判据用；
    * 触摸通道不看它（用户设置优先）。
@@ -948,6 +956,7 @@ export const createTouchController = (
 
     // 挂在**该 entry 自己**上，而不是全局 addListener：
     // 全局监听要额外过滤"是不是我这条 track"，且会被别的 mesh 的 state 触发。
+    attachedEntries.add(trackEntry);
     trackEntry.listener = {
       start: () => {
         /** 真正成为轨道当前项 ⇒ 到这里才算"开播"（排队项在此时才回调） */
@@ -955,6 +964,7 @@ export const createTouchController = (
       },
       interrupt: () => undefined,
       end: () => {
+        attachedEntries.delete(trackEntry);
         // 兜底：若 complete 之后又被 end（例如被高优先级轨道打断），也要清标记
         if (activeEntry === trackEntry) {
           activeEntry = null;
@@ -967,6 +977,7 @@ export const createTouchController = (
          * ★ 开播前被丢弃 ⇒ 永不再回调（P1-4）。
          *   典型：排队的动作被序列 `setAnimation` 的 `disposeNext` 清掉。
          */
+        attachedEntries.delete(trackEntry);
         actionCancelled = true;
         if (activeEntry === trackEntry) {
           activeEntry = null;
@@ -975,6 +986,7 @@ export const createTouchController = (
         }
       },
       complete: () => {
+        attachedEntries.delete(trackEntry);
         if (activeEntry !== trackEntry) {
           return;
         }
@@ -1359,7 +1371,27 @@ export const createTouchController = (
         pendingTimer = 0;
       }
       pendingQueue.length = 0;
+      const prevActive = activeEntry;
+      /**
+       * ★ 摘掉**全部** trackEntry.listener（审查 P2）：`clearActive()` 在排队模式下不清
+       *   track 0，当前在播的与队列里等待接力的 entry 都还挂在轨道上 ⇒ 只清 activeEntry
+       *   会漏掉其余监听闭包，它们之后仍可能收到 start/complete/dispose。
+       *   销毁后控制器不再有任何回调义务。
+       */
+      const detach = (entry: threejsSpine.TrackEntry | null) => {
+        if (!entry) {
+          return;
+        }
+        // Spine 运行时允许 listener 为 null（有 `entry.listener != null` 判空），
+        // 但 vendor d.ts 标成非空 ⇒ 显式切回可空类型。
+        (
+          entry as { listener: threejsSpine.AnimationStateListener | null }
+        ).listener = null;
+      };
+      attachedEntries.forEach((entry) => detach(entry));
+      attachedEntries.clear();
       clearActive();
+      detach(prevActive);
     },
     trigger,
     /** 见类型注释：与点击同路径、不过闸门、`entry = null`（不出台词） */

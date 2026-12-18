@@ -723,7 +723,7 @@ export type DragObserver = {
  * 见文件头），所以冒泡到 `document` 的监听永远收不到；捕获阶段不受影响，
  * 而且指针移出面板/移出窗口边缘时依然能跟踪。
  */
-const bindDrag = (el: HTMLElement, obs: DragObserver): void => {
+const bindDrag = (el: HTMLElement, obs: DragObserver): (() => void) => {
   let dragging = false;
   const onMove = (x: number, y: number) => {
     if (dragging) {
@@ -732,16 +732,19 @@ const bindDrag = (el: HTMLElement, obs: DragObserver): void => {
   };
   const onMouseMove = (e: MouseEvent) => onMove(e.clientX, e.clientY);
   const onPointerMove = (e: PointerEvent) => onMove(e.clientX, e.clientY);
-  const stop = () => {
-    if (!dragging) {
-      return;
-    }
-    dragging = false;
+  const removeDragListeners = () => {
     document.removeEventListener('mousemove', onMouseMove, true);
     document.removeEventListener('pointermove', onPointerMove, true);
     document.removeEventListener('mouseup', stop, true);
     document.removeEventListener('pointerup', stop, true);
     document.removeEventListener('pointercancel', stop, true);
+  };
+  const stop = () => {
+    if (!dragging) {
+      return;
+    }
+    dragging = false;
+    removeDragListeners();
     if (obs.up) {
       obs.up();
     }
@@ -766,6 +769,21 @@ const bindDrag = (el: HTMLElement, obs: DragObserver): void => {
   };
   el.addEventListener('mousedown', start);
   el.addEventListener('pointerdown', start);
+  /**
+   * 返回清理函数给面板 `dispose()` 调用（审查 P2：拖动途中 dispose 会泄漏
+   * document 捕获阶段上的 5 个监听）。幂等。
+   */
+  return () => {
+    if (dragging) {
+      dragging = false;
+      removeDragListeners();
+      if (obs.up) {
+        obs.up();
+      }
+    }
+    el.removeEventListener('mousedown', start);
+    el.removeEventListener('pointerdown', start);
+  };
 };
 
 export const createSettingsPanel = (
@@ -802,6 +820,13 @@ export const createSettingsPanel = (
 
   // ★ 先初始化 UI 缩放变量（幂等）：下面所有 px 都依赖它
   initUiScale();
+
+  /**
+   * 面板级资源清理登记（审查 P2：`bindDrag` 在 document 捕获阶段挂的监听、
+   * chip 的 3 秒 `flashTimer` 此前 `dispose()` 都拿不到，拖动中销毁/重载会泄漏）。
+   */
+  const panelDisposers: Array<() => void> = [];
+  const flashTimers = new Set<number>();
 
   const root = createEl(
     'div',
@@ -1297,21 +1322,23 @@ export const createSettingsPanel = (
   let dragStartScroll = 0;
   let dragStartY = 0;
   // ★ 拖动一律走 bindDrag（mouse + pointer 双绑定）：WE 只保证 mouse 事件可达
-  bindDrag(sbThumb, {
-    down: (_x, y) => {
-      dragStartY = y;
-      dragStartScroll = tabBody.scrollTop;
-      sbThumb.style.cursor = 'grabbing';
-    },
-    move: (_x, y) => {
-      tabBody.scrollTop =
-        dragStartScroll + (y - dragStartY) * (maxScrollNow() / thumbRange());
-      syncScrollbar();
-    },
-    up: () => {
-      sbThumb.style.cursor = 'grab';
-    },
-  });
+  panelDisposers.push(
+    bindDrag(sbThumb, {
+      down: (_x, y) => {
+        dragStartY = y;
+        dragStartScroll = tabBody.scrollTop;
+        sbThumb.style.cursor = 'grabbing';
+      },
+      move: (_x, y) => {
+        tabBody.scrollTop =
+          dragStartScroll + (y - dragStartY) * (maxScrollNow() / thumbRange());
+        syncScrollbar();
+      },
+      up: () => {
+        sbThumb.style.cursor = 'grab';
+      },
+    })
+  );
   /** 点轨道空白 = 跳到该处（thumb 中心对齐点击位置） */
   const jumpByTrack = (clientY: number) => {
     const r = sbTrack.getBoundingClientRect();
@@ -1506,9 +1533,11 @@ export const createSettingsPanel = (
     };
     // ★ 用 bindDrag（mouse + pointer 双绑定）：WE 只保证 mouse 事件可达，
     //   只挂 pointer 的滑块在 WE 里可能"按下去拖不动"
-    bindDrag(wrap, {
-      move: (x) => setFromX(x),
-    });
+    panelDisposers.push(
+      bindDrag(wrap, {
+        move: (x) => setFromX(x),
+      })
+    );
     paint();
     /**
      * ★ 让 DOM 元素**自己**也支持 `.value` 读写（代理到内部值）。
@@ -2221,7 +2250,7 @@ export const createSettingsPanel = (
    */
   let selActionPhase: ReturnType<typeof createSegmented> | null = null;
   if (fams.actionIds.length) {
-    selActionPhase = createSegmented(
+    const sel = createSegmented(
       'wb-set-action-phase',
       [
         ['', options.actionPhaseBaseLabel ?? '默认'],
@@ -2229,12 +2258,13 @@ export const createSettingsPanel = (
       ],
       true
     );
-    selActionPhase.addEventListener('change', () => {
-      draft.actionPhase = selActionPhase.value;
+    selActionPhase = sel;
+    sel.addEventListener('change', () => {
+      draft.actionPhase = sel.value;
     });
     addRow(
       'spine 动作族显示',
-      selActionPhase.el,
+      sel.el,
       '选择播放哪一套 spine 动画：选中某个动作族后，常驻 / 问候 / 待机 / 点击都换用' +
         '本项目为该族声明的动画名，且只抽得到属于该动作族的念白。字幕与语音不受影响。',
       pages.touch,
@@ -3026,11 +3056,15 @@ export const createSettingsPanel = (
         chip.style.cssText = played ? TRIGGER_CHIP_FLASH : TRIGGER_CHIP_FAIL;
         if (flashTimer) {
           window.clearTimeout(flashTimer);
+          flashTimers.delete(flashTimer);
         }
         flashTimer = window.setTimeout(() => {
           chip.style.cssText = TRIGGER_CHIP;
           flashTimer = 0;
+          flashTimers.delete(timerId);
         }, 3000);
+        const timerId = flashTimer;
+        flashTimers.add(timerId);
       });
     });
   };
@@ -3742,6 +3776,11 @@ export const createSettingsPanel = (
       syncFromDraft();
     },
     dispose: () => {
+      // 先取消未触发的 flash 计时器与拖动监听（审查 P2 泄漏）
+      flashTimers.forEach((id) => window.clearTimeout(id));
+      flashTimers.clear();
+      panelDisposers.forEach((fn) => fn());
+      panelDisposers.length = 0;
       sbObserver.disconnect();
       window.removeEventListener('resize', onWindowResize, false);
       // `corner` 是 root 的子元素 ⇒ 摘掉 root 就一起没了

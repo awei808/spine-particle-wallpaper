@@ -282,7 +282,7 @@ export const createIdleSequence = (
   }
 
   /** 当前挂在 track 0 上的 entry；用于判断"complete 是不是这条发出的" */
-  let activeEntry: threejsSpine.TrackEntry = null;
+  let activeEntry: threejsSpine.TrackEntry | null = null;
   /** 已排了推进定时器 ⇒ 不再重复排（`complete` 理论上只来一次，这里是幂等兜底） */
   let scheduled = false;
   let timer = 0;
@@ -456,7 +456,13 @@ export const createIdleSequence = (
       scheduled = false;
       resumePending = false;
       if (activeEntry) {
-        activeEntry.listener = null;
+        // Spine 运行时允许 listener 为 null（`AnimationState.ts` 有 `entry.listener != null` 判空），
+        // 但 vendor d.ts 把字段标成非空 ⇒ 显式切回可空类型。
+        (
+          activeEntry as {
+            listener: threejsSpine.AnimationStateListener | null;
+          }
+        ).listener = null;
         activeEntry = null;
       }
     },

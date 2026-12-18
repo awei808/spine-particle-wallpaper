@@ -90,6 +90,7 @@ import {
   writeEventState,
 } from './eventOverrides';
 import { loadEventsFile } from './eventsFile';
+import { validateSubEmitters } from './subEmitterConfig';
 import { readJsonFile } from './assetText';
 import {
   summarizeReport,
@@ -153,8 +154,8 @@ const scheduleReload = (ms: number) => {
  * 而判断"值有没有真的变"必须拿 config 默认值当基准。没基准时只能先攒着，
  * 等 config 到位再补判（见 `main()` 里的 `pendingWePatches` 处理）。
  */
-let rawConfigsRef: Configs = null;
-let effectiveViewRef: ReturnType<typeof readView> = null;
+let rawConfigsRef: Configs | null = null;
+let effectiveViewRef: ReturnType<typeof readView> | null = null;
 let pendingWePatches: Array<Record<string, unknown>> = [];
 
 /**
@@ -203,13 +204,13 @@ let weShowCornerButtons: boolean | undefined;
  * `settingsUI?.setCornerVisible()` 抛 `ReferenceError` ⇒ 属性被静默丢弃。
  * （原先只有赋值没有读取，所以这个时序坑一直没暴露。）
  */
-let settingsUI: SettingsPanel = null;
+let settingsUI: SettingsPanel | null = null;
 
 /** 居中免责声明弹窗。同上：声明必须早于 `applyWePatch`，未创建时为 `null` */
-let disclaimerUI: DisclaimerModal = null;
+let disclaimerUI: DisclaimerModal | null = null;
 
 /** 居中「档案」面板。同上：声明必须早于 `applyWePatch`，未创建时为 `null` */
-let archiveUI: ArchivePanel = null;
+let archiveUI: ArchivePanel | null = null;
 
 /**
  * 处理一批 WE 属性。**只在新值真的改变了生效值时才重载**。
@@ -421,6 +422,25 @@ const main = async () => {
   );
   const configs: Configs = applyOverrides(rawConfigs, storedOverrides);
   /**
+   * ★ 子发射器配置校验接入（2026-12-18，P1 #25 死代码清理）。
+   *
+   * `subEmitterConfig.ts` 此前只在 `_regress/75` 里被直接 import，`index.ts` 从未
+   * 调用 ⇒ 361 行校验器完全没接线（审查 P2）。这里在装配阶段跑一次，把配置错误
+   * 打到控制台；校验本身是纯函数、无副作用，不改变任何运行时行为（P5-b 才真正
+   * 消费 `subEmitters` / `subOnly`）。没有声明两个字段的工程零输出、零开销。
+   */
+  const subEmitterIssues = validateSubEmitters(configs);
+  subEmitterIssues.forEach((w) => {
+    const tag = w.severity === 'error' ? 'error' : 'warn';
+    console[tag](
+      '[subEmitters] %s%s %s: %s',
+      w.mesh,
+      w.index === undefined ? '' : '#' + w.index,
+      w.code,
+      w.message
+    );
+  });
+  /**
    * ★★ **事件表文件**（`assets/events.jsonc`，2026-10-19）—— 事件的**唯一来源**。
    *
    * config 只管环境参数（字幕样式、热区几何、音量…），事件（内置 + 自定义）
@@ -538,10 +558,12 @@ const main = async () => {
   /** 上一帧的 cap（变化时重置累加器，避免把上一档的余量带过来） */
   let lastCapForAccum = 0;
   const spineAssetManager = new threejsSpine.AssetManager(ASSET_PATH);
-  const threeAssetList: { [path: string]: THREE.Texture } = {};
+  const threeAssetList: { [path: string]: THREE.Texture | null } = {};
   const meshUpdateCallbacks: Array<(delta: number) => void> = [];
   /** 粒子系统实例（仅用于探针调试，正式构建里也是空跑一次赋值） */
   const particleAnimators: ParticleAnimator[] = [];
+  /** 骨架动画器实例（2026-12-18：用于页面卸载/dispose 时摘除 document 监听） */
+  const spineAnimators: SpineAnimator[] = [];
   /**
    * **粒子组名 → 实例** 的索引（2026-10-14 新增，`config.actionEffects` 用）。
    *
@@ -567,7 +589,7 @@ const main = async () => {
    * 热区可视化覆盖层：**只在 `touch.showZones = true` 时挂**（默认关）。
    * 只建一次（多骨架时以第一个挂了触摸控制器的为准，本工程只有角色骨架有触摸动画）。
    */
-  let zoneOverlay: TouchZoneOverlay = null;
+  let zoneOverlay: TouchZoneOverlay | null = null;
 
   /**
    * 触摸配置（2026-09-20 起由 `config.json` 的 `touch` 块驱动）。
@@ -741,14 +763,14 @@ const main = async () => {
    */
   const dialogues: DialogueEntry[] = eventsFile.events;
   /** 气泡实例；未启用（`enabled:false`）或没配底图时为 `null` ⇒ 只播动作、不出字幕 */
-  const voiceBubble: VoiceBubble = createVoiceBubble(subtitleCfg);
+  const voiceBubble: VoiceBubble | null = createVoiceBubble(subtitleCfg);
   /**
    * 语音播放器。未启用（`subtitle.audio.enabled:false`）时为 `null` ⇒ 静音播放。
    *
    * ⚠️ 首次打开的问候语音**很可能播不出来**（浏览器自动播放限制，那时还没有用户交互）。
    * 详见 `voicePlayer.ts` 的注释 —— 这是硬限制，不是 bug。
    */
-  const voicePlayer: VoicePlayer = createVoicePlayer(subtitleCfg?.audio);
+  const voicePlayer: VoicePlayer | null = createVoicePlayer(subtitleCfg?.audio);
 
   /**
    * 背景音乐（`config.json` 的 `bgm` 块）。与字幕**平级**，互不依赖
@@ -761,7 +783,7 @@ const main = async () => {
    * ★ **不在这里 `start()`**：等到 `startAutoPlay()`（资源就绪、进入可交互的那一刻）
    *   再起播，避免把"骨架 367 KB + 贴图数 MB"的加载耗时算成"开场就响了"。
    */
-  const bgmPlayer: BgmPlayer = createBgmPlayer(configs.bgm);
+  const bgmPlayer: BgmPlayer | null = createBgmPlayer(configs.bgm);
 
   /**
    * ★ 音频总闸（2026-10-03）：BGM 与角色语音的**唯一**暂停/恢复控制点。
@@ -829,12 +851,24 @@ const main = async () => {
    */
   const animationDurations: { [name: string]: number } = {};
   /** 触摸控制器。装配完成前为 `null`，待机/问候的定时器要判空 */
-  let touchController: TouchController = null;
+  let touchController: TouchController | null = null;
   /**
    * 常驻动作序列控制器（`config.json` 顶层 `idleSequence`）。
    * 未启用时为 `null` ⇒ 角色照旧一直播 idle。
    */
-  let idleSequence: IdleSequenceController = null;
+  let idleSequence: IdleSequenceController | null = null;
+  /**
+   * ★ 页面级生命周期清理句柄（2026-12-18 审查补充）：
+   * `startAutoPlay()` 注册的启动问候定时器、待机 `setInterval`、visibility/focus
+   * 监听与暂停订阅的退订函数都存这里，由 `pagehide` 的 `disposeAll()` 统一释放；
+   * `disposedAll` 同时作为 `render()` 的停止闸门（销毁后不再继续排帧）。
+   */
+  let disposedAll = false;
+  let bootGreetTimer = 0;
+  let standbyTimer = 0;
+  let offPauseSubscription: (() => void) | null = null;
+  let onVisibilityResume: (() => void) | null = null;
+  let onFocusResume: (() => void) | null = null;
   // ★ `settingsUI` 的声明已上移到 `applyWePatch` 之前（TDZ 时序要求），这里不再重复声明
 
   /**
@@ -1825,17 +1859,20 @@ const main = async () => {
      * ⚠️ 反过来说：**缺省（没配 `resumeKinds`）会勾上 `greet`** ⇒ 只要配了问候就一定会挂。
      */
     if (resumeGreetEnabled) {
-      window.setTimeout(() => tryResumeEvent('boot'), greetingDelayMs);
-      document.addEventListener(
-        'visibilitychange',
-        () => {
-          if (!document.hidden) {
-            tryResumeEvent('visible');
-          }
-        },
-        false
-      );
-      window.addEventListener('focus', () => tryResumeEvent('focus'), false);
+      bootGreetTimer = window.setTimeout(() => {
+        bootGreetTimer = 0;
+        tryResumeEvent('boot');
+      }, greetingDelayMs);
+      const onVis = () => {
+        if (!document.hidden) {
+          tryResumeEvent('visible');
+        }
+      };
+      const onFocus = () => tryResumeEvent('focus');
+      onVisibilityResume = onVis;
+      onFocusResume = onFocus;
+      document.addEventListener('visibilitychange', onVis, false);
+      window.addEventListener('focus', onFocus, false);
     }
     /**
      * ★ WE 的暂停/恢复信号（"回到主界面"）。订阅而非直接写 `wpl.setPaused`
@@ -1847,7 +1884,7 @@ const main = async () => {
      *   ⇒ 只要**待机或问候**有一路要用，就得订阅；播不播问候由 `onPauseChange` 内部判。
      */
     if (resumeGreetEnabled || standbyKinds.length) {
-      subscribePause(onPauseChange);
+      offPauseSubscription = subscribePause(onPauseChange);
     }
     /**
      * ★ 判据用 `standbyKinds`（已勾选**且**可用）而不是"配了 `chat` / `standby` 条目"：
@@ -1855,7 +1892,7 @@ const main = async () => {
      *   ⚠️ 反过来说：**缺省（没配 `standbyKinds`）会勾上 `chat`** ⇒ 只要配了闲聊就一定有这个定时器。
      */
     if (standbyKinds.length) {
-      window.setInterval(tickStandby, 1000);
+      standbyTimer = window.setInterval(tickStandby, 1000);
     }
   };
 
@@ -2000,6 +2037,7 @@ const main = async () => {
               meshConfig,
               spineAssetManager
             );
+            spineAnimators.push(spineAnimator);
             // 探针：登记骨架里真实存在的动画名（读运行时数据，不重复解析 .skel）
             const skeletonData = spineAnimator.getSkeletonData();
             const skeletonFile =
@@ -2375,7 +2413,7 @@ const main = async () => {
           case 'texture': {
             const textureAnimator = new TextureAnimator(
               meshConfig,
-              threeAssetList[meshConfig?.textureFileName]
+              threeAssetList[meshConfig?.textureFileName] as THREE.Texture
             );
             meshUpdateCallbacks.push(function (delta: number) {
               textureAnimator.update(delta);
@@ -2394,9 +2432,11 @@ const main = async () => {
              */
             const particleAnimator = new ParticleAnimator(
               meshConfig,
-              threeAssetList[meshConfig?.textureFileName],
+              threeAssetList[meshConfig?.textureFileName] as THREE.Texture,
               meshConfig.maskFileName
-                ? threeAssetList[meshConfig.maskFileName]
+                ? (threeAssetList[
+                    meshConfig.maskFileName
+                  ] as THREE.Texture | null)
                 : null,
               // ★ 只有轿厢组才传姿态模式；其余传 undefined（不干预）
               cabinGroups.indexOf(meshConfig.name) >= 0 ? cabinMode : undefined,
@@ -3019,6 +3059,81 @@ const main = async () => {
           },
         };
       }
+
+      /**
+       * ★★ 统一资源销毁入口（2026-12-18，P1 #25 死代码/泄漏清理）。
+       *
+       * 此前 `audioMaster` / `bgmPlayer` / `voicePlayer` / `voiceBubble` /
+       * `touchController` / `SpineAnimator` 等全部只构造不释放（四个 `dispose()` 在
+       * `src` 内零调用点），靠在页面卸载时由浏览器整体回收。现在在 `pagehide` 时
+       * 按依赖顺序显式销毁：面板 → 控制器/动画 → 音频总闸 → 播放器，并把宿主监听
+       * 摘干净。幂等；`pagehide` 在 reload / 关闭标签 / 导航时都会触发。
+       */
+      const disposeAll = () => {
+        if (disposedAll) {
+          return;
+        }
+        disposedAll = true;
+        // ① 先停掉自动播放入口（定时器 / 监听 / 暂停订阅），避免销毁过程中再回调
+        if (bootGreetTimer) {
+          window.clearTimeout(bootGreetTimer);
+          bootGreetTimer = 0;
+        }
+        if (standbyTimer) {
+          window.clearInterval(standbyTimer);
+          standbyTimer = 0;
+        }
+        if (onVisibilityResume) {
+          document.removeEventListener(
+            'visibilitychange',
+            onVisibilityResume,
+            false
+          );
+          onVisibilityResume = null;
+        }
+        if (onFocusResume) {
+          window.removeEventListener('focus', onFocusResume, false);
+          onFocusResume = null;
+        }
+        if (offPauseSubscription) {
+          offPauseSubscription();
+          offPauseSubscription = null;
+        }
+        // ② 再按依赖顺序销毁各模块
+        settingsUI?.dispose();
+        settingsUI = null;
+        disclaimerUI?.dispose();
+        disclaimerUI = null;
+        archiveUI?.dispose();
+        archiveUI = null;
+        touchController?.dispose();
+        touchController = null;
+        idleSequence?.dispose();
+        idleSequence = null;
+        zoneOverlay?.dispose();
+        zoneOverlay = null;
+        pointerTrail?.dispose();
+        pointerTrail = null;
+        spineAnimators.forEach((a) => a.dispose());
+        spineAnimators.length = 0;
+        audioMaster.dispose();
+        bgmPlayer?.dispose();
+        voicePlayer?.dispose();
+        voiceBubble?.dispose();
+      };
+      /**
+       * ★ 区分「真正卸载」与「进入 back/forward cache」：
+       * `pagehide` 在进入 bfcache 时也会触发（`event.persisted === true`），此时页面只是被
+       * 冻结、恢复到 `pageshow` 后会沿用**同一份**运行时状态 ⇒ 绝不能 dispose，
+       * 否则恢复后渲染循环还在跑、控制器/音频/面板却全是已销毁对象。
+       */
+      const onPageHide = (ev?: PageTransitionEvent) => {
+        if (ev && ev.persisted) {
+          return;
+        }
+        disposeAll();
+      };
+      window.addEventListener('pagehide', onPageHide, false);
     } else {
       requestAnimationFrame(waitLoad);
     }
@@ -3057,6 +3172,10 @@ const main = async () => {
   const resolveBaseCap = (): number => (hasWeFps() ? getWeFps() : maxFpsCfg);
 
   const render = () => {
+    // 已销毁（非 bfcache 卸载）⇒ 不再调度下一帧，也不碰已释放对象
+    if (disposedAll) {
+      return;
+    }
     // ★ 两套时钟，别混：
     //   nowMs   = Date.now()         → 墙钟（动画 delta / 空闲判据 / 探针读数）
     //   nowPerf = performance.now()  → 单调（限帧节流，见 capAccumMs 的注释）
@@ -3145,7 +3264,9 @@ const main = async () => {
     // 冻结时传 0：只重画、不推进（探针测速时用）
     const d = fxFrozen ? 0 : step;
     meshUpdateCallbacks.forEach((callback) => callback(d));
-    Scene.renderer?.render(Scene.scene, Scene.camera);
+    if (Scene.renderer && Scene.scene && Scene.camera) {
+      Scene.renderer.render(Scene.scene, Scene.camera);
+    }
     requestAnimationFrame(render);
   };
 

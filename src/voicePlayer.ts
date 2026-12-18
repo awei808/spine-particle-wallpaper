@@ -282,7 +282,7 @@ export const createVoicePlayer = (
   /** 兜底顺序（已归一）。`[]` = 只用 `voice` 里写的扩展名 */
   const extOrder = normalizeExtOrder(cfg?.extOrder);
 
-  let el: HTMLAudioElement = null;
+  let el: HTMLAudioElement | null = null;
   /** 自动播放被拒只警告一次，避免刷屏 */
   let warnedAutoplay = false;
   /**

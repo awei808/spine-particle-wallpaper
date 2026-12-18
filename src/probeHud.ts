@@ -128,13 +128,6 @@ export const createProbeHud = (visible: boolean, crosshair = true) => {
     el.textContent = lines.join('\n');
   };
 
-  const setVisible = (on: boolean) => {
-    el.style.display = on ? 'block' : 'none';
-    if (!on) {
-      cross.style.display = 'none';
-    }
-  };
-
   /** 上一次 setCross 写下的坐标（避免 mousemove 高频重复写 style） */
   let lastCrossX = NaN;
   let lastCrossY = NaN;
@@ -149,7 +142,11 @@ export const createProbeHud = (visible: boolean, crosshair = true) => {
      * ★ 坐标没变 / 已经显示着 ⇒ 不重复写 style（2026-09-28，同 setLine 的理由）。
      * `mousemove` 触发频率很高，每次写 `left/top` 都会让这个 fixed 元素重新布局。
      */
-    if (cross.style.display === 'block' && screenX === lastCrossX && screenY === lastCrossY) {
+    if (
+      cross.style.display === 'block' &&
+      screenX === lastCrossX &&
+      screenY === lastCrossY
+    ) {
       return;
     }
     lastCrossX = screenX;
@@ -159,9 +156,15 @@ export const createProbeHud = (visible: boolean, crosshair = true) => {
     cross.style.top = screenY + 'px';
   };
 
+  /** 上一次 setOk 写的状态（避免每帧无条件写 style、抵消 setLine 的 diff 优化） */
+  let lastOk: boolean | null = null;
   const setOk = (ok: boolean) => {
+    if (lastOk === ok) {
+      return;
+    }
+    lastOk = ok;
     el.style.borderLeft = uiPx(4) + ' solid ' + (ok ? '#22c55e' : '#ef4444');
   };
 
-  return { setLine, setVisible, setCross, setOk };
+  return { setLine, setCross, setOk };
 };

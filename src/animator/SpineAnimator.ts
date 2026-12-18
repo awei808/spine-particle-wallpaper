@@ -26,21 +26,62 @@ import * as Scene from '@src/initScene';
 export class SpineAnimator {
   private skeletonMesh: threejsSpine.SkeletonMesh;
   private skeletonData: threejsSpine.SkeletonData;
-  private cursorActionAnimationUpdateFunc: (
-    resetBonePosition?: boolean
-  ) => void;
+  private cursorActionAnimationUpdateFunc:
+    | ((resetBonePosition?: boolean) => void)
+    | null;
+  private readonly meshConfig: SpineMeshConfig;
+  private readonly mesh: THREE.Mesh;
+  private readonly meshGeometry: THREE.BufferGeometry;
+  private readonly meshMaterial: THREE.MeshBasicMaterial;
+  private disposed = false;
+
+  /**
+   * document 级 mousedown / mouseup 监听（审查 P2：每实例挂 2 个、此前没有 dispose）。
+   * 存成字段引用，`dispose()` 才能按同一引用摘除。
+   */
+  private readonly onMouseDown = (event: MouseEvent) => {
+    event.preventDefault();
+    // reset previous bone position
+    this.cursorActionAnimationUpdateFunc &&
+      this.cursorActionAnimationUpdateFunc(true);
+    // assign a new bone control function
+    this.cursorActionAnimationUpdateFunc =
+      generateCursorActionAnimationUpdateFunc(
+        this.skeletonMesh,
+        this.meshConfig?.cursorPress,
+        this.skeletonData
+      );
+  };
+
+  private readonly onMouseUp = (event: MouseEvent) => {
+    event.preventDefault();
+    // reset previous bone position
+    this.cursorActionAnimationUpdateFunc &&
+      this.cursorActionAnimationUpdateFunc(true);
+    // assign a new bone control function
+    this.cursorActionAnimationUpdateFunc =
+      generateCursorActionAnimationUpdateFunc(
+        this.skeletonMesh,
+        this.meshConfig?.cursorFollow,
+        this.skeletonData
+      );
+  };
 
   constructor(
     meshConfig: SpineMeshConfig,
     spineAssetManager: threejsSpine.AssetManager
   ) {
+    this.meshConfig = meshConfig;
     const geometry = new THREE.BoxGeometry(100, 100, 100);
     const material = new THREE.MeshBasicMaterial({
       color: 0x000000,
       opacity: 0,
       alphaTest: 1,
     });
+    this.meshGeometry = geometry;
+    this.meshMaterial = material;
     const mesh = new THREE.Mesh(geometry, material);
+    this.mesh = mesh;
     mesh.position.set(
       meshConfig?.position?.x ?? 0,
       meshConfig?.position?.y ?? 0,
@@ -125,45 +166,16 @@ export class SpineAnimator {
         skeletonData
       );
 
-    document.addEventListener(
-      'mousedown',
-      (event: MouseEvent) => {
-        event.preventDefault();
-        // reset previous bone position
-        this.cursorActionAnimationUpdateFunc &&
-          this.cursorActionAnimationUpdateFunc(true);
-        // assign a new bone control function
-        this.cursorActionAnimationUpdateFunc =
-          generateCursorActionAnimationUpdateFunc(
-            this.skeletonMesh,
-            meshConfig?.cursorPress,
-            skeletonData
-          );
-      },
-      false
-    );
-    document.addEventListener(
-      'mouseup',
-      (event: MouseEvent) => {
-        event.preventDefault();
-        // reset previous bone position
-        this.cursorActionAnimationUpdateFunc &&
-          this.cursorActionAnimationUpdateFunc(true);
-        // assign a new bone control function
-        this.cursorActionAnimationUpdateFunc =
-          generateCursorActionAnimationUpdateFunc(
-            this.skeletonMesh,
-            meshConfig?.cursorFollow,
-            skeletonData
-          );
-      },
-      false
-    );
+    document.addEventListener('mousedown', this.onMouseDown, false);
+    document.addEventListener('mouseup', this.onMouseUp, false);
 
     mesh.add(this.skeletonMesh); // skeletonMesh.parent === mesh
   }
 
   public update = (delta: number) => {
+    if (this.disposed) {
+      return;
+    }
     //#region cursor follow/press calculate new bone position
     this.cursorActionAnimationUpdateFunc &&
       this.cursorActionAnimationUpdateFunc();
@@ -171,6 +183,27 @@ export class SpineAnimator {
 
     // the rest bone animation updates
     this.skeletonMesh.update(delta);
+  };
+
+  /**
+   * 摘除本实例挂在 document 上的 mousedown / mouseup 监听并释放网格。
+   *
+   * ★ 审查 P2：此前每个 SpineAnimator 挂 2 个 document 级监听、类没有 dispose，
+   *   改设置重载/多骨架都会把它们留在 document 上。幂等，可重复调用。
+   */
+  public dispose = (): void => {
+    if (this.disposed) {
+      return;
+    }
+    this.disposed = true;
+    document.removeEventListener('mousedown', this.onMouseDown, false);
+    document.removeEventListener('mouseup', this.onMouseUp, false);
+    this.mesh.remove(this.skeletonMesh);
+    if (this.mesh.parent) {
+      this.mesh.parent.remove(this.mesh);
+    }
+    this.meshGeometry.dispose();
+    this.meshMaterial.dispose();
   };
 
   /** 供探针读取骨架里真实存在的动画名（不重复解析 .skel） */
@@ -282,15 +315,15 @@ export class SpineAnimator {
  */
 const generateCursorActionAnimationUpdateFunc = (
   skeletonMesh: threejsSpine.SkeletonMesh,
-  actionAnimationConfig: ActionAnimation,
+  actionAnimationConfig: ActionAnimation | undefined,
   skeletonData: threejsSpine.SkeletonData
-): ((resetBonePosition?: boolean) => void) => {
+): ((resetBonePosition?: boolean) => void) | null => {
   const TRACK_NUM = 1;
   const cursorBone = actionAnimationConfig?.boneName
     ? skeletonMesh.skeleton.findBone(actionAnimationConfig?.boneName)
     : null;
   if (!actionAnimationConfig?.animationName || !cursorBone || !skeletonMesh) {
-    return;
+    return null;
   }
 
   skeletonMesh?.state.setAnimation(
@@ -308,18 +341,17 @@ const generateCursorActionAnimationUpdateFunc = (
   const actionBoneUpdateCallback = (resetBonePosition?: boolean) => {
     //#region cursor follow animation
     const mainMesh = skeletonMesh.parent;
-    if (mainMesh && cursorBone) {
+    const cam = Scene.camera;
+    if (mainMesh && cursorBone && cam) {
       const cursorPositionInDom = new THREE.Vector3(
         Scene.cursorX,
         Scene.cursorY,
         0
       );
-      let cursoPositionInWorld = cursorPositionInDom.unproject(Scene.camera);
-      cursoPositionInWorld = cursoPositionInWorld
-        .sub(Scene.camera.position)
-        .normalize();
+      let cursoPositionInWorld = cursorPositionInDom.unproject(cam);
+      cursoPositionInWorld = cursoPositionInWorld.sub(cam.position).normalize();
       cursoPositionInWorld = cursoPositionInWorld.multiplyScalar(
-        (mainMesh.position.z - Scene.camera.position.z) / cursoPositionInWorld.z
+        (mainMesh.position.z - cam.position.z) / cursoPositionInWorld.z
       );
 
       const cursoPositionInSpine = cursoPositionInWorld.sub(

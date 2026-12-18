@@ -66,7 +66,10 @@ export class VideoAnimator {
     Scene.scene?.add(videoScreenMesh);
   }
 
-  public update = (delta: number) => {
-    const milliSec = 1000 * delta;
-  };
+  /**
+   * 视频层由 `THREE.VideoTexture` 自己消费 `<video>` 帧，不需要逐帧改状态。
+   * 保留空实现以维持 `meshUpdateCallbacks` 的调用形状；原死代码（把 delta 换算毫秒
+   * 但不使用）已删（审查 P2）。
+   */
+  public update = (_delta: number): void => undefined;
 }

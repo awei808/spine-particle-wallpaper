@@ -549,11 +549,15 @@ export const normalizeZones = (
       isFiniteNum(design.y) &&
       isFiniteNum(design.w) &&
       isFiniteNum(design.h);
+    const rawU0 = z.u0;
+    const rawV0 = z.v0;
+    const rawU1 = z.u1;
+    const rawV1 = z.v1;
     const hasUV =
-      isFiniteNum(z.u0) &&
-      isFiniteNum(z.v0) &&
-      isFiniteNum(z.u1) &&
-      isFiniteNum(z.v1);
+      isFiniteNum(rawU0) &&
+      isFiniteNum(rawV0) &&
+      isFiniteNum(rawU1) &&
+      isFiniteNum(rawV1);
 
     let u0: number;
     let u1: number;
@@ -576,10 +580,11 @@ export const normalizeZones = (
       v0 = p.v0;
       v1 = p.v1;
     } else if (hasUV) {
-      let ru0 = z.u0;
-      let ru1 = z.u1;
-      let rv0 = z.v0;
-      let rv1 = z.v1;
+      // hasUV 已逐个 `isFiniteNum` 校验；这里收窄成 number
+      let ru0 = rawU0 as number;
+      let ru1 = rawU1 as number;
+      let rv0 = rawV0 as number;
+      let rv1 = rawV1 as number;
       /**
        * ★ 端点方向**先修再换算**：负宽矩形进 `fitRectToDesign` 会被 `Math.min/max`
        *   悄悄吞成"看起来正常的反向框"，此时再报 W_ZONE_FLIPPED 就说不清是谁反了。

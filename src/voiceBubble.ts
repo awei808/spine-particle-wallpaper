@@ -212,8 +212,10 @@ const resolveStyle = (cfg?: SubtitleConfig) => ({
   image: (cfg?.skin?.image ?? cfg?.image) as string,
   border: {
     left: cfg?.skin?.border?.left ?? cfg?.border?.left ?? DEFAULT_BORDER.left,
-    bottom: cfg?.skin?.border?.bottom ?? cfg?.border?.bottom ?? DEFAULT_BORDER.bottom,
-    right: cfg?.skin?.border?.right ?? cfg?.border?.right ?? DEFAULT_BORDER.right,
+    bottom:
+      cfg?.skin?.border?.bottom ?? cfg?.border?.bottom ?? DEFAULT_BORDER.bottom,
+    right:
+      cfg?.skin?.border?.right ?? cfg?.border?.right ?? DEFAULT_BORDER.right,
     top: cfg?.skin?.border?.top ?? cfg?.border?.top ?? DEFAULT_BORDER.top,
   },
   /** 暗化层的单层不透明度（**不是**"每层 0.4、叠起来 0.64"） */
@@ -290,9 +292,7 @@ const resolveStyle = (cfg?: SubtitleConfig) => ({
  * @returns 未启用（`enabled:false`）或没配底图时返回 `null` —— 调用方判空即可，
  *          这样"只播动作不出字幕"是一个**配置状态**，不需要在业务代码里分支。
  */
-export const createVoiceBubble = (
-  cfg?: SubtitleConfig
-): VoiceBubble | null => {
+export const createVoiceBubble = (cfg?: SubtitleConfig): VoiceBubble | null => {
   const style = resolveStyle(cfg);
 
   if (cfg?.enabled === false) {
@@ -746,8 +746,9 @@ export const createVoiceBubble = (
        */
       blurLayer.style.backdropFilter = 'blur(' + style.blur.radiusPx + 'px)';
       // Safari / 旧 WebKit 前缀（CEF 用不上，但加上无害）
-      (blurLayer.style as unknown as { webkitBackdropFilter?: string })
-        .webkitBackdropFilter = 'blur(' + style.blur.radiusPx + 'px)';
+      (
+        blurLayer.style as unknown as { webkitBackdropFilter?: string }
+      ).webkitBackdropFilter = 'blur(' + style.blur.radiusPx + 'px)';
       // 圆角与暗化层同源；若配了内缩，则要小一圈，否则四角会与外层错开露缝
       blurLayer.style.borderRadius =
         Math.max(0, (style.radius - style.blur.inset.y) * s) + 'px';
@@ -757,8 +758,7 @@ export const createVoiceBubble = (
     text.style.fontSize = fontPx + 'px';
     text.style.lineHeight = String(style.lineSpacing);
     // ★ 上下 + 左右都给 padding：早期只给左右、上下写死 0 ⇒ 多行文本贴边。
-    text.style.padding =
-      style.paddingY * s + 'px ' + style.paddingX * s + 'px';
+    text.style.padding = style.paddingY * s + 'px ' + style.paddingX * s + 'px';
     // 水平对齐：bottom（字幕条）强制居中，其余按 textAlign
     text.style.textAlign =
       style.position === 'bottom' ? 'center' : style.textAlign;
@@ -874,12 +874,18 @@ export const createVoiceBubble = (
     }
   };
 
+  let disposed = false;
+  let bootRaf = 0;
   const boot = () => {
-    if (!document.body) {
-      // 脚本在 <head> 里执行时 body 还不存在，等下一帧（同 touchZoneOverlay.ts）
-      requestAnimationFrame(boot);
+    if (disposed) {
       return;
     }
+    if (!document.body) {
+      // 脚本在 <head> 里执行时 body 还不存在，等下一帧（同 touchZoneOverlay.ts）
+      bootRaf = requestAnimationFrame(boot);
+      return;
+    }
+    bootRaf = 0;
     document.body.appendChild(container);
   };
   boot();
@@ -889,6 +895,11 @@ export const createVoiceBubble = (
     hide,
     resize,
     dispose: () => {
+      disposed = true;
+      if (bootRaf && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(bootRaf);
+        bootRaf = 0;
+      }
       clearTimers();
       window.removeEventListener('resize', resize, false);
       if (container.parentNode) {

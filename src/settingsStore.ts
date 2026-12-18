@@ -1065,33 +1065,6 @@ export const toBool = (raw: unknown): boolean | undefined => {
   return undefined;
 };
 
-export const toNumber = (raw: unknown): number | undefined => {
-  const v = pickValue(raw);
-  if (typeof v === 'number' && isFinite(v)) {
-    return v;
-  }
-  if (typeof v === 'string' && v.trim() !== '') {
-    const n = Number(v);
-    if (isFinite(n)) {
-      return n;
-    }
-  }
-  return undefined;
-};
-
-/** 宽容的枚举字符串解析：只接受 `allowed` 里的值（大小写不敏感），否则 undefined */
-export const toEnum = <T extends string>(
-  raw: unknown,
-  allowed: readonly T[]
-): T | undefined => {
-  const v = pickValue(raw);
-  if (typeof v !== 'string') {
-    return undefined;
-  }
-  const s = v.trim().toLowerCase();
-  return allowed.find((a) => a.toLowerCase() === s);
-};
-
 /**
  * 把 WE 下发的一批属性翻译成覆盖层补丁。**只认已知的键**，其余忽略。
  *

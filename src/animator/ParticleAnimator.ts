@@ -86,6 +86,56 @@ import * as Scene from '@src/initScene';
 const DEG2RAD = Math.PI / 180;
 
 /**
+ * 四边形（两个三角形）6 个顶点的模块级常量表。
+ *
+ * `buildGeometry` 此前在**最热的内层循环**（每粒子每帧）里新建 4 个数组字面量
+ * （SGA/SGB/qu/qv）⇒ 46 粒子 × 4 × 60fps ≈ 1.1 万次数组分配/秒（审查 P2）。
+ * 数值与顺序与旧写法逐位一致。
+ */
+const QUAD_SX: readonly number[] = [-1, 1, 1, -1, 1, -1];
+const QUAD_SY: readonly number[] = [-1, -1, 1, -1, 1, 1];
+/** 0 = `u0` / 1 = `u1` */
+const QUAD_U: readonly number[] = [0, 1, 1, 0, 1, 0];
+/** 0 = `v0` / 1 = `v1` */
+const QUAD_V: readonly number[] = [0, 0, 1, 0, 1, 1];
+
+/** 丝带一个顶点写入（模块级函数，避免每段新建数组/闭包；字段顺序与原 `tri` 一致） */
+function writeTrailVert(
+  pos: Float32Array,
+  uvs: Float32Array,
+  muvs: Float32Array,
+  als: Float32Array,
+  scs: Float32Array,
+  n: number,
+  vx: number,
+  vy: number,
+  vu: number,
+  vv: number,
+  va: number,
+  cr: number,
+  cg: number,
+  cb: number,
+  ca: number
+): void {
+  const o3 = n * 3;
+  const o2 = n * 2;
+  const o4 = n * 4;
+  pos[o3] = vx;
+  pos[o3 + 1] = vy;
+  pos[o3 + 2] = 0;
+  uvs[o2] = vu;
+  uvs[o2 + 1] = vv;
+  muvs[o2] = vu;
+  muvs[o2 + 1] = vv;
+  als[n] = va;
+  // ★ 丝带分支同样要写 startColor（否则 attribute 留在 0 ⇒ 整条丝带全黑）
+  scs[o4] = cr;
+  scs[o4 + 1] = cg;
+  scs[o4 + 2] = cb;
+  scs[o4 + 3] = ca;
+}
+
+/**
  * curl 数值中心差分的步长。
  *
  * ★ 取值有硬约束：把坐标换算到采样空间后，噪声特征尺度 ≈ 1/frequency = 2.0，
@@ -1093,13 +1143,21 @@ type Particle = {
   /* ── 丝带轨迹（仅 `trail.enabled` 时使用，见 ParticleMeshConfig.trail）── */
 
   /**
-   * 轨迹点，**新的在前**（index 0 = 最新）。
+   * 轨迹点**环形缓冲**（容量 `trail.maxPoints`），逻辑上按「旧 → 新」排列。
+   *
+   * 旧实现用 `unshift({...})`：O(n) 搬移 + 每记一点新建一个对象（审查 P2）。
+   * 现在固定复用槽位对象，`trailHead` 指向最旧点、`trailCount` 是有效点数；
+   * 逻辑下标 `k`（0 = 最旧 … count−1 = 最新）对应 `trail[(trailHead + k) % cap]`。
    *
    * ★ 头端**不**放在这里：渲染时把头端取成粒子**当前**位置（见 `buildGeometry`），
    *   否则丝带会比粒子本身滞后一个 `tstep`，看起来"脱节"。
    *   `t` = 记录时的 `systemTime`，用于按 `trail.lifetime` 淘汰。
    */
   trail: Array<{ x: number; y: number; t: number }>;
+  /** 环形缓冲最旧点所在下标 */
+  trailHead: number;
+  /** 环形缓冲有效点数（0 … `trail.maxPoints`） */
+  trailCount: number;
   /** 实际记点间距（世界单位）—— 由 `speed×lifetime/maxPoints` 与 `minVertexDistance` 取大 */
   tstep: number;
   /** 该条丝带的世界**半**宽 */
@@ -2128,6 +2186,8 @@ export class ParticleAnimator {
       nzRot: 0,
       /* 丝带轨迹：下面按出生速度补齐（见 spawn 末尾） */
       trail: [],
+      trailHead: 0,
+      trailCount: 0,
       tstep: 0,
       thw: 0,
       lx: 0,
@@ -2609,6 +2669,8 @@ export class ParticleAnimator {
       p.lx = p.x;
       p.ly = p.y;
       p.trail = [{ x: p.x, y: p.y, t: this.systemTime }];
+      p.trailHead = 0;
+      p.trailCount = 1;
     }
 
     /**
@@ -2691,16 +2753,18 @@ export class ParticleAnimator {
      *   必须看同一个数值。
      */
     const nextSystemTime = this.systemTime + dt;
-    const settled: Particle[] = [];
-    for (let i = 0; i < this.particles.length; i++) {
-      const p = this.particles[i];
+    // 原地压缩（不每帧新建 settled 数组；审查 P2）
+    const ps = this.particles;
+    let keep = 0;
+    for (let i = 0; i < ps.length; i++) {
+      const p = ps[i];
       p.age = nextSystemTime - p.birthTime;
       if (p.age >= p.life) {
         continue; // 消亡；Unity 里不会原地复活，等下一次发射
       }
-      settled.push(p);
+      ps[keep++] = p;
     }
-    this.particles = settled;
+    ps.length = keep;
 
     // ── 1) 系统时间 + burst ──
     const prevSystemTime = this.systemTime;
@@ -3112,19 +3176,34 @@ export class ParticleAnimator {
        */
       if (this.trailOn) {
         const tp = p.trail;
+        const cap = this.trailMaxPts;
         const dx = p.x - p.lx;
         const dy = p.y - p.ly;
         if (dx * dx + dy * dy >= p.tstep * p.tstep) {
-          tp.unshift({ x: p.x, y: p.y, t: this.systemTime });
+          // 环形缓冲写入：满时覆盖最旧槽（不 unshift/搬移、不每点 new 对象）
+          let slot: number;
+          if (p.trailCount < cap) {
+            slot = (p.trailHead + p.trailCount) % cap;
+            p.trailCount++;
+          } else {
+            slot = p.trailHead;
+            p.trailHead = (p.trailHead + 1) % cap;
+          }
+          const q = tp[slot];
+          if (q) {
+            q.x = p.x;
+            q.y = p.y;
+            q.t = this.systemTime;
+          } else {
+            tp[slot] = { x: p.x, y: p.y, t: this.systemTime };
+          }
           p.lx = p.x;
           p.ly = p.y;
         }
         const cut = this.systemTime - this.trailLife;
-        while (tp.length > 0 && tp[tp.length - 1].t < cut) {
-          tp.pop();
-        }
-        while (tp.length > this.trailMaxPts) {
-          tp.pop();
+        while (p.trailCount > 0 && tp[p.trailHead].t < cut) {
+          p.trailHead = (p.trailHead + 1) % cap;
+          p.trailCount--;
         }
       }
     }
@@ -3330,7 +3409,7 @@ export class ParticleAnimator {
        * ★ 丝带粒子的 `startSize = 0` 是**正常值**（宽度来自 `widthOverTrail`，不是粒子尺寸），
        *   所以 quad 的尺寸守卫对它们必须**放行** —— 否则 `hw = 0` 会把整条效果静默跳过。
        */
-      const useTrail = this.trailOn && p.trail.length >= 1;
+      const useTrail = this.trailOn && p.trailCount >= 1;
       if (!useTrail && (hw <= 0.01 || hh <= 0.01)) {
         continue;
       }
@@ -3354,13 +3433,16 @@ export class ParticleAnimator {
        */
       if (useTrail) {
         const tp = p.trail;
-        const m = tp.length;
+        const m = p.trailCount;
+        const cap = this.trailMaxPts;
+        const head = p.trailHead;
         let prevX = p.x;
         let prevY = p.y;
         let prevA =
           al * alphaAt(this.trailTrailA, 0) * alphaAt(this.trailLifeA, 0);
         for (let k = 0; k < m; k++) {
-          const q = tp[k];
+          // 逻辑顺序：k = 0 最新 … m−1 最旧（环形缓冲逻辑下标 m−1−k）
+          const q = tp[(head + m - 1 - k) % cap];
           let dx = q.x - prevX;
           let dy = q.y - prevY;
           const L = Math.hypot(dx, dy);
@@ -3390,32 +3472,112 @@ export class ParticleAnimator {
           const cy2 = q.y + ny;
           const dx2 = q.x - nx;
           const dy2 = q.y - ny;
-          // 顶点：[x, y, u, v, alpha]；两组三角形 a-b-d / a-d-c
-          const tri = [
-            [ax, ay, uA, 0, prevA],
-            [bx, by, uA, 1, prevA],
-            [dx2, dy2, uB, 1, curA],
-            [ax, ay, uA, 0, prevA],
-            [dx2, dy2, uB, 1, curA],
-            [cx2, cy2, uB, 0, curA],
-          ];
-          for (let t2 = 0; t2 < 6; t2++) {
-            const v = tri[t2];
-            pos[n * 3 + 0] = v[0];
-            pos[n * 3 + 1] = v[1];
-            pos[n * 3 + 2] = 0;
-            uvs[n * 2 + 0] = v[2];
-            uvs[n * 2 + 1] = v[3];
-            muvs[n * 2 + 0] = v[2];
-            muvs[n * 2 + 1] = v[3];
-            als[n] = v[4];
-            // ★ 丝带分支同样要写 startColor（否则 attribute 留在 0 ⇒ 整条丝带全黑）
-            scs[n * 4 + 0] = cr;
-            scs[n * 4 + 1] = cg;
-            scs[n * 4 + 2] = cb;
-            scs[n * 4 + 3] = ca;
-            n++;
-          }
+          /**
+           * 顶点顺序 a-b-d / a-d-c；直接逐顶点写入（不每段新建 `tri` 的 7 个嵌套数组
+           * ——审查 P2）。数值与原 `tri` 表逐项一致。
+           */
+          writeTrailVert(
+            pos,
+            uvs,
+            muvs,
+            als,
+            scs,
+            n++,
+            ax,
+            ay,
+            uA,
+            0,
+            prevA,
+            cr,
+            cg,
+            cb,
+            ca
+          );
+          writeTrailVert(
+            pos,
+            uvs,
+            muvs,
+            als,
+            scs,
+            n++,
+            bx,
+            by,
+            uA,
+            1,
+            prevA,
+            cr,
+            cg,
+            cb,
+            ca
+          );
+          writeTrailVert(
+            pos,
+            uvs,
+            muvs,
+            als,
+            scs,
+            n++,
+            dx2,
+            dy2,
+            uB,
+            1,
+            curA,
+            cr,
+            cg,
+            cb,
+            ca
+          );
+          writeTrailVert(
+            pos,
+            uvs,
+            muvs,
+            als,
+            scs,
+            n++,
+            ax,
+            ay,
+            uA,
+            0,
+            prevA,
+            cr,
+            cg,
+            cb,
+            ca
+          );
+          writeTrailVert(
+            pos,
+            uvs,
+            muvs,
+            als,
+            scs,
+            n++,
+            dx2,
+            dy2,
+            uB,
+            1,
+            curA,
+            cr,
+            cg,
+            cb,
+            ca
+          );
+          writeTrailVert(
+            pos,
+            uvs,
+            muvs,
+            als,
+            scs,
+            n++,
+            cx2,
+            cy2,
+            uB,
+            0,
+            curA,
+            cr,
+            cg,
+            cb,
+            ca
+          );
           prevX = q.x;
           prevY = q.y;
           prevA = curA;
@@ -3704,19 +3866,19 @@ export class ParticleAnimator {
         }
       } else {
         // 两个三角形（每顶点 3 float 位置 + 2+2 float uv + 1 float alpha）
-        // 四个角的符号 × `qu`/`qv` 的顺序**必须严格对应**（旧写法就是这两行常量）
-        const SGA = [-1, 1, 1, -1, 1, -1];
-        const SGB = [-1, -1, 1, -1, 1, 1];
-        const qu = [u0, u1, u1, u0, u1, u0];
-        const qv = [v0, v0, v1, v0, v1, v1];
+        // 四个角的符号 × 象限序**必须严格对应**（常量表在模块顶部，不再每粒子新建）
         for (let q = 0; q < 6; q++) {
-          const lx = SGA[q] * aXX + SGB[q] * aYX + ox;
-          const ly = SGA[q] * aXY + SGB[q] * aYY + oy;
+          const sx = QUAD_SX[q];
+          const sy = QUAD_SY[q];
+          const lx = sx * aXX + sy * aYX + ox;
+          const ly = sx * aXY + sy * aYY + oy;
           pos[n * 3 + 0] = cx + lx * cs - ly * sn;
           pos[n * 3 + 1] = cy + lx * sn + ly * cs;
           pos[n * 3 + 2] = 0;
-          const uu = flipU ? u0 + u1 - qu[q] : qu[q];
-          const vv2 = flipV ? v0 + v1 - qv[q] : qv[q];
+          const qu = QUAD_U[q] ? u1 : u0;
+          const qv = QUAD_V[q] ? v1 : v0;
+          const uu = flipU ? u0 + u1 - qu : qu;
+          const vv2 = flipV ? v0 + v1 - qv : qv;
           uvs[n * 2 + 0] = uu + du;
           uvs[n * 2 + 1] = vv2 + dv;
           // `_mask` 走 `maskUV = in_TEXCOORD0`，**不动**
@@ -3857,7 +4019,7 @@ export class ParticleAnimator {
          * 验收脚本用它判断"丝带是否真的在积累"（应为 2~`trail.maxPoints`，
          * 且 `step()` 里受 `trail.lifetime` 截断）。
          */
-        trailPts: p.trail.length,
+        trailPts: p.trailCount,
         /** 丝带半宽（世界单位）；未启用时为 0 */
         trailHalfWidth: p.thw,
       })),
