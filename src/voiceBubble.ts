@@ -71,6 +71,7 @@
  */
 
 import { DialogueEntry, SubtitleConfig } from './config.type';
+import { designPointToViewport, DesignFit } from './touchZones';
 
 const CONTAINER_ID = 'spine-voice-bubble';
 
@@ -180,18 +181,36 @@ const DEFAULT_CHAR_ANCHOR = { u: 0.7753, v: 0.176 };
  *
  * 独立导出：验证脚本直接调它对账，不必从 DOM 反推。
  */
-export const resolveAnchor = (style: {
-  position: 'game' | 'bottom' | 'custom';
-  anchorU: number;
-  anchorV: number;
-  bottomMargin: number;
-  gameOffset: { x: number; y: number };
-  charAnchor: { u: number; v: number };
-}): { u: number; v: number } => {
+export const resolveAnchor = (
+  style: {
+    position: 'game' | 'bottom' | 'custom';
+    anchorU: number;
+    anchorV: number;
+    bottomMargin: number;
+    gameOffset: { x: number; y: number };
+    charAnchor: { u: number; v: number };
+  },
+  /**
+   * 取景信息（可选）。缺省 / 自适应模式没有 `viewRect` ⇒ 逐位保持旧口径
+   * （charAnchor+gameOffset 换算成**固定视口百分比**）。
+   * 自由取景（关闭自适应）时 `index.ts` 传入带 `viewRect` 的 `DesignFit` ⇒
+   * 角色锚点按设计画布像素投影到**同一套可见范围**（与热区/所有图层对齐）。
+   */
+  fit?: DesignFit
+): { u: number; v: number } => {
   if (style.position === 'game') {
     const vFromBottom = style.charAnchor.v + style.gameOffset.y / GAME_CANVAS.h;
+    const uDesignFrac = style.charAnchor.u + style.gameOffset.x / GAME_CANVAS.w;
+    if (fit && fit.viewRect) {
+      const p = designPointToViewport(
+        uDesignFrac * fit.designW,
+        (1 - vFromBottom) * fit.designH,
+        fit
+      );
+      return { u: p.u, v: p.v };
+    }
     return {
-      u: style.charAnchor.u + style.gameOffset.x / GAME_CANVAS.w,
+      u: uDesignFrac,
       v: 1 - vFromBottom,
     };
   }
@@ -297,7 +316,15 @@ const resolveStyle = (cfg?: SubtitleConfig) => ({
  * @returns 未启用（`enabled:false`）或没配底图时返回 `null` —— 调用方判空即可，
  *          这样"只播动作不出字幕"是一个**配置状态**，不需要在业务代码里分支。
  */
-export const createVoiceBubble = (cfg?: SubtitleConfig): VoiceBubble | null => {
+export const createVoiceBubble = (
+  cfg?: SubtitleConfig,
+  /**
+   * 可选取景提供者：自由取景（关闭自适应）时返回带 `viewRect` 的 `DesignFit`，
+   * 让 `position:'game'` 的字幕锚点跟随同一套取景投影（见 `resolveAnchor`）。
+   * 缺省/返回 undefined ⇒ 保持旧行为（固定视口百分比）。
+   */
+  opts?: { getAnchorFit?: () => DesignFit | undefined }
+): VoiceBubble | null => {
   const style = resolveStyle(cfg);
 
   if (cfg?.enabled === false) {
@@ -660,7 +687,10 @@ export const createVoiceBubble = (cfg?: SubtitleConfig): VoiceBubble | null => {
     // ── 位置（百分比 → 任何窗口比例下都稳定） ──
     // 预设换算放 resize 里（而不是构造时算死）：坐标是百分比，窗口比例变化不影响
     // 归一化值，但集中在这里与其它几何量同源、好排查。
-    const anchor = resolveAnchor(style);
+    const anchor = resolveAnchor(
+      style,
+      opts && opts.getAnchorFit ? opts.getAnchorFit() : undefined
+    );
     frame.style.left = anchor.u * 100 + '%';
     frame.style.bottom = (1 - anchor.v) * 100 + '%';
     frame.style.transform = 'translateX(-50%)';

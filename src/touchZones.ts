@@ -109,6 +109,10 @@
  */
 
 import { TouchZoneConfig } from './config.type';
+import {
+  projectFramePointToViewport,
+  projectFrameRectToViewport,
+} from './frameGeometry';
 
 /**
  * 一个触摸热区。
@@ -180,6 +184,31 @@ export type DesignFit = {
   designW: number;
   /** 设计画幅高（`config.height`）—— `design.y/h` 的分母 */
   designH: number;
+  /**
+   * 自由取景（关闭自适应）时的**当前可见范围**（设计画布像素，原点左上）。
+   *
+   * 只有 `fitAdaptive === false` 时 `index.ts` 才会传；缺省 ⇒ 自适应模式走旧公式
+   * （逐位保持既有行为，`_regress/77/97/102` 的旧 `DesignFit` 构造不需要这个字段）。
+   * 给了它 ⇒ 直接按 `viewRect` 线性投影（与相机渲染同一套 `computeFitView` 结果）。
+   */
+  viewRect?: DesignRect;
+};
+
+/** 把设计画布上一点投影成当前视口的归一化坐标（结果等价于 `designRectToViewport` 的单点版） */
+export const designPointToViewport = (
+  x: number,
+  y: number,
+  f: DesignFit
+): { u: number; v: number } => {
+  if (f.viewRect && f.viewRect.w > 0 && f.viewRect.h > 0) {
+    return projectFramePointToViewport(x, y, f.viewRect);
+  }
+  const kx = (f.halfHD * f.aspectD) / (f.halfH * f.aspect);
+  const ky = f.halfHD / f.halfH;
+  return {
+    u: 0.5 + (x / f.designW - 0.5) * kx,
+    v: 1 - (1 - y / f.designH) * ky,
+  };
 };
 
 /** 把一块设计画幅矩形投影成当前视口的归一化矩形（结果端点已保证 `u0<=u1`、`v0<=v1`） */
@@ -187,6 +216,9 @@ export const designRectToViewport = (
   r: DesignRect,
   f: DesignFit
 ): { u0: number; v0: number; u1: number; v1: number } => {
+  if (f.viewRect && f.viewRect.w > 0 && f.viewRect.h > 0) {
+    return projectFrameRectToViewport(r, f.viewRect);
+  }
   /** 设计画幅 → 设计态归一化 */
   const uA = r.x / f.designW;
   const uB = (r.x + r.w) / f.designW;
