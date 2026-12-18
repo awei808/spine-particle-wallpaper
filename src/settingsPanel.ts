@@ -476,6 +476,11 @@ const BTN_GHOST = [
   'cursor:pointer',
 ].join(';');
 
+/** 「恢复默认」二次确认态：尺寸与 BTN_GHOST 完全一致，只换成警告色 */
+const BTN_RESET_CONFIRM =
+  BTN_GHOST +
+  ';border-color:rgba(255,120,120,0.85);background:rgba(198,58,58,0.28);color:#ffd6d6';
+
 /**
  * 行内小按钮（「恢复本页默认」这类**页内**操作）。
  *
@@ -3231,9 +3236,46 @@ export const createSettingsPanel = (
    * ★ 2026-10-21：底部这一颗连**本机的事件开关**一起清（以前只清设置覆盖层，
    *   "点了恢复默认、事件开关却还是关着的"）。作用范围写在 title 里，
    *   因为按钮旁边没有地方再放一行说明。
+   *
+   * ★ 2026-12-18：加**二次确认**（点一下只进入待确认态，4 秒内再点一次才真正
+   *   清空并重载）。会清掉设置 + 事件开关且立刻重载，误触代价太大。
    */
-  btnReset.title =
+  const RESET_TITLE =
     '清空本机全部设置与事件开关，回到 assets/config.json 与 assets/events.jsonc 的默认值（会立即重载）。';
+  btnReset.title = RESET_TITLE;
+  btnReset.setAttribute('data-wb-confirm', '0');
+  const RESET_CONFIRM_TIMEOUT_MS = 4000;
+  let resetConfirmArmed = false;
+  let resetConfirmTimer = 0;
+  const disarmResetConfirm = (): void => {
+    if (resetConfirmTimer) {
+      window.clearTimeout(resetConfirmTimer);
+      resetConfirmTimer = 0;
+    }
+    if (!resetConfirmArmed) {
+      return;
+    }
+    resetConfirmArmed = false;
+    btnReset.textContent = '恢复默认';
+    btnReset.title = RESET_TITLE;
+    btnReset.style.cssText = BTN_GHOST;
+    btnReset.setAttribute('data-wb-confirm', '0');
+  };
+  const armResetConfirm = (): void => {
+    if (resetConfirmTimer) {
+      window.clearTimeout(resetConfirmTimer);
+    }
+    resetConfirmArmed = true;
+    btnReset.textContent = '再点一次确认';
+    btnReset.title =
+      '再次点击将清空本机全部设置与事件开关，并立即重载页面。';
+    btnReset.style.cssText = BTN_RESET_CONFIRM;
+    btnReset.setAttribute('data-wb-confirm', '1');
+    resetConfirmTimer = window.setTimeout(() => {
+      resetConfirmTimer = 0;
+      disarmResetConfirm();
+    }, RESET_CONFIRM_TIMEOUT_MS);
+  };
 
   /**
    * 渲染"候选动画名" chips。
@@ -3407,6 +3449,10 @@ export const createSettingsPanel = (
    *   面板若还留在屏幕上，**设置面板连关都关不掉**（它没有自己的关闭按钮）。
    */
   const applyVisibility = () => {
+    /** 面板关掉 / 入口列被隐藏时撤销「恢复默认」的待确认态 */
+    if (!open || !cornerVisible) {
+      disarmResetConfirm();
+    }
     corner.style.display = cornerVisible ? 'flex' : 'none';
     const entries = cornerVisible && !collapsed;
     gear.style.display = entries ? 'flex' : 'none';
@@ -3726,6 +3772,11 @@ export const createSettingsPanel = (
     });
   });
   btnReset.addEventListener('click', () => {
+    if (!resetConfirmArmed) {
+      armResetConfirm();
+      return;
+    }
+    disarmResetConfirm();
     options.onReset();
   });
 
@@ -3776,7 +3827,8 @@ export const createSettingsPanel = (
       syncFromDraft();
     },
     dispose: () => {
-      // 先取消未触发的 flash 计时器与拖动监听（审查 P2 泄漏）
+      // 先取消未触发的 flash / 恢复默认确认计时器与拖动监听（审查 P2 泄漏）
+      disarmResetConfirm();
       flashTimers.forEach((id) => window.clearTimeout(id));
       flashTimers.clear();
       panelDisposers.forEach((fn) => fn());

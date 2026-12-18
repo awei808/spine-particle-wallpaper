@@ -27,6 +27,7 @@ export class StubEl {
   declare id: string;
   cssText = '';
   textContent = '';
+  title = '';
   children: StubEl[] = [];
   parentElement: StubEl | null = null;
   attrs: { [k: string]: string } = {};
@@ -156,6 +157,9 @@ export const installDom = (): void => {
     addEventListener: () => undefined,
     removeEventListener: () => undefined,
   };
+  /** 面板会用 `window.setTimeout/clearTimeout`（恢复默认二次确认等）⇒ 给一套数字 id 的替身 */
+  const timerHandles = new Map<number, number>();
+  let timerSeq = 0;
   const win = {
     innerWidth: 1920,
     innerHeight: 1080,
@@ -164,6 +168,22 @@ export const installDom = (): void => {
     requestAnimationFrame: (fn: () => void) => {
       fn();
       return 1;
+    },
+    setTimeout: (fn: () => void, ms?: number): number => {
+      const id = ++timerSeq;
+      const handle = setTimeout(() => {
+        timerHandles.delete(id);
+        fn();
+      }, ms);
+      timerHandles.set(id, handle as unknown as number);
+      return id;
+    },
+    clearTimeout: (id: number): void => {
+      const handle = timerHandles.get(id);
+      if (handle !== undefined) {
+        clearTimeout(handle);
+        timerHandles.delete(id);
+      }
     },
     localStorage: {
       getItem: (k: string) => (k in store ? store[k] : null),
