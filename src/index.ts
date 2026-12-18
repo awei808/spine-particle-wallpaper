@@ -648,7 +648,7 @@ const main = async () => {
     if (!v || !(v.halfH > 0) || !(v.halfHD > 0) || !(dw > 0) || !(dh > 0)) {
       return undefined;
     }
-    return {
+    const fit: DesignFit = {
       halfH: v.halfH,
       halfHD: v.halfHD,
       aspect: v.aspect,
@@ -656,6 +656,15 @@ const main = async () => {
       designW: dw,
       designH: dh,
     };
+    /**
+     * 自由取景（关闭自适应）时把 `calc()` 算出的**当前可见范围**交给热区/字幕锚点：
+     * 两者都按同一个 `viewRect` 线性投影（与相机渲染同一套 `computeFitView`）。
+     * 自适应模式不传 `viewRect` ⇒ 保持旧的 `halfH/halfHD` 公式逐位不变。
+     */
+    if (v.freeFrame) {
+      fit.viewRect = v.viewRect;
+    }
+    return fit;
   };
   const normalizedZones = normalizeZones(touchCfg?.zones, designFitOf());
   const touchZones: TouchZone[] = touchFullscreen
@@ -763,7 +772,13 @@ const main = async () => {
    */
   const dialogues: DialogueEntry[] = eventsFile.events;
   /** 气泡实例；未启用（`enabled:false`）或没配底图时为 `null` ⇒ 只播动作、不出字幕 */
-  const voiceBubble: VoiceBubble | null = createVoiceBubble(subtitleCfg);
+  const voiceBubble: VoiceBubble | null = createVoiceBubble(subtitleCfg, {
+    /**
+     * 字幕锚点与热区共用 `designFitOf()` 的同一套取景投影（自由取景时带 `viewRect`；
+     * 自适应模式无 `viewRect` ⇒ 旧行为不变）。
+     */
+    getAnchorFit: () => designFitOf(),
+  });
   /**
    * 语音播放器。未启用（`subtitle.audio.enabled:false`）时为 `null` ⇒ 静音播放。
    *
@@ -2774,6 +2789,8 @@ const main = async () => {
       settingsUI = createSettingsPanel({
         animations: Object.keys(animationDurations),
         view: readView(configs),
+        /** 自由取景预览/坐标换算用的设计画布尺寸（缺省回落 1700×750） */
+        frameDesign: { width: configs.width, height: configs.height },
         /**
          * ★ 本壁纸的「壁纸独立设置」声明（`config.wallpaperSettings`，详见 `config.type.ts`）。
          *

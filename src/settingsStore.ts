@@ -49,12 +49,19 @@
 import {
   Configs,
   FerrisWheelConfig,
+  FrameFillMode,
+  FrameRect,
   GreetMode,
   IdleSequenceItem,
   TriggerEventKind,
   TriggerPhase,
   TouchFeedbackMode,
 } from './config.type';
+import {
+  DEFAULT_FRAME_DESIGN_SIZE,
+  normalizeFrameRect,
+  sameFrameRect,
+} from './frameGeometry';
 // 只为读"探针当前生效值"的缺省（见 readView）——probe 不反向依赖本模块，无循环
 import { PROBE_OPTS } from './probe';
 // 摊平"新多选 / 待机通道的旧两个布尔"的口径（纯函数，可单测）；dialogue 不反向依赖本模块，无循环
@@ -121,6 +128,24 @@ export type SettingsOverrides = {
    * 切换**需重载**：fov 与垂直锚点 `camY` 在 `initScene` 构造期算一次。
    */
   fitAspect?: 'width' | 'height';
+  /**
+   * 是否启用自适应取景（TODO §1.4 N1，对应 `config.fitAdaptive`）。
+   *
+   * 缺省 **true** = 现有 `fitAspect`（按宽/按高）行为逐位不变；
+   * `false` ⇒ 关闭自适应，按设计画幅/自由取景 `frameRect` 展示。
+   * 改了**需重载**（相机 fov/camY/camX 在 `initScene` 构造期算一次）。
+   */
+  fitAdaptive?: boolean;
+  /**
+   * 关闭自适应后的非设计比例窗口策略（对应 `config.frameFill`，缺省 `'contain'`）：
+   * `'contain'` = 完整显示并留边；`'cover'` = 等比裁切铺满。
+   */
+  frameFill?: FrameFillMode;
+  /**
+   * 自由取景显示矩形（设计画布像素，原点左上；对应 `config.frameRect`）。
+   * `null` = 缺省整张设计画布。仅 `fitAdaptive === false` 时生效。
+   */
+  frameRect?: FrameRect | null;
   /**
    * 摩天轮轿厢姿态角（对应 `config.ferrisWheel.cabinMode`；面板「壁纸独立设置」页）。
    *
@@ -363,6 +388,12 @@ export type SettingsView = {
   voiceVolume: number;
   /** 全屏适配的对齐基准：`height` = 按画幅高（缺省，同游戏取景）/ `width` = 按画幅宽 */
   fitAspect: 'width' | 'height';
+  /** 是否启用自适应取景（缺省 true；false = 按设计画幅/自由取景展示） */
+  fitAdaptive: boolean;
+  /** 关闭自适应后的留边/填充策略（缺省 `'contain'`） */
+  frameFill: FrameFillMode;
+  /** 自由取景矩形（设计 px）；`null` = 缺省整张设计画布 */
+  frameRect: FrameRect | null;
   /** 摩天轮轿厢姿态角：`gravity` = 解包 −15°（随画面重力）/ `game` = 画布对齐 0° */
   cabinMode: 'gravity' | 'game';
   /** 指针（鼠标）拖尾粒子是否开启（对应 `config.pointerTrail.enabled`） */
@@ -686,6 +717,31 @@ export const applyOverrides = (cfg: Configs, o: SettingsOverrides): Configs => {
     out.fitAspect = o.fitAspect;
   }
 
+  /**
+   * 自由取景（TODO §1.4 N1）。只写显式出现的字段 ⇒ 老覆盖层/老 config 的
+   * 默认行为逐位不变（`initScene` 缺省按 `fitAdaptive !== false` 走旧自适应）。
+   */
+  if (o.fitAdaptive !== undefined) {
+    out.fitAdaptive = o.fitAdaptive;
+  }
+  if (o.frameFill !== undefined) {
+    out.frameFill = o.frameFill === 'cover' ? 'cover' : 'contain';
+  }
+  if (o.frameRect !== undefined) {
+    if (o.frameRect === null) {
+      // `null` = 显式回到"整张设计画布"（覆盖 config.json 里可能写的默认矩形）
+      out.frameRect = undefined;
+    } else {
+      const size = designSizeOf(cfg);
+      const normalized = normalizeFrameRect(
+        o.frameRect,
+        size.width,
+        size.height
+      );
+      out.frameRect = normalized ?? undefined;
+    }
+  }
+
   /** 摩天轮轿厢姿态角（「壁纸独立设置」页；2026-10-11 从「画面调整」页挪来） */
   if (o.cabinMode !== undefined) {
     out.ferrisWheel = { ...(cfg.ferrisWheel ?? {}) };
@@ -849,6 +905,18 @@ const parseSequenceItem = (s: string): unknown => {
   return s;
 };
 
+/** config 的设计画布尺寸（缺省回落 1700×750，与面板/测试桩一致） */
+const designSizeOf = (cfg: Configs): { width: number; height: number } => ({
+  width:
+    typeof cfg?.width === 'number' && isFinite(cfg.width) && cfg.width > 0
+      ? cfg.width
+      : DEFAULT_FRAME_DESIGN_SIZE.width,
+  height:
+    typeof cfg?.height === 'number' && isFinite(cfg.height) && cfg.height > 0
+      ? cfg.height
+      : DEFAULT_FRAME_DESIGN_SIZE.height,
+});
+
 /** 从（合并后的）配置读出"当前生效值"给面板渲染 */
 export const readView = (cfg: Configs): SettingsView => ({
   muteAll: cfg.muteAll === true,
@@ -879,6 +947,21 @@ export const readView = (cfg: Configs): SettingsView => ({
    * 否则会出现"面板显示按宽、实际按高渲染"的假象）。
    */
   fitAspect: cfg.fitAspect === 'height' ? 'height' : 'width',
+  /** ★ 缺省 true（= 现有自适应取景，不改变任何现有效果） */
+  fitAdaptive: cfg.fitAdaptive !== false,
+  /** ★ 缺省 `'contain'`（留边完整显示；仅关闭自适应后生效） */
+  frameFill: cfg.frameFill === 'cover' ? 'cover' : 'contain',
+  /**
+   * 自由取景矩形：非法/越界按 `normalizeFrameRect` 夹回画布内；`null` = 整张画布。
+   * 归一化保证面板显示值 == 保存/渲染实际使用的值。
+   */
+  frameRect: (() => {
+    if (cfg.frameRect === undefined || cfg.frameRect === null) {
+      return null;
+    }
+    const size = designSizeOf(cfg);
+    return normalizeFrameRect(cfg.frameRect, size.width, size.height);
+  })(),
   /**
    * ★ 缺省 `gravity`（= 沿用解包 `startRotation` 的 −15°），**不是** `game`。
    *   理由：本壁纸此前的观感就是解包值，改默认等于"升级后画面悄悄变了"；
@@ -1181,6 +1264,10 @@ export const sameView = (a: SettingsView, b: SettingsView): boolean => {
     a.voiceEnabled !== b.voiceEnabled ||
     // ★ 对齐基准也要比：否则"只改了画面调整页的对齐方式"会被判成"没变化"而不重载
     a.fitAspect !== b.fitAspect ||
+    // ★ 自由取景三项（TODO §1.4 N1）同样漏一项就会"改了不重载"
+    a.fitAdaptive !== b.fitAdaptive ||
+    a.frameFill !== b.frameFill ||
+    !sameFrameRect(a.frameRect, b.frameRect) ||
     // ★ 轿厢姿态也要比：否则"只改了壁纸独立设置页"会被判成"没变化"而不重载
     a.cabinMode !== b.cabinMode ||
     // ★ 指针拖尾开关同理：它只改 pointerTrail.enabled，漏比就会"只改这项不重载"

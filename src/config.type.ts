@@ -17,6 +17,16 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
+/**
+ * 设计画布像素坐标系里的矩形（原点左上，单位 = `config.width` × `config.height`）。
+ *
+ * 用于自由取景（TODO §1.4 N1）的显示范围 `frameRect`：始终在设计画布内。
+ */
+export type FrameRect = { x: number; y: number; w: number; h: number };
+
+/** 非设计比例窗口的留边/填充策略：`contain` = 完整显示并留边；`cover` = 等比裁切铺满 */
+export type FrameFillMode = 'contain' | 'cover';
+
 export type Configs = {
   width: number;
   height: number;
@@ -166,6 +176,29 @@ export type Configs = {
    *   的工程显式写 `"height"` 即可（解析只认 `'height'` 这一个例外值，其余一律按宽）。
    */
   fitAspect?: 'width' | 'height';
+  /**
+   * 是否启用自适应取景（TODO §1.4 N1）。缺省 **true** = 现有 `fitAspect`
+   * （按宽/按高）行为，逐位不变。
+   *
+   * `false` ⇒ 关闭 `fitAspect` 自适应：按**设计画幅**（或下方 `frameRect` 选中的
+   * 画布矩形）展示，非设计比例窗口按 `frameFill` 留边/裁切铺满，绝不拉伸变形。
+   * 该字段通常由设置覆盖层 `fitAdaptive` 写入（localStorage `wb.swe.settings.v1`），
+   * `config.json` 也可写一份默认值。
+   */
+  fitAdaptive?: boolean;
+  /**
+   * 关闭自适应后的留边/填充策略（缺省 `'contain'`）。
+   * - `'contain'`：完整显示选中画布矩形，非设计比例窗口在多余一侧留黑边（不透明边条）；
+   * - `'cover'`：保持比例放大铺满窗口，裁掉超出窗口的部分（无黑边）。
+   */
+  frameFill?: FrameFillMode;
+  /**
+   * 自由取景选中的设计画布矩形（左上原点、`config.width × config.height` px）。
+   * 缺省 `undefined` = 整张设计画布 `[0,0,w,h]`。非法值/越界部分由
+   * `frameGeometry.normalizeFrameRect` 归一化+夹回画布内。
+   * **仅在 `fitAdaptive === false` 时生效**。
+   */
+  frameRect?: FrameRect;
   /** 触摸热区配置。缺省 = 启用 + 不显示 + 用 `touch.ts` 的内置兜底区。 */
   touch?: TouchConfig;
   /**

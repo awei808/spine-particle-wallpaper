@@ -2065,6 +2065,10 @@ export class ParticleAnimator {
      * 画幅裁剪（`ParticleMeshConfig.clipToDesignFrame`）：把本系统渲染限制到原游戏
      * 设计画幅在本 z 平面的世界矩形（见 `initScene.designFrame`）。几何顶点是相对
      * `mesh.position` 的本地坐标 ⇒ 把世界矩形平移到 mesh 本地坐标后交给片元 discard。
+     *
+     * ★ 消费的是 `designFrame.rectAtZ(z)` = **原始设计画幅**（固定设计态 fov/camY，
+     *   不随自由取景平移缩放变化）；不是 `designFrame.visibleRectAtZ` 的当前可见范围。
+     *   语义是"还原原游戏可见范围"，自由取景只改变展示哪块画布，不应改写它。
      */
     let clipOn = 0;
     const clipRect = new THREE.Vector4(0, 0, 0, 0);
@@ -2096,7 +2100,8 @@ export class ParticleAnimator {
 
     /**
      * 设计画幅下边界之外的柔和淡出（`ParticleMeshConfig.fadeBelowDesignFrame`）：
-     * 与 `clipToDesignFrame` 共用 `designFrame.rectAtZ(z)`，但只在下边界下方做 alpha
+     * 与 `clipToDesignFrame` 共用 `designFrame.rectAtZ(z)`（**原始设计画幅**下边界，
+     * 不是自由取景的当前可见范围），但只在下边界下方做 alpha
      * 线性淡出（上/左/右/画幅内原样），用于隐藏贴图在设计画幅外自带的硬切边。
      * 范围以 mesh 本地 y 表示：`(x = 开始淡出的 y, y = 淡出到 0 的 y)`。
      */

@@ -18,7 +18,40 @@
  */
 
 import THREE from 'three';
-import { Configs, TextureMeshConfig, VideoMeshConfig } from './config.type';
+import {
+  Configs,
+  FrameFillMode,
+  FrameRect,
+  TextureMeshConfig,
+  VideoMeshConfig,
+} from './config.type';
+import {
+  DEFAULT_FRAME_DESIGN_SIZE,
+  effectiveViewRectOf,
+  fullFrameRect,
+  isFullFrameRect,
+  normalizeFrameRect,
+  panFrameRect,
+  projectFrameRectToViewport,
+  scaleFrameRect,
+  sameFrameRect,
+} from './frameGeometry';
+
+/**
+ * 自由取景的纯几何也从这里 re-export（「走景唯一真源」的一部分）：
+ * 面板/持久化/测试都可以只认 `initScene` 这一处取景口径。
+ */
+export {
+  DEFAULT_FRAME_DESIGN_SIZE,
+  effectiveViewRectOf,
+  fullFrameRect,
+  isFullFrameRect,
+  normalizeFrameRect,
+  panFrameRect,
+  projectFrameRectToViewport,
+  scaleFrameRect,
+  sameFrameRect,
+};
 
 export let scene: THREE.Scene | null = null;
 export let renderer: THREE.WebGLRenderer | null = null;
@@ -45,7 +78,21 @@ export type DesignFrameRect = {
  * 全透明区）。
  */
 export const designFrame = {
+  /**
+   * **原始设计画幅**（`config.width × config.height` 对应的原游戏取景矩形）在
+   * 给定深度 `z` 平面的世界矩形（`z` 为负，取 `|z|`）。
+   *
+   * ★ 这是「原始设计画幅」，**不随自由取景的平移/缩放变化**：
+   *   `clipToDesignFrame` / `fadeBelowDesignFrame` 的语义是"还原原游戏可见范围/
+   *   原游戏画幅下缘"，必须始终用这一份（见 `ParticleAnimator`）。
+   *   要取"当前相机在本帧真正看到的范围"请用 `visibleRectAtZ`。
+   */
   rectAtZ: (_z: number): DesignFrameRect | null => null,
+  /**
+   * **当前可见范围**（当前相机视锥在给定 z 平面的世界矩形切片）。
+   * 随 `fitAspect` / `fitAdaptive` / 自由取景的平移缩放与窗口比例变化。
+   */
+  visibleRectAtZ: (_z: number): DesignFrameRect | null => null,
 };
 
 /**
@@ -110,6 +157,8 @@ type FitResult = {
   aspect: number;
   /** 该视口下应保持的垂直 FOV（度） */
   fov: number;
+  /** `tan(fov/2)`（与 `computeFitView` 同源，供 `visibleRectAtZ` 等使用） */
+  tanHalfFov: number;
   /** 相机 y（垂直锚点补偿） */
   camY: number;
   /**
@@ -123,11 +172,35 @@ type FitResult = {
   halfH: number;
   /** **设计态**（`config.width × config.height` 那个比例）的可见半高，与 `halfH` 同单位 */
   halfHD: number;
+  /** 当前相机 x（自适应模式 = `config.cameraX`；自由取景平移后 = 新相机位置） */
+  camX: number;
   /** 视口真实比例（未夹） */
   a: number;
   /** 视口真实尺寸 */
   rw: number;
   rh: number;
+  /**
+   * 当前**可见范围**（设计画布像素，原点左上，比例恒等于 `a`）。
+   * 自适应模式由相机反推；自由取景模式由 `displayRect` + 留边/填充策略算出。
+   * 热区/字幕锚点在自由取景下按它线性投影（与相机渲染同一套几何）。
+   */
+  viewRect: FrameRect;
+  /** 自由取景时用户选中的显示矩形（设计 px）；自适应模式 = 原始设计画布 */
+  displayRect: FrameRect;
+  /**
+   * `displayRect` 在视口中的归一化矩形（`u0/v0/u1/v1`，0~1，左上原点）。
+   * `contain` 时在 `[0,1]²` 内（外侧是留边）；`cover` 时可能超出 `[0,1]`（被视口裁切）。
+   */
+  contentRect: { u0: number; v0: number; u1: number; v1: number };
+  /** 当前是否处于"关闭自适应/自由取景"模式（`fitAdaptive === false`） */
+  freeFrame: boolean;
+  /** 自由取景生效的留边/填充策略（自适应模式恒 `'contain'`） */
+  frameFill: FrameFillMode;
+  /**
+   * `contain` 留边时被遮住的一侧矩形（视口归一化，0~1）；无留边 / 自适应 / cover = null。
+   * `initScene` 据此渲染不透明边条，避免把边条误判成「露黑」。
+   */
+  letterbox: { u0: number; v0: number; u1: number; v1: number } | null;
   /**
    * 四边**真实露黑**的 CSS px（0 = 该边铺满；`noCover` = 素材里一个覆盖层都没有）。
    *
@@ -254,10 +327,42 @@ export type FitViewMetrics = {
   halfH: number;
   /** 相机 y（把可见窗口下边界钉在底层素材下边界；恒 >= 0） */
   camY: number;
+  /** 相机 x（自适应模式 = `cameraX`；自由取景平移 = 按选中矩形中心换算的相机位置） */
+  camX: number;
   /** 设计态半高（`|base.z|·tanHalfDesign`，热区投影用） */
   halfHD: number;
+  /** 当前可见范围（设计画布像素，比例 = `a`） */
+  viewRect: FrameRect;
+  /** 自由取景显示矩形（设计 px）；自适应模式 = 原始设计画布 */
+  displayRect: FrameRect;
+  /** 显示矩形在视口里的归一化矩形（contain 在 [0,1] 内；cover 可能超出） */
+  contentRect: { u0: number; v0: number; u1: number; v1: number };
+  /** 是否处于关闭自适应 / 自由取景模式 */
+  freeFrame: boolean;
+  /** 生效的留边/填充策略（自适应模式恒 `'contain'`） */
+  frameFill: FrameFillMode;
 };
 
+/**
+ * 自由取景 / 自适应模式共用的取景纯函数（`_regress/113` / `117` 共用）。
+ *
+ * ## 两套模式的单一数据模型
+ *
+ * 设计画布是一块 `designW × designH` 的像素平面（左上原点），原游戏相机把它在
+ * 基准深度上的世界矩形定为 `designFrame.rectAtZ(base.z)`（中心 `cameraX` / `designCamY`，
+ * 半高 `baseDepth·tanHalfDesign`）。任意本帧相机（`camX/camY/tanHalfFov/aspect`）
+ * 在这块设计平面上切出的**可见范围**就是 `viewRect`（设计 px，比例恒 = 视口比例 `a`）：
+ *
+ * - 自适应（`fitAdaptive !== false`，缺省）：完全沿用旧公式计算 `fov / camY / halfH`，
+ *   再反推 `viewRect`（与相机渲染严格同解；旧字段逐位不变）；
+ * - 关闭自适应（`fitAdaptive === false`）：先按留边/填充策略把 `displayRect`
+ *   （`frameRect`，缺省整张画布）映射成 `viewRect`，再由 `viewRect` 反求
+ *   `camX / camY / fov / halfH` —— 所有层、热区、字幕锚点都从同一个 `viewRect` 投影。
+ *
+ * 返回的 `contentRect` 是 `displayRect` 在视口里的归一化矩形：`contain` 时在
+ * `[0,1]²` 内（外侧留边），`cover` 时超出视口（被裁切）。`initScene` 用它对露黑
+ * 检测做目标区域裁剪，并在 `contain` 留边处盖不透明边条。
+ */
 export const computeFitView = (
   base: Pick<FitBase, 'z' | 'bottom'>,
   opts: {
@@ -267,32 +372,132 @@ export const computeFitView = (
     aspectD: number;
     vw: number;
     vh: number;
+    /** 设计画布宽（`config.width`）；缺省按 `aspectD × 1` 补齐（纯单测旧调用不传） */
+    designW?: number;
+    /** 设计画布高（`config.height`）；缺省 1 */
+    designH?: number;
+    /** 缺省 true = 现有 `fitAspect` 行为；false = 关闭自适应（设计画幅/自由取景） */
+    fitAdaptive?: boolean;
+    /** 关闭自适应时的留边/填充策略，缺省 `'contain'` */
+    frameFill?: FrameFillMode;
+    /** 关闭自适应时选中的设计画布矩形，缺省 / 非法 = 整张画布 */
+    frameRect?: FrameRect | null;
+    /** 自适应模式的相机 x / 设计画布中心 x（`config.cameraX`），缺省 0 */
+    cameraX?: number;
   }
 ): FitViewMetrics => {
   const { fitAspect, fovDesign, tanHalfDesign, aspectD, vw, vh } = opts;
   const a = vw / vh;
-  // 水平锁定（`'width'`）：tan(fov/2) = tan(fov_d/2) · aspect_d / aspect_w
-  // 画幅高锁定（`'height'`）：tan(fov/2) 恒定 = tan(fov_d/2)
-  const fov =
-    fitAspect === 'height'
-      ? fovDesign
-      : (2 * Math.atan((tanHalfDesign * aspectD) / a) * 180) / Math.PI;
-  const tanHalfFov = Math.tan((fov * Math.PI) / 360);
-  // 垂直锚点：把可见窗口的下边界钉在底层素材的下边界上（camY 恒 >= 0）
-  // ★ 半高必须用**本帧真实的 fov**。旧 `'width'` 分支写的是 `base.bw/2/aspect` ——
-  //   只有"fov 由铺满层宽度反推"的工程才恰好相等；不等的工程会锚错（差 |base.z|·Δtan）。
-  // ★ `base.z` 由 `computeFitBase` 保证有限（无 texture 层时为设计深度兜底），
-  //   因此 halfH / camY / halfHD 不会出现 Infinity/NaN（P1-7）。
+  const designH =
+    typeof opts.designH === 'number' &&
+    isFinite(opts.designH) &&
+    opts.designH > 0
+      ? opts.designH
+      : 1;
+  const designW =
+    typeof opts.designW === 'number' &&
+    isFinite(opts.designW) &&
+    opts.designW > 0
+      ? opts.designW
+      : aspectD * designH;
+  const freeFrame = opts.fitAdaptive === false;
+  const frameFill: FrameFillMode =
+    opts.frameFill === 'cover' ? 'cover' : 'contain';
+  const designCenterX =
+    typeof opts.cameraX === 'number' && isFinite(opts.cameraX)
+      ? opts.cameraX
+      : 0;
   const baseDepth = Math.abs(base.z);
-  const halfH = baseDepth * tanHalfFov;
-  const camY = halfH + base.bottom > 0 ? halfH + base.bottom : 0;
+  const designHalfH = baseDepth * tanHalfDesign;
+  const designCamY =
+    designHalfH + base.bottom > 0 ? designHalfH + base.bottom : 0;
+  /** 设计画布 1 像素 = 基准深度平面上的世界单位数（x/y 同一套均匀缩放） */
+  const pxWorld = designH > 0 ? (2 * designHalfH) / designH : 1;
+
+  let fov: number;
+  let tanHalfFov: number;
+  let halfH: number;
+  let camY: number;
+  let camX: number;
+  let viewRect: FrameRect;
+  let displayRect: FrameRect;
+
+  if (!freeFrame) {
+    // ── 自适应：保留旧公式逐位不变 ──
+    // 水平锁定（`'width'`）：tan(fov/2) = tan(fov_d/2) · aspect_d / aspect_w
+    // 画幅高锁定（`'height'`）：tan(fov/2) 恒定 = tan(fov_d/2)
+    fov =
+      fitAspect === 'height'
+        ? fovDesign
+        : (2 * Math.atan((tanHalfDesign * aspectD) / a) * 180) / Math.PI;
+    tanHalfFov = Math.tan((fov * Math.PI) / 360);
+    // 垂直锚点：把可见窗口的下边界钉在底层素材的下边界上（camY 恒 >= 0）
+    halfH = baseDepth * tanHalfFov;
+    camY = halfH + base.bottom > 0 ? halfH + base.bottom : 0;
+    camX = designCenterX;
+    displayRect = fullFrameRect(designW, designH);
+    // 由相机反推可见范围（与相机渲染严格同解；含 camY 被 0 钳住的情况）
+    if (pxWorld > 0 && isFinite(pxWorld)) {
+      const viewW = (2 * halfH * a) / pxWorld;
+      const viewH = (2 * halfH) / pxWorld;
+      const centerX = designW / 2 + (camX - designCenterX) / pxWorld;
+      const centerY = designH / 2 - (camY - designCamY) / pxWorld;
+      viewRect = {
+        x: centerX - viewW / 2,
+        y: centerY - viewH / 2,
+        w: viewW,
+        h: viewH,
+      };
+    } else {
+      viewRect = fullFrameRect(designW, designH);
+    }
+  } else {
+    // ── 关闭自适应：按设计画幅 / 自由取景矩形 + 留边或填充策略 ──
+    displayRect =
+      normalizeFrameRect(opts.frameRect, designW, designH) ??
+      fullFrameRect(designW, designH);
+    viewRect = effectiveViewRectOf(displayRect, frameFill, a);
+    const vcx = viewRect.x + viewRect.w / 2;
+    const vcy = viewRect.y + viewRect.h / 2;
+    camX = designCenterX + (vcx - designW / 2) * pxWorld;
+    camY = designCamY + (designH / 2 - vcy) * pxWorld;
+    tanHalfFov = tanHalfDesign * (viewRect.h / designH);
+    fov = (2 * Math.atan(tanHalfFov) * 180) / Math.PI;
+    halfH = baseDepth * tanHalfFov;
+  }
+
   return {
     a,
     fov,
     tanHalfFov,
     halfH,
     camY,
+    camX,
     halfHD: baseDepth * tanHalfDesign,
+    viewRect,
+    displayRect,
+    contentRect: projectFrameRectToViewport(displayRect, viewRect),
+    freeFrame,
+    frameFill,
+  };
+};
+
+/**
+ * 当前相机在深度 `z` 平面的可见世界矩形（= `designFrame.visibleRectAtZ` 的纯实现）。
+ * 与原始设计画幅（`designFrame.rectAtZ`：设计态 fov + 设计垂直锚点）区分开：
+ * 后者不随自由取景/窗口比例变化，前者是"本帧相机真正切到的范围"。
+ */
+export const computeVisibleRectAtZ = (
+  view: Pick<FitViewMetrics, 'camX' | 'camY' | 'tanHalfFov' | 'a'>,
+  z: number
+): DesignFrameRect => {
+  const halfH = Math.abs(z) * view.tanHalfFov;
+  const halfW = halfH * view.a;
+  return {
+    left: view.camX - halfW,
+    right: view.camX + halfW,
+    bottom: view.camY - halfH,
+    top: view.camY + halfH,
   };
 };
 
@@ -405,22 +610,31 @@ export const initScene = (configs: Configs) => {
      * 相机是透视的，不同 `z` 的层要用**自己那一层**的换算系数：同一个世界宽度 `w` 放在更深的
      * `|z|` 上，屏幕覆盖反而**更小** ⇒ x 除以 `|z|·tan(fov/2)·aspect`、y 除以 `|z|·tan(fov/2)`。
      */
-    /** 相机水平位置 —— 可见范围以它为中心 */
-    const camX = configs.cameraX ?? 0;
+    /** 相机水平位置（原始设计画布中心；也是自适应模式的相机位置） */
+    const designCamX = configs.cameraX ?? 0;
     /** 设计视口比例（`'width'` 基准的水平锁定要用它） */
     const aspectD = w0 / h0;
+    /** 关闭自适应（自由取景）开关与留边/填充策略（缺省 = 现有自适应行为） */
+    const fitAdaptive = configs.fitAdaptive !== false;
+    const frameFillCfg: FrameFillMode =
+      configs.frameFill === 'cover' ? 'cover' : 'contain';
 
     /**
      * 逐边算露黑，返回 **CSS px**（0 = 该边铺满）。
      *
-     * 屏幕归一化坐标（NDC）：右/上 = `+1`，左/下 = `−1`。某边露黑 ⇔ 覆盖并集没够到那条边：
-     * 左缺口 `= covL − (−1)`、右缺口 `= 1 − covR`、下缺口 `= covB − (−1)`、上缺口 `= 1 − covT`。
+     * 屏幕归一化坐标（NDC）：右/上 = `+1`，左/下 = `−1`。某边露黑 ⇔ 覆盖并集没够到目标矩形：
+     * 左缺口 `= covL − targetL`、右缺口 `= targetR − covR`、下缺口 `= covB − targetB`、
+     * 上缺口 `= targetT − covT`。自适应 / cover 的目标是整屏 `[-1,1]²`；
+     * contain 留边的目标是 **contentRect**（`displayRect` 在屏幕上的实际展示区），
+     * 这样留边不会被误报成露黑，同时展示区内的真实覆盖不足仍会报出来。
      */
     const detectLeak = (
       vw: number,
       vh: number,
       tanHalfFov: number,
-      camY: number
+      camY: number,
+      camXActual: number,
+      target: { l: number; r: number; b: number; t: number }
     ) => {
       let covL = Infinity;
       let covR = -Infinity;
@@ -435,8 +649,8 @@ export const initScene = (configs: Configs) => {
           }
           const kx = 1 / (d * tanHalfFov * (vw / vh));
           const ky = 1 / (d * tanHalfFov);
-          const l = (L.x - L.w / 2 - camX) * kx;
-          const r = (L.x + L.w / 2 - camX) * kx;
+          const l = (L.x - L.w / 2 - camXActual) * kx;
+          const r = (L.x + L.w / 2 - camXActual) * kx;
           const b = (L.y - L.h / 2 - camY) * ky;
           const t = (L.y + L.h / 2 - camY) * ky;
           if (l < covL) {
@@ -458,12 +672,12 @@ export const initScene = (configs: Configs) => {
         gap > 0 ? (gap * side) / 2 : 0;
       return {
         noCover: base.cov.length === 0,
-        // ★ 左边/下边的缺口是 `cov − (−1) = cov + 1`（写反成 `−1 − cov` 会把"覆盖超出屏幕"
+        // ★ 左边/下边的缺口是 `cov − target`（写反成 `target − cov` 会把"覆盖超出屏幕"
         //   误判成"没铺到" —— 2026-10-10 踩过，dev config @1.20 因此假报"左 129px"）
-        left: isFinite(covL) ? toPx(covL + 1, vw) : 0,
-        right: isFinite(covR) ? toPx(1 - covR, vw) : 0,
-        bottom: isFinite(covB) ? toPx(covB + 1, vh) : 0,
-        top: isFinite(covT) ? toPx(1 - covT, vh) : 0,
+        left: isFinite(covL) ? toPx(covL - target.l, vw) : 0,
+        right: isFinite(covR) ? toPx(target.r - covR, vw) : 0,
+        bottom: isFinite(covB) ? toPx(covB - target.b, vh) : 0,
+        top: isFinite(covT) ? toPx(target.t - covT, vh) : 0,
       };
     };
 
@@ -492,9 +706,47 @@ export const initScene = (configs: Configs) => {
         aspectD,
         vw,
         vh,
+        designW: w0,
+        designH: h0,
+        fitAdaptive,
+        frameFill: frameFillCfg,
+        frameRect: configs.frameRect ?? null,
+        cameraX: designCamX,
       });
 
-      const leak = detectLeak(vw, vh, view.tanHalfFov, view.camY);
+      /**
+       * `contain` 留边：`displayRect` 落在视口中央子矩形 `contentRect` 内，
+       * 外侧是不透明边条而非「露黑」⇒ 露黑检测的目标收缩到 `contentRect`。
+       * `cover` 时 `contentRect` 超出 `[0,1]`（视口就是被裁切后的展示区），
+       * 仍按整屏 `[-1,1]²` 判定。
+       */
+      const clampUnit = (n: number): number => (n < 0 ? 0 : n > 1 ? 1 : n);
+      let leakTarget = { l: -1, r: 1, b: -1, t: 1 };
+      let letterbox: FitResult['letterbox'] = null;
+      if (view.freeFrame && view.frameFill === 'contain') {
+        const cr = view.contentRect;
+        const u0 = clampUnit(cr.u0);
+        const u1 = clampUnit(cr.u1);
+        const v0 = clampUnit(cr.v0);
+        const v1 = clampUnit(cr.v1);
+        leakTarget = {
+          l: u0 * 2 - 1,
+          r: u1 * 2 - 1,
+          b: 1 - v1 * 2,
+          t: 1 - v0 * 2,
+        };
+        if (u1 - u0 < 1 - 1e-6 || v1 - v0 < 1 - 1e-6) {
+          letterbox = { u0, v0, u1, v1 };
+        }
+      }
+      const leak = detectLeak(
+        vw,
+        vh,
+        view.tanHalfFov,
+        view.camY,
+        view.camX,
+        leakTarget
+      );
 
       return {
         dpr: resolveDpr(configs.dpr),
@@ -503,12 +755,20 @@ export const initScene = (configs: Configs) => {
         h: vh,
         aspect: view.a,
         fov: view.fov,
+        tanHalfFov: view.tanHalfFov,
         camY: view.camY,
+        camX: view.camX,
         halfH: view.halfH,
         halfHD: view.halfHD,
         a: view.a,
         rw: vw,
         rh: vh,
+        viewRect: view.viewRect,
+        displayRect: view.displayRect,
+        contentRect: view.contentRect,
+        freeFrame: view.freeFrame,
+        frameFill: view.frameFill,
+        letterbox,
         leak,
         bad:
           leak.noCover ||
@@ -582,6 +842,8 @@ export const initScene = (configs: Configs) => {
        */
       const reason = v.leak.noCover
         ? '素材里没有任何带尺寸的贴图层 / 视频层 —— 整屏都会是底色。'
+        : v.freeFrame
+        ? '自由取景选中的画布矩形内，图层覆盖不足（留边策略下只检查选中展示区，边条不算露黑）。'
         : '图层覆盖不到本帧的可见范围（' +
           (fitAspect === 'height'
             ? '按高：可见高恒定，可见宽随视口比例变宽'
@@ -649,17 +911,25 @@ export const initScene = (configs: Configs) => {
       const halfH = Math.abs(z) * tanHalfDesign;
       const halfW = halfH * aspectD;
       return {
-        left: camX - halfW,
-        right: camX + halfW,
+        left: designCamX - halfW,
+        right: designCamX + halfW,
         bottom: designCamY - halfH,
         top: designCamY + halfH,
       };
     };
 
-    return { calc, warn, designFrameRectAtZ };
+    /**
+     * 当前相机在实际 z 平面的可见范围（与原始设计画幅区分；`calc()` 是唯一真相）。
+     * 每次调用取 `calc()`，因此 resize 后立即反映新的窗口比例/fov（不缓存旧帧）。
+     */
+    const visibleRectAtZ = (z: number): DesignFrameRect =>
+      computeVisibleRectAtZ(calc(), z);
+
+    return { calc, warn, designFrameRectAtZ, visibleRectAtZ };
   })();
 
   designFrame.rectAtZ = fit.designFrameRectAtZ;
+  designFrame.visibleRectAtZ = fit.visibleRectAtZ;
 
   const fit0 = fit.calc();
   //#endregion
@@ -671,7 +941,7 @@ export const initScene = (configs: Configs) => {
   // Create a basic perspective camera
   // ★ FOV / aspect / 相机偏移全部由上面的适配模块给出，缺省值保持模板原行为。
   camera = new THREE.PerspectiveCamera(fit0.fov, fit0.w / fit0.h, 1, 5000);
-  camera.position.x = configs.cameraX ?? 0;
+  camera.position.x = fit0.camX;
   camera.position.y = fit0.camY;
   camera.position.z = 0;
   // Create a renderer with Antialiasing
@@ -702,6 +972,91 @@ export const initScene = (configs: Configs) => {
   // Append Renderer to DOM
   const canvasElement = renderer.domElement;
   document.body.appendChild(canvasElement);
+  //#endregion
+
+  //#region 自由取景留边（contain 策略的显式边条）
+  /**
+   * `contain` 时 `displayRect` 等比完整显示、居中落在视口子矩形里；外侧由这里盖
+   * **不透明边条**（`#000`），它由 `FitResult.letterbox` 精确给出，属于明确留边
+   * 而不是意外露黑。自适应 / `cover` 时整块隐藏；`letterbox === null` 也隐藏。
+   * 样式与 `#__fitErr` 同口径：fixed + 高 z-index；`pointer-events:none` 不吃点击。
+   */
+  type FitBars = {
+    wrap: HTMLDivElement;
+    top: HTMLDivElement;
+    bottom: HTMLDivElement;
+    left: HTMLDivElement;
+    right: HTMLDivElement;
+  };
+  let fitBars: FitBars | null = null;
+  const ensureFitBars = (): FitBars => {
+    if (fitBars) {
+      return fitBars;
+    }
+    const wrap = document.createElement('div');
+    wrap.id = '__fitBars';
+    wrap.style.cssText = [
+      'position:fixed',
+      'left:0',
+      'top:0',
+      'right:0',
+      'bottom:0',
+      'z-index:1',
+      'display:none',
+      'pointer-events:none',
+    ].join(';');
+    const make = (id: string): HTMLDivElement => {
+      const b = document.createElement('div');
+      b.id = id;
+      b.style.cssText =
+        'position:absolute;background:#000000;pointer-events:none';
+      wrap.appendChild(b);
+      return b;
+    };
+    fitBars = {
+      wrap,
+      top: make('__fitBarTop'),
+      bottom: make('__fitBarBottom'),
+      left: make('__fitBarLeft'),
+      right: make('__fitBarRight'),
+    };
+    document.body.appendChild(wrap);
+    return fitBars;
+  };
+  const syncLetterbox = (v: FitResult) => {
+    if (typeof document === 'undefined' || !document.body) {
+      return;
+    }
+    if (!v.letterbox) {
+      if (fitBars) {
+        fitBars.wrap.style.display = 'none';
+      }
+      return;
+    }
+    const b = ensureFitBars();
+    const lb = v.letterbox;
+    const pct = (n: number): string => (Math.max(0, n) * 100).toFixed(4) + '%';
+    b.wrap.style.display = 'block';
+    b.top.style.left = '0';
+    b.top.style.top = '0';
+    b.top.style.right = '0';
+    b.top.style.width = '';
+    b.top.style.height = pct(lb.v0);
+    b.bottom.style.left = '0';
+    b.bottom.style.bottom = '0';
+    b.bottom.style.right = '0';
+    b.bottom.style.width = '';
+    b.bottom.style.height = pct(1 - lb.v1);
+    b.left.style.left = '0';
+    b.left.style.top = pct(lb.v0);
+    b.left.style.height = pct(lb.v1 - lb.v0);
+    b.left.style.width = pct(lb.u0);
+    b.right.style.right = '0';
+    b.right.style.top = pct(lb.v0);
+    b.right.style.height = pct(lb.v1 - lb.v0);
+    b.right.style.width = pct(1 - lb.u1);
+  };
+  syncLetterbox(fit0);
   //#endregion
 
   //#region event register
@@ -740,12 +1095,14 @@ export const initScene = (configs: Configs) => {
     pendingFit = null;
     cam.aspect = v.w / v.h;
     cam.fov = v.fov;
+    cam.position.x = v.camX;
     cam.position.y = v.camY;
     cam.updateProjectionMatrix();
     // dpr 一并刷新：`"auto"` 下屏幕 DPI 变化（如跨屏）时，setSize 会沿用旧倍率
     ren.setPixelRatio(v.dpr);
     ren.setSize(v.w, v.h);
     fit.warn(v);
+    syncLetterbox(v);
     return true;
   }
 
@@ -776,6 +1133,7 @@ export const initScene = (configs: Configs) => {
     calc: fit.calc,
     warn: fit.warn,
     designFrameRectAtZ: fit.designFrameRectAtZ,
+    visibleRectAtZ: fit.visibleRectAtZ,
     applyPendingResize,
     hasPendingResize: () => pendingFit !== null,
   };
