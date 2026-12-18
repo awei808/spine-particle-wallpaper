@@ -59,6 +59,7 @@ import {
 } from './config.type';
 import {
   DEFAULT_FRAME_DESIGN_SIZE,
+  isFullFrameRect,
   normalizeFrameRect,
   sameFrameRect,
 } from './frameGeometry';
@@ -738,7 +739,11 @@ export const applyOverrides = (cfg: Configs, o: SettingsOverrides): Configs => {
         size.width,
         size.height
       );
-      out.frameRect = normalized ?? undefined;
+      /** 全幅矩形与 `null` 是同一状态：统一归一成缺省，避免面板/存档两种表示打架 */
+      out.frameRect =
+        normalized && !isFullFrameRect(normalized, size.width, size.height)
+          ? normalized
+          : undefined;
     }
   }
 
@@ -960,7 +965,15 @@ export const readView = (cfg: Configs): SettingsView => ({
       return null;
     }
     const size = designSizeOf(cfg);
-    return normalizeFrameRect(cfg.frameRect, size.width, size.height);
+    const normalized = normalizeFrameRect(
+      cfg.frameRect,
+      size.width,
+      size.height
+    );
+    return normalized &&
+      !isFullFrameRect(normalized, size.width, size.height)
+      ? normalized
+      : null;
   })(),
   /**
    * ★ 缺省 `gravity`（= 沿用解包 `startRotation` 的 −15°），**不是** `game`。

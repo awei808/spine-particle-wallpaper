@@ -1,7 +1,7 @@
-// 回归 117：自由取景（TODO §1.4 N1）—— 关闭 fitAspect 自适应 / 画布矩形平移缩放 / 持久化
+// 回归 118：自由取景（TODO §1.4 N1）—— 关闭 fitAspect 自适应 / 画布矩形平移缩放 / 持久化
 //
 // 跑法（仓库根目录，不需要浏览器）：
-//   npx ts-node --transpile-only _regress/117_回归_自由取景.ts [config.json 路径]
+//   npx ts-node --transpile-only _regress/118_回归_自由取景.ts [config.json 路径]
 //
 // 覆盖：
 //   A. 默认自适应零回归：computeFitView 不传新选项时 fov/halfH/camY/halfHD 与旧公式逐位一致
@@ -833,6 +833,21 @@ console.log('\n── D. 持久化（wb.swe.settings.v1 覆盖层） ──');
   check(
     nullCfg.frameRect === undefined && readView(nullCfg).frameRect === null,
     'D8 覆盖层 frameRect:null 可把 config 默认矩形覆盖回整张画布'
+  );
+
+  const fullCfg = {
+    ...rawCfg,
+    frameRect: { x: 0, y: 0, w: W, h: H },
+  } as Configs;
+  const fullOv = applyOverrides(fullCfg, {
+    frameRect: { x: 0, y: 0, w: W, h: H },
+  });
+  check(
+    fullCfg.frameRect !== undefined &&
+      fullOv.frameRect === undefined &&
+      readView(fullCfg).frameRect === null &&
+      readView(fullOv).frameRect === null,
+    'D9b config/覆盖层里的全幅 frameRect 与 null 归一为同一状态'
   );
 
   /** 恢复默认：清空覆盖层 + RESET_OVERRIDES ⇒ 回到默认自适应 */

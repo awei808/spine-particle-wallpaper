@@ -344,7 +344,7 @@ export type FitViewMetrics = {
 };
 
 /**
- * 自由取景 / 自适应模式共用的取景纯函数（`_regress/113` / `117` 共用）。
+ * 自由取景 / 自适应模式共用的取景纯函数（`_regress/113` / `118` 共用）。
  *
  * ## 两套模式的单一数据模型
  *
@@ -992,6 +992,14 @@ export const initScene = (configs: Configs) => {
   const ensureFitBars = (): FitBars => {
     if (fitBars) {
       return fitBars;
+    }
+    /** 重复初始化（测试/热重载）时先清掉旧的边条容器，避免重复 id/叠层 */
+    const stale =
+      typeof document.getElementById === 'function'
+        ? document.getElementById('__fitBars')
+        : null;
+    if (stale && stale.parentElement) {
+      stale.parentElement.removeChild(stale);
     }
     const wrap = document.createElement('div');
     wrap.id = '__fitBars';
