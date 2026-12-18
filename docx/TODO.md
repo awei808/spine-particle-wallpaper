@@ -1,6 +1,6 @@
 # TODO
 
-> 最后更新：2026-12-17（P1 代码审查缺陷 #12–#22 已修；补记 2026-12 清理后的本地环境）
+> 最后更新：2026-12-18（P1 剩余 #23–#25 已修；代码审查 6 P0 + 14 P1 全部清零）
 > 本文件只回答「下一步做什么」。**已完成的过程记录**（自定义事件系统、事件文件化 A/B/C/D 四批、
 > `weight:0` bug 复盘、事件族 / 恢复默认首批）已整份归档到 `docx/_archive/2026-10/TODO_落地记录_2026-10-21.md`。
 > 设计真相：`PLAN_自定义事件系统_2026-10-18.md`（字段 / 条件 / 调度 / 校验）、`PLAN_事件配置文件_2026-10-19.md`（文件格式）。
@@ -11,15 +11,16 @@
 > 审查报告：`REVIEW_全面代码审查_2026-10-23.md`（6 P0 / 14 P1 / 33 P2）。
 > **P0-1 ~ P0-6 已全部修复**，明细见 §1.9 的落地记录。
 > **P1 中 #12–#22（11 条具体缺陷）已于 2026-12-17 修复**，明细见 §1.11。
-> 下面只留未开工的部分（#23–#25）。
+> **P1 剩余 #23–#25 已于 2026-12-18 完成**（测试脚本/CI、strict、P2 清理），明细见 §1.12。
+> ⇒ **审查报告的 6 P0 + 14 P1 全部清零**；下面只留 P2 里未列入 #25 的边角项（按需再开）。
 
-### 0.1 P1 中等（剩余 3 条：23–25）
+### 0.1 P1 中等（#23–#25 已于 2026-12-18 全部完成）
 
-| # | 项 | 位置 / 现状 |
+| # | 项 | 结果 |
 |---|---|---|
-| 23 | **无 `test` 脚本、无 CI** | `package.json` 没有 `test`；仓库根无任何 CI 配置；67 个回归靠手工 `npx ts-node` 跑。且 64/65/67/69 依赖 `dist/bundle.js` ⇒ 测的是**上一次构建产物** |
-| 24 | **`tsconfig` 没开 `strict`** | 无 `strictNullChecks` ⇒ 一批「未判空就取属性」编译期不可见。`scripts/` 与 `_regress/` 也不在 `include` 里。2026-12-17 用 `--strictNullChecks` 试跑约 61 条（多为 `= null` 初始化与 `undefined` 属性访问），仍未开工 |
-| 25 | **其余 P1/P2** | 见审查报告 §「P2 轻微」：死代码（`subEmitterConfig.ts` 361 行完全没接线、4 个 `dispose()` 零调用、`toNumber`/`toEnum`/`setVisible` 零调用）、监听器泄漏（`bgmPlayer.armUnlock` 跨 dispose 未摘除——重复累积已随手补 `unlockArmed` 保护；`settingsPanel` 的 flashTimer/drag 监听、`SpineAnimator` 无 dispose）、以及 `pointerTrail` / `ParticleAnimator` 的每帧分配 |
+| 23 | **无 `test` 脚本、无 CI** | ✅ 新增 `scripts/runRegress.ts` 总入口；`npm test` 先 `npm run build` 再顺序跑全部 `_regress/*_回归_*.ts`（45 个，含 114），不再测旧 bundle；`.github/workflows/ci.yml`（含子模块构建、`npm run typecheck`、`npm test`）。64/65/93 等脚本补齐 events.jsonc 与 demo 素材回退 |
+| 24 | **`tsconfig` 没开 `strict`** | ✅ `"strict": true`；`include` 纳入 `src/` + `scripts/` + `_regress/`；`threejs-spine-3.8-runtime-es6/core/src/*` 路径映射到子模块 build 的 `.d.ts`；全仓 `npx tsc --noEmit` 0 错误（原 61 + scripts/regress 一批判空/联合类型错误已修） |
+| 25 | **其余 P1/P2** | ✅ 死代码：`validateSubEmitters` 接入 `index.ts` 装配期、删 `toNumber`/`toEnum`/`probeHud.setVisible`/`VideoAnimator` 死代码、`pagehide` 统一调 12 个 `dispose()`；泄漏：`bgmPlayer.armUnlock` 摘监听、`settingsPanel` flashTimer/drag 清理、`SpineAnimator`/`touchZoneOverlay`/`touchController` dispose 补齐；每帧分配：`pointerTrail` & `ParticleAnimator` 原地压缩/模块级常量/丝带环形缓冲/空帧不标脏。回归：`_regress/114`（43 条） |
 
 ### 0.2 遗留观察
 
@@ -289,7 +290,89 @@ WE 是 `file://`。工程自己在 `voicePlayer.ts:102-108` 与 `eventValidate.t
 - `bgmPlayer`：`resume()` 的 `play()` 被拒改走统一 `onPlayRejected`（暂停期间延迟起播后再被自动播放策略拒绝时，补挂 `armUnlock` 交互重试，不再永久静音）；`atEnd()` ε 从 50ms 收紧到 1ms 并排除 `loop:true`（距结束不足 50ms 暂停不再丢剩余片段/不误判 ended；循环 BGM 暂停不再跳过 `pause()`）；`pause()` 在 `ended` 但未暂停的异常态仍确保 pause。`voicePlayer.atEnd()` 同口径收紧 ε / 排除 loop，并在 `pause()` 时确保暂停。`_regress/113` B6–B8。
 - 回归加强：`_regress/109` 改为 `looping:false` + 读取**寿命末前一帧的旧粒子**（断言 `age≈19.98s` 且 rot 回到起始角，避免读到同帧替换的新粒子）；`_regress/111` 改为派发真实 `window resize` → 各模块监听 → rAF → fitContent 链路；`_regress/112` A 段补 `manual=true` 随排队动作传到开播载荷（记账见 `105` G 段）；`initScene.calc()` 的取景几何抽成纯函数 `computeFitView()`，`_regress/113` 直接调用生产函数而非重抄公式。
 
-> 未开工的 P1 只剩 #23（`npm test`/CI）、#24（strictNullChecks + `scripts/` 类型检查）、#25（其余 P2 清理），见 §0.1。
+> #23（`npm test`/CI）、#24（strict + `scripts/`/`_regress` 类型检查）、#25（P2 清理）已于 2026-12-18 完成，见 §1.12。
+> 审查报告的 P0 / P1 至此全部清零；§0.1 保留 P2 未列入 #25 的边角项备查。
+
+---
+
+### 1.12 2026-12-18 P1 收尾落地记录（TODO #23–#25 / 审查 P1-13 + P2 清理）
+
+> 验证基线：`npx tsc --noEmit -p tsconfig.json` 0 错误、`npm run build` 成功、`npm test` 全部 45 个 `_回归_` 脚本通过（本机 public 素材与 demo 素材两种回退均绿）。
+
+**#23 `npm test` + CI**
+
+- `package.json` 新增 `"typecheck": "tsc --noEmit -p tsconfig.json"` 与
+  `"test": "npm run build && ts-node --transpile-only scripts/runRegress.ts"` ——
+  **先构建再跑**，避免 65/67/69/75/76 读到的 `dist/bundle.js` 是上一次构建产物。
+- 新增 `scripts/runRegress.ts`：扫 `_regress/*_回归_*.ts` 稳定按编号排序执行，
+  任一非 0 退出即整体失败；素材自动定位（`WK_*` 环境变量 > 本机 `public/assets` >
+  仓库内 tracked `demo/S9_盛夏游乐场/assets`），并固定把 `WK_BUNDLE` 指向本次构建产物。
+- 新增 `.github/workflows/ci.yml`：递归 checkout 子模块 → 根 `npm ci` →
+  `npm ci && npm run build` 子模块（其 `build/` 不入库，且 tsconfig 路径映射的 `.d.ts` 在那里）→
+  `npm run typecheck` → `npm test`（Node 18）。
+- 回归可移植性补齐：`64/65` 在 `subtitle.dialogues` 缺失时从同目录 `events.jsonc` 读；
+  `93` 事件路径支持 `WK_EVENTS` / `WK_CONFIG` 同目录 / `public/assets` / demo 回退，
+  且 D2b 对 `custom:dawn-greet`（仅本机 public 素材有）按实际表内容给期望。
+- `_regress/README.md` 补 114 与新编号（下一可用号 115）。
+
+**#24 `tsconfig` 开启 `strict` + 纳入 scripts / _regress**
+
+- `tsconfig.json`：`"strict": true`；`include` 加入 `./scripts/**/*.ts` 与 `./_regress/**/*.ts`；
+  新增路径映射 `threejs-spine-3.8-runtime-es6/core/src/*` → 子模块 `build/core/src/*`
+  （`_regress` 直接 import 子模块源码子路径，避免把没开 strict 的子模块 `.ts` 拖进检查）。
+- 修完 strict 报出的问题：`bgmPlayer` / `voicePlayer` 的 `el: HTMLAudioElement | null`、
+  `index.ts` 一批模块级/局部可空引用、`initScene` 的 `scene/renderer/camera | null`、
+  `idleSequence` / `touch` 的 `TrackEntry | null`（`listener = null` 显式切回可空类型）、
+  `probe.hud | null`、`touchZones` 的 `isFiniteNum` 收窄（改为先取局部原始值再转 number）、
+  `settingsPanel` 闭包内 `selActionPhase` 改用局部 const、以及 `scripts/migrateEvents.ts` /
+  多处 `_regress` 的判空与夹具类型（`as unknown as`、`!`）。运行行为零改动。
+
+**#25 P2 清理（死代码 / 泄漏 / 每帧分配）**
+
+- 死代码接线：
+  - `index.ts` 装配期调用 `validateSubEmitters(configs)`，校验警告落到控制台
+    （纯函数、无副作用；引擎仍不消费 `subEmitters` 字段 —— P5-b 才接线）；
+    `_regress/75` 的产物边界断言随之改为**包含**校验器字符串。
+  - 删除零调用导出：`settingsStore.toNumber` / `toEnum`、`probeHud.setVisible`；
+    `VideoAnimator.update` 的死代码 `milliSec` 删除；`wePauseSignal` 注释同步。
+  - `index.ts` 新增 `pagehide` 统一销毁 `disposeAll()`：`settingsUI` / `disclaimerUI` /
+    `archiveUI` / `touchController` / `idleSequence` / `zoneOverlay` / `pointerTrail` /
+    `spineAnimators` / `audioMaster` / `bgmPlayer` / `voicePlayer` / `voiceBubble`；
+    `spineAnimators` 数组在装配时收集实例。
+- 监听器 / 定时器泄漏：
+  - `bgmPlayer.dispose()` 摘除 `armUnlock` 挂的 3 个 document 监听并置 `disposed`
+    （之后 `start/pause/resume` 与迟到的 `play()` 拒绝回调不再重挂/起播）。
+  - `settingsPanel`：`bindDrag` 返回清理函数收集进 `panelDisposers`；chip 的 3s
+    `flashTimer` 收集进 `flashTimers`；`dispose()` 统一清掉（拖动途中销毁也摘 5 个捕获监听）。
+  - `SpineAnimator` 新增 `dispose()`（按同引用摘 mousedown/mouseup、移出场景、释网格）；
+    `touchZoneOverlay` / `voiceBubble` 的 boot rAF 在 dispose 时 `cancelAnimationFrame`；
+    `touchController.dispose()` 额外摘掉 `trackEntry.listener`；`touch.ts` 补可空类型。
+- 每帧分配：
+  - `pointerTrail.ts`：`advance` 原地压缩、`prevNdc` 用标量字段、quad 符号表模块级常量、
+    空粒子/零 `drawRange` 早退、仅在 `n > 0` 时标脏并设 `updateRange` 区间上传。
+  - `ParticleAnimator.ts`：寿命结算原地压缩 `particles`；quad 常量表模块级；
+    丝带轨迹改**环形缓冲**（预复用点对象，无 `unshift` O(n) 搬移）并去掉每段 `tri` 嵌套数组
+    （模块级 `writeTrailVert` 直接写顶点）；快照 `trailPts` 改读 `trailCount`。
+- 回归：新增 `_regress/114_回归_清理项与资源释放.ts`（43 条：静态接线断言 + bgm/audioMaster/
+  settingsPanel/触摸排队 dispose 运行时监听计数 + pointerTrail 空帧/区间上传 + 丝带环形缓冲运行时顺序/上限）。
+
+**2026-12-18 二次审查补修（GPT6.1sol 审查发现的 4 条 P2 + 1 条 P3，均已核实并修复）**：
+
+- **`pagehide` vs bfcache（P2）**：`pagehide` 在进入 back/forward cache 时也会触发
+  （`event.persisted === true`），页面只是冻结、恢复后沿用同一份状态 ⇒ 改为只在
+  `persisted === false` 时 `disposeAll()`，避免普通浏览器「后退」后控制器/音频/面板全被销毁却
+  仍在渲染的回归。
+- **排队触摸 TrackEntry.listener 漏摘（P2）**：`touch.ts` 新增 `attachedEntries` 集合记录本控制器
+  挂过 listener 的全部 entry（end/dispose/complete 时移出），`dispose()` 按集合全摘，
+  不再只清 `activeEntry` 一条；排队模式下 track 0 上等待接力的 entry 也不会残留闭包监听。
+  `_regress/114` B5 用假 state 两条动作入队后 dispose 断言两条 `listener === null`。
+- **主 rAF 链未停（P2）**：`disposedAll` 提到 main 作用域并在 `render()` 开头早退（销毁后不再
+  调度下一帧、不碰已释放对象），由 `_regress/114` A11 钉住。
+- **自动播放监听/定时器未释放（P2）**：`startAutoPlay()` 的启动问候 `setTimeout`、待机
+  `setInterval`、visibility/focus 监听与 `subscribePause()` 退订句柄全部保存，`disposeAll()`
+  先清掉它们再销毁模块；`_regress/114` A12 钉住。
+- **回归 A6 断言范围过宽（P3）**：改为只截取 `disposeAll` 函数体检查 11 个 dispose 调用，
+  并把 A5/A7/A10 同步收紧；A5 另断言 `persisted` 跳过。
 
 ---
 

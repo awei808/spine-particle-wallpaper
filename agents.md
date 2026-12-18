@@ -390,17 +390,21 @@ Other config knobs (meshes, layers, `minAspect` / `maxAspect`, `dpr: "auto"`, pa
 
 ## Code conventions
 
-- TypeScript throughout; strict-ish config in `tsconfig.json`.
+- TypeScript throughout; `tsconfig.json` has `"strict": true` and includes `src/`,
+  `scripts/` and `_regress/` — verify with `npm run typecheck`.
 - Run `npm run format` (Prettier) before committing.
 - Do **not** hardcode absolute local paths in scripts — accept `argv[N]`, `env.WK_*`, or
   relative defaults so the tooling is portable.
 
 ## Regression
 
-`_regress/*.ts` are ts-node scripts for headless Chrome + CDP runs. They rely on the probe
-snapshot APIs (`__WB_DIALOGUE__`, `__WB_FX__`) exposed by `src/probe.ts`. Output logs match
-`_regress/_out_*.txt` (gitignored). Use these to verify idle/greet/touch scheduling and
-audio-master edge cases after changes.
+`_regress/*_回归_*.ts` are offline ts-node scripts; run **`npm test`** (= `npm run build`
+then `scripts/runRegress.ts`, 45 scripts, exit-code gated) or one file with
+`npx ts-node --transpile-only _regress/<name>.ts`. CI lives in `.github/workflows/ci.yml`
+(submodule build → `npm run typecheck` → `npm test`). The runner falls back from
+`public/assets` (local-only) to tracked `demo/S9_盛夏游乐场/assets` for CI. Probe-based
+browser runs (`__WB_DIALOGUE__`, `__WB_FX__` in `src/probe.ts`) remain separate manual
+tools.
 
 ## Licensing red lines (do not violate)
 

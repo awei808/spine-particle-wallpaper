@@ -4,7 +4,18 @@
 
 ## 通用跑法
 
-所有脚本都在**仓库根目录**下执行：
+**推荐一次跑全部门禁**（2026-12-18 起，TODO #23）：
+
+```bash
+npm test          # = npm run build && ts-node --transpile-only scripts/runRegress.ts
+npm run typecheck # = tsc --noEmit -p tsconfig.json（strict，覆盖 src / scripts / _regress）
+```
+
+`npm test` 会先构建 `dist/bundle.js`（避免产物断言测到旧 bundle），再按编号顺序执行全部
+`_regress/*_回归_*.ts`；任一脚本退出码非 0 即整体失败。素材自动定位：`WK_CONFIG` / `WK_SKEL`
+环境变量 > 本机 `public/assets` > 仓库内 tracked 的 `demo/S9_盛夏游乐场/assets`（CI 用）。
+
+单跑某个脚本时，所有脚本都在**仓库根目录**下执行：
 
 ```bash
 npx ts-node --transpile-only _regress/<脚本名>.ts [参数...]
@@ -61,6 +72,7 @@ npx ts-node --transpile-only _regress/<脚本名>.ts [参数...]
 | `111_回归_面板缩放与滑块口径.ts` | **无**（DOM 桩 + 真实 `window resize` 监听链：面板/免责/档案 `K_MIN` 触底后全局缩放仍重写 `--wb-ui-s`；滑块格↔读数↔保存值恒等） | — | — |
 | `112_回归_排队动作回调与交接保护.ts` | **无**（动画状态桩：排队项真正开播才回调/计数、dispose 不回调、`manual=true` 随动作传到开播载荷；自动通道交接窗口与序列 gap 让位；`poolOfKind` enabled 判据） | — | — |
 | `113_回归_相机兜底与音频暂停.ts` | **无**（无 texture 层 `computeFitBase` 设计深度兜底 + `computeFitView` 生产取景几何；BGM suspended/ended 与恢复被拒补挂解锁、距结束<50ms/loop 暂停；`audioMaster`/`armPauseSignal` 初始暂停态） | — | — |
+| `114_回归_清理项与资源释放.ts` | **无**（DOM 替身 + 可选 `WK_CONFIG`：静态断言 subEmitter 校验已接线 / 死导出已删 / pagehide 非 bfcache 才 disposeAll 且覆盖 11 个体 / 自动播放句柄释放 / render 停帧闸门；运行时 bgmPlayer/audioMaster/settingsPanel/触摸排队 dispose 摘监听与 flashTimer；pointerTrail 空帧不标脏 + 区间上传；丝带环形缓冲上限与新旧顺序） | `WK_CONFIG`（可选） | `public/assets/config.json` 或 demo S9 |
 
 > ⚠️ **编号先看现状再取号**：`docx/PLAN_自定义事件系统_2026-10-18.md` §10 把自定义事件的
 > S1~S9 排在 **83~88**（77 = 触摸热区、82 = 多格式语音均已落地；78~81 留给并行工作线）。
@@ -68,7 +80,8 @@ npx ts-node --transpile-only _regress/<脚本名>.ts [参数...]
 > **91~105 已用**（91 事件文件 / 92~101 事件兼容与档案 / **102 热区对齐换算** /
 > **103 热区引用共享** / **104 纯台词事件** / **105 手动触发记账**），**106~110 已用**。
 > **111~113 已于 2026-12-17 落地**（P1 缺陷回归：111 面板缩放与滑块口径 / 112 排队动作回调与交接保护 / 113 相机兜底与音频暂停）。
-> 新脚本落地前先 `ls _regress` 确认下一个可用号（**114** 起）。
+> **114 已于 2026-12-18 落地**（#25 P2 清理：死代码接线 / dispose 资源释放 / 每帧分配）。
+> 新脚本落地前先 `ls _regress` 确认下一个可用号（**115** 起）。
 
 例：
 
@@ -105,12 +118,9 @@ npx ts-node --transpile-only _regress/64_回归_触摸通道并池.ts
 | `73`        | **P3「补渲染侧」（2026-10-17）** —— `renderMode` 五档（Billboard 轴对齐 / Stretched **长轴沿速度**（`长度 = \|v\|·velocityScale + lengthScale·size`，含`lengthScale=0 ⇒ 长度 0`）/ Horizontal **正视相机下高度为 0** / Vertical **正视相机下 ≡ Billboard** / Mesh **顶点 × 直径、不归一化** / None **不生成四边形但仍在模拟**）、`alignment=Velocity`（唯一有实感的一档）、`pivot`（**直径倍数**的旋转中心；`[0,0.5]` ⇒ 包围盒中心上移半个直径）、`allowRoll=false`（屏幕自转整体作废）、`flip`（UV 按条目自己的包围盒镜像）、`sortingFudge × fudgeToZ`（只动 `mesh.position.z`）、`min/maxParticleSize`（仅 Billboard 档生效）；Mesh 档在 **缺 mesh / 索引越界** 时静默回退 quad；以及**零回归**（无 `renderer` ≡ 有但全默认）                                                                                                                                                                                                  |
 | `74`        | **P4「UV / Noise 细节」（2026-10-17）** —— UV 的 `timeMode` 三档（Lifetime 现状 / **Speed = 按当前速度静态选帧**（官方 ScriptReference 逐字：慢于下界取首帧、快于上界取末帧）/ **FPS = ⌊年龄 ×fps⌋**，且后两档**不消费** `frameOverTime`/`cycles`）、`startFrame`（帧号、加在帧号上再回绕）、`animationType=1 Single Row` + `rowMode` 三档（Custom / Random 逐粒子抽行 / MeshIndex ≡ 第 0 行）、`flipU/flipV`（★ Unity **已废弃**的同义字段 ⇒ 只作 `renderer.flip` 的回退）；Noise 的 `octaves`/`octaveMultiplier`/`octaveScale`（势场 fBm 叠层，**逐层步长随频率自适应** ⇒ 叠层场仍**无源无汇**，用数值散度判据钉住）、`scrollSpeed`（采样点加 `速度 × 系统时间`）、`sizeAmount`（第 4 路**有界标量场**调制尺寸）、`rotationAmount`（curl 的 z 分量，**度/秒**）、`separateAxes`/`strengthY/Z`（逐轴强度）；以及**零回归**（无新字段 ≡ 有但全默认，含真实产物逐位相同）                                                         |
 | `77`        | **「触摸热区 · 自定义与重叠裁决」（2026-10-17）** —— ① `normalizeZones` 的归一与校验（`E_ZONE_ID_MISSING` / `E_ZONE_ID_DUP` / `E_ZONE_GEOM` / `E_ZONES_NOT_ARRAY`、`W_ZONE_FLIPPED` **端点反向自动交换** / `W_ZONE_DEGENERATE` / `W_ZONE_OUT_OF_VIEW` / `W_ZONE_PRIORITY`，逐条对到 issue code）；② 裁决四判据（`enabled` 过滤 → `priority` **降序** → **面积升序** → 数组下标；含端点含、越界区仍命中、视口尺寸非正、`enabled:false` 让位、三区重叠的完整裁决序）；③ ★ **零回归**：把改动前的旧口径（"数组顺序先命中先返回"）抄回脚本，在同一批数据上做 **11×11 网格逐点比对** —— 单区 / 互不重叠多区 / **真实 `config.json`** 必须 `diff=0`，重叠多区必须 `diff>0` 且恰好 = 9（0.4~0.6 的 3×3，证明规则只在重叠处生效）；④ `touch.ts` 的 `hitTestZones` 已委派到 `src/touchZones.ts`、`describeZoneHit` 文案 |
-| `75`        | **P5-a「Sub Emitters · config 结构」（2026-10-17）** —— ⚠️ **只钉结构契约、不钉渲染**（引擎 P5-b 才接线，三个产物实测 0 个用例）：① **零回归**（现有 config 不含 `subEmitters`/`subOnly` ⇒ 校验器零警告）；② 合法配置与 `effectiveSubEmitterTargets()` 的 父 → 子 映射（含「同一目标被多个父共用」与「链式嵌套」）；③ **9 条 `severity: 'error'`** 逐条（target 缺失 / 找不到 / 自引用、trigger 非法、`collision`·`trigger` 未实现、inherit 非法、probability / instances / instanceMaxNum 越界）；④ **4 条 `severity: 'warn'`** 逐条（`z.mismatch`、`emission.notBurstOnly`（手册逐字：Death/Collision/Trigger/Manual 只能用 burst）、`subOnly.unreferenced`、`cycle` 成环）；⑤ 缺省值（trigger=birth / inherit=[] / probability=1 / instances=4）与 5 个继承位、5 档触发；⑥ 畸形输入不抛异常；⑦ ★ **P5-a 的边界**：`dist/bundle.js` 里**不含**校验器字符串 ⇒ 证明「未接线、对壁纸零影响」（**P5-b 接线后本条应改成反向断言**） |
+| `75`        | **P5-a「Sub Emitters · config 结构」（2026-10-17；2026-12-18 起校验器已接入装配期）** —— ① **零回归**（现有 config 不含 `subEmitters`/`subOnly` ⇒ 校验器零警告）；② 合法配置与 `effectiveSubEmitterTargets()` 的 父 → 子 映射（含「同一目标被多个父共用」与「链式嵌套」）；③ **9 条 `severity: 'error'`** 逐条（target 缺失 / 找不到 / 自引用、trigger 非法、`collision`·`trigger` 未实现、inherit 非法、probability / instances / instanceMaxNum 越界）；④ **4 条 `severity: 'warn'`** 逐条（`z.mismatch`、`emission.notBurstOnly`（手册逐字：Death/Collision/Trigger/Manual 只能用 burst）、`subOnly.unreferenced`、`cycle` 成环）；⑤ 缺省值（trigger=birth / inherit=[] / probability=1 / instances=4）与 5 个继承位、5 档触发；⑥ 畸形输入不抛异常；⑦ **接线状态**：`index.ts` 装配期调用 `validateSubEmitters(configs)`（纯校验），且 `dist/bundle.js` 含校验器字符串 / `[subEmitters]` 日志路径（引擎仍不消费字段，P5-b 才接线） |
 | `82`        | **多格式语音（2026-10-17，TODO 前置条件）** —— ① 纯函数：候选链顺序（原串在先 + extOrder 去重补位）、子目录保留、`extOrder: []` = 只试原扩展名、"非音频后缀不算扩展名"、`normalizeExtOrder` 的去点/小写/丢垃圾/全垃圾退缺省；② 运行时降级链：`NotSupportedError` 与元素 `error` 事件都会降级、`NotAllowedError` / `AbortError` **不**降级（前者是自动播放拦截、后者是我们自己打断）、全链失败静音且每个词干**只 warn 一次**；③ `canPlayType` 探测（判否跳过、**全判否时 fail-safe 照原顺序实测**）；④ 命中记忆（同词干下次先试上次成功的扩展名，且**按播放器实例隔离**）；⑤ 代际保护（连点两条时，上一条**迟到的失败**不得改写正在播的 `src`；`stop()` 后的迟到 `error` 不复活降级）；⑥ 零回归：老 config（无 `extOrder`）第一个候选仍是原串、行为不变                                                                                                                                                                           |
 
 | `102`       | **「热区对齐基准 · 宽 ⇄ 高 换算」（2026-10-22）** —— 用户报"换按宽/按高后热区不动、点手点不中"。① 换算自洽：`fitRectToDesign` / `designRectToFit` 两基准 × 五比例互为逆（误差 <1e-12）；② **设计比例下两基准完全重合** ⇒ `u/v` 等价于 `design` 分数；③ `convertFitRect` = 绕 `(0.5,1)` 的**均匀缩放** `k=(Wd/Hd)/A`（16:9 下 k≈1.275 放大、21:9 下 k≈0.971 缩小），且**换算前后画布位置不变**（"换基准不等于换位置"）；④ 接入 `normalizeZones` 后：同一组 `u/v` 在两种基准下结果**不同**（改前不变）但**同一个画布点都命中**、缺省 `u/v` ≡ 同位置 `design`、比例变了结果跟着变、声明 `aspect` 后 16:9 与 21:9 反投影回**同一块画布**、非法 `fit`/`aspect` 降级为 `W_ZONE_FIT`/`W_ZONE_ASPECT`、端点反向仍先修再换算、不传 `DesignFit` 时保持旧口径透传；⑤ 真实 `config.json`：`hit1` 兜底区在 5 组基准/比例下仍覆盖 `[0,1]²`，`design` 区随基准"更靠右更靠上"（取景放大 1.275×） |
-
-> ⚠️ `65` 的 D 段有一条**早已失配**的断言（找面板文案「旧版「touch 触发 greet 事件」开关打开的效果」，
-> 该短语在 `src/` 里根本不存在、且注释不会进 bundle）⇒ 它会稳定报 1 条 FAIL，与本次改动无关。
 
 退出码 `0` = 全通过，非 `0` = 有失败项。
