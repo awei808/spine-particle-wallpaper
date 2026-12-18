@@ -2211,9 +2211,15 @@ export type VideoMeshConfig = MeshConfig & {
  * 跟游戏包内的 typetree 数值对照（便于回归），换算只有一处乘法。
  */
 export type ParticleMinMax = {
-  /** 0=常量(取 a) 1=曲线(a × keysA) 2=随机两常量(random(a,b)) 3=随机两曲线
-   *  ⚠️ 实测本套数据里 state 1/3 的曲线**关键帧为空**（Unity 把常量存在 a/b 里），
-   *  故空曲线时按常量处理，不能当成 0。 */
+  /**
+   * Unity `ParticleSystemCurveMode`（**2026-12-18 用 Unity 2022.3.62f2 实测纠正**）：
+   *   0 = Constant（取 `a`）
+   *   1 = Curve（`a × keysA(t)`）
+   *   2 = TwoCurves（逐粒子固定随机系数 `mix` 在 `b×keysB(t)` 与 `a×keysA(t)` 间插值）
+   *   3 = TwoConstants（`lerp(a,b,mix)`；出生时或每次求值按粒子抽签）
+   * ⚠️ 旧注释把 2/3 写反（2=随机两常量、3=随机两曲线）且旧实现把两者混为一谈：
+   *   `mode=2` 的 `keysB` 从未被消费（S9 `niao.sizeModule` / S8 `trail01.velocity` 均受影响）。
+   */
   mode: number;
   a: number;
   b: number;
@@ -2349,6 +2355,17 @@ export type ParticleMeshConfig = MeshConfig & {
   nodeRotZ: number;
   /** 本地 +Z 经节点四元数旋转后投影到 XY 并归一化（发射方向）；无分量时给 [0,0] */
   emitDir: [number, number];
+  /**
+   * **可选**：节点的**世界**四元数 `[x, y, z, w]`（Unity `Transform.rotation`）。
+   *
+   * 为什么需要它：`nodeRotZ` + `emitDir` 只记录了本地 X/Z 轴在屏幕上的投影，
+   * 无法区分「本地 Y 也在屏幕内」（纯绕 Z 旋转，S6/S8 的多数粒子）与
+   * 「本地 Y 指向屏幕深度」（S9 `qiqiu`/`niao` 的 `localEuler=(295.996,90,270)`：
+   * 本地 Y→世界 −Z，形状底面圆盘在 Unity 里投影成一条沿本地 X 的线段，而旧 2D 模型
+   * 把它当成屏幕内圆盘）。提供该字段后引擎按真实 3D 投影采样形状与局部速度；
+   * 缺省 ⇒ 沿用旧 `nodeRotZ` 2D 口径（既有 config 逐位不变）。
+   */
+  nodeQuat?: [number, number, number, number];
   /** Unity lengthInSec：系统循环周期。burst 在每周期内按 time 重新触发 */
   cycleSec: number;
   maxNumParticles: number;
@@ -2408,15 +2425,14 @@ export type ParticleMeshConfig = MeshConfig & {
    * "Gravity Modifier: Scales the gravity value set in the Physics window.
    * A value of zero switches gravity off."）。0 ⇒ 关闭。
    *
-   * ★★ 2026-10-13 补上（审计发现的唯一"解包有值、引擎没实现"的字段）：
-   *   蝶语吟花 11 个系统里只有 **`huaban (1)` = 0.05**，其余全 0。
-   *   加速度 = `gravityModifier × Physics.gravity`（默认 (0, −9.81, 0)），
-   *   且本工程 `scalingMode = 0`(Hierarchy) ⇒ 还要乘 transform 的 lossyScale，
-   *   与 `velocity` 同口径（引擎里再乘 `localScale × unitScale`）。
-   *   ⇒ 世界加速度 = `−0.05 × 9.81 × localScale × unitScale` ≈ −15.2 世界单位/s²（向下）。
+   * ★ 2026-12-18 用 Unity 2022.3.62f2 实测纠正：`scalingMode = Hierarchy`（本工程）
+   *   下重力加速度**不随 `localScale` 放大** —— scale=1 与 scale=30 的粒子**世界位移**
+   *   完全相同（1 s 位移 −0.250155；`Particle.velocity` 是 local 值、随 scale 反比缩放，
+   *   恰好抵消）。真正的换算只有 `unitScale`（prefab 单位→引擎世界单位）：
+   *   世界加速度 = `−gravityModifier × 9.81 × unitScale`。
+   *   旧实现多乘了 `localScale`（S6 花瓣 scale=30 ⇒ 重力强 30 倍）。
    *
-   * ⚠️ 假设：`Physics.gravity` 保持 Unity 默认 (0, −9.81, 0)（游戏未改物理设置；
-   *    解包数据里也没有 per-system 的重力矢量可读，只有这个标量倍率）。
+   * ⚠️ 假设：`Physics.gravity` 保持 Unity 默认 (0, −9.81, 0)。
    * 缺省 0 ⇒ **旧 config 零影响**。
    */
   gravityModifier?: number;
@@ -2693,9 +2709,11 @@ export type ParticleMeshConfig = MeshConfig & {
      *   · **曲线**（mode 1，`keysA` 非空）⇒ 值随归一化寿命 t 从 a 走到 a·keysA(1)。
      *     配合 `cycles` 就是"寿命内把整个序列播 cycles 遍"。
      *     **只有 `niao` 是这一支**（4×2 = 8 帧、cycles 5 ⇒ 寿命内播 5 遍）。
-     *   · **常量 / 随机两常量**（mode 0/2，或 mode 1/3 但 keysA 为空）⇒ **值与 t 无关**，
+     *   · **双曲线**（mode 2，`keysA/keysB` 非空）⇒ 逐粒子固定随机系数在
+     *     minCurve/maxCurve 间插值（Unity 2022.3 实测）；
+     *   · **常量 / 随机两常量**（mode 0/3，或 mode 1/2 但曲线为空）⇒ **值与 t 无关**，
      *     粒子出生时取一次、终生不变。**`qiqiu` 是这一支**：
-     *     mode 3 且 keysA 为空 ⇒ 退化成随机两常量 [0, 0.9999] × 2 帧
+     *     mode 3（TwoConstants）且 keysA 为空 ⇒ 随机两常量 [0, 0.9999] × 2 帧
      *     ⇒ 一半气球黄、一半粉，且**不会在空中渐变**。
      *
      * ⚠️ 早先的实现对**所有**节点都套了曲线口径（`floor(pr·cycles·total) % total`），
@@ -2876,7 +2894,9 @@ export type ParticleMeshConfig = MeshConfig & {
      *     半球与整球的 `(x,y)` 分布一致 ⇒ 2D 下位置口径完全相同；**方向 = 径向**
      *     （手册 *"a Sphere emits particles outward in all directions"*）。
      *   `4 Cone`（+ `7 ConeShell`）/ `8 ConeVolume`（+ `9 ConeVolumeShell`）：底面圆盘 + 轴向位移，
-     *     方向为"锥轴 ± (ρ/R)·(angle/2)"（`docx/TODO.md` §2.2/§2.6 的定案）。
+     *     方向发散按 Unity 2022.3 实测：`tan(dev) = tan(angle)·(ρ/ρ_max)`
+     *     （ConeVolume 的 `ρ_max` 是截面半径 `R + t·tan(angle)`；旧实现写 `(ρ/R)·(angle/2)`
+     *     少算了一半最大偏轴角且 ConeVolume 归一化半径用错）。
      *   `5 Box`：盒体体积内均匀，方向 = `emitDir`（本地 +Z）。
      *   `10 Circle`（+ `11 CircleEdge`）：圆盘，方向 = 径向（平面内）。
      *   `12 SingleSidedEdge`：线段（沿本地 X、半长 = `radius`），方向 = 本地 +Y。
@@ -2916,10 +2936,11 @@ export type ParticleMeshConfig = MeshConfig & {
      * 施加顺序严格按 Unity 的 `TRS`（`ShapeModuleUI.OnShapeToolGUI`）：
      * **先各轴缩放 → 再绕 Z 旋转 → 最后加平移**（旧写法把节点旋角折进方位角，
      * 等价于"缩放最外层"，仅在等比时与 `TRS` 同意）。
-     * ⚠ 缺省 / 非正数 ⇒ 1（0 会把发射区压成一条线/一个点 ⇒ 沿用既有守卫）。
+     * ⚠ 缺省 / 非有限 ⇒ 1；**显式 0 保留压扁语义**（Unity 实测：S9 `niao` 的
+     * `m_Scale=(1,0,1)` 把本地 Y 压成 0；旧实现把 0 当 1）。
      *
      * **例外：Box（`type = 5`）**：`boxX/boxY` 是盒体的 x/y **全长**（粒子在这个范围里
-     * 均匀取点）。缺省 0 ⇒ 退化成"点发射"，与旧行为一致。
+     * 均匀取点）。缺省按 Unity 默认 1；显式 0 退化成该轴点发射。
      *
      * **Cone（`4`）/ ConeVolume（`8`）**：半径 = `radius × (boxX, boxY)`
      * （`190_生成S8动作特效.py` 现下发 `radius = 7` + `boxX/boxY = 150`，由引擎乘出 1050；
@@ -2974,7 +2995,12 @@ export type ParticleMeshConfig = MeshConfig & {
   };
   clamp: {
     enabled: boolean;
-    /** ★ 语义：每秒向 magnitude 上限收敛的比例，**不是**每帧乘 (1-dampen) */
+    /**
+     * Unity `LimitVelocityOverLifetimeModule.dampen`。
+     * ★ 2026-12-18 Unity 实测：每秒收敛速率 = `−30·ln(1−dampen)`，即每步乘
+     *   `(1−dampen)^(30·dt)`（dampen=0.01/0.03/0.1/0.3/0.5 全部精确吻合）。
+     *   且钳制对象是**总速度**（含 VelocityOverLifetime / 重力），不是只钳初速。
+     */
     dampen: number;
     magnitude: ParticleMinMax;
     multiplyDragByParticleSize: boolean;
@@ -3111,7 +3137,8 @@ export type ParticleMeshConfig = MeshConfig & {
    *   · 只折叠 alpha：本引擎的着色器把颜色统一走 `uStartColor`，逐顶点只带 `aAlpha`。
    *     `colorOverTrail` / `colorOverLifetime` 的 **RGB** 键实测均为纯白（见上），
    *     故只取 alpha 不丢信息；`inheritParticleColor=true` 也已由 `uStartColor` 覆盖。
-   *   · `minCurve` 不参与（沿用本引擎既有口径：只取 `maxCurve`）。
+   *   · `minCurve` 参与 `mode=2`（TwoCurves）：逐粒子固定随机系数在两条曲线间插值
+   *     （2026-12-18 起 `lifeMul` 统一处理；S8 `trail01` 的 velocity.x/y 正是 mode=2）。
    *   · `mode=0(Particles)` 是唯一的轨迹生成方式（值本身就是它的语义），不另设开关。
    */
   trail: {

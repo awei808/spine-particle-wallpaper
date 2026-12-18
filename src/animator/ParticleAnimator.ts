@@ -30,15 +30,17 @@
  *  1. **`enabled` 才算数**：模块关闭时它的字段值是残留。本套 8 个节点里只有
  *     `qiqiu`/`niao` 开了 NoiseModule（strength 0.2），只有 `star` 开了
  *     RotationModule（45°/s）；其余节点那两处的 1.0 / 45° 都是残留值。
- *  2. **`ClampVelocityModule.dampen` 是"每帧"向上限收敛的比例**（2026-09-19 由实录更正）
- *     不是 dampen×dt 的每秒口径。游戏实录里飞鸟全程贴着限速飞（见 4.4 处注释的实测），
- *     每秒口径会让它 11 秒只降 36% → 比游戏快 6.9 倍。实现取帧率无关形式
- *     `alpha = 1 - exp(-60·dampen·dt)`，等价 Unity 在 60fps 下的每帧收敛。
+ *  2. **`ClampVelocityModule.dampen` 的精确公式**（2026-12-18 用 Unity 2022.3.62f2 实测）：
+ *     每秒收敛速率 = `−30·ln(1−dampen)`，即每步乘 `(1−dampen)^(30·dt)`；
+ *     且钳制对象是**总速度**（含 VelocityOverLifetime/重力），by-speed 模块看到钳后速度。
+ *     旧实现 `exp(−60·dampen·dt)` 在 dampen=0.03 时快约 2 倍、0.3 时快约 20 倍。
  *  3. **噪声是速度增量**（先改速度、再积分位置）。采样坐标在粒子系统的
  *     **本地未缩放空间**，故要把 prefab 单位的坐标除回 `localScale`；
  *     差分步长还必须远小于噪声特征尺度，否则 ∇·(∇×Ψ)≡0 不成立（见 NOISE_EPS）。
- *  4. **`minMaxState` 1/3 在本套数据里曲线关键帧为空**（常量存在 scalar 里），
- *     空曲线要按常量处理，不能当 0。
+ *  4. **Unity `ParticleSystemCurveMode` = 0 Constant / 1 Curve / 2 TwoCurves /
+ *     3 TwoConstants**（2026-12-18 Unity 实测）。`mode=2` 是双曲线：逐粒子固定随机
+ *     系数在 `minCurve(t)` 与 `maxCurve(t)` 间插值（S9 `niao.sizeModule` 就是它）。
+ *     旧代码把 2/3 标签写反且把两者混成 `rng.range(a,b)`，丢掉了 `keysB`。
  *  5. **发射与消亡必须分开建模**：star/saoguang 每 `lengthInSec`(=6s) 只在周期起点
  *     发 1 颗、寿命 2.0/1.5s —— "亮一下、等一会儿"。若在粒子死亡时原地复活，
  *     星点就永远不灭了。
@@ -592,86 +594,120 @@ function curveAt(
 }
 
 /**
- * MinMaxCurve 的"曲线支"求值：`scalar × curve(t)`（Unity：`minMaxState=1` 时取
- * `scalar` 乘曲线）。无关键帧返回 `null`，由调用方走常量/随机两常量分支。
- */
-function curveOf(mm: ParticleMinMax | undefined, t: number): number | null {
-  if (!mm || !mm.keysA || mm.keysA.length === 0) {
-    return null;
-  }
-  return (
-    mm.a * curveAt(mm.keysA, t, mm.pre, mm.post, mm.headSlope, mm.tailSlope)
-  );
-}
-
-/**
  * 出生时取一次的值（Unity 的 Initial module 在粒子出生时采样）。
- * mode: 0 常量 / 1 曲线（形状由 lifeMul 提供） / 2 随机两常量 /
- *       3 随机两曲线（本套数据曲线为空 → 退化成随机两常量）
+ *
+ * `mode`（Unity `ParticleSystemCurveMode`）：
+ *   0 Constant          → `a`
+ *   1 Curve             → 初始量取曲线 t=0 处的值 × `a`
+ *   2 TwoCurves         → `minCurve(0)` 与 `maxCurve(0)` 之间按随机系数插值
+ *   3 TwoConstants      → `[b, a]` 均匀随机
+ *
+ * ⚠️ 旧实现把 2/3 的语义写反（注释称 2=随机两常量、3=随机两曲线）却巧合地把
+ * 两者都走 `rng.range(a,b)`：对本套大量 `mode=3` 的常量对没问题，但对 `mode=2`
+ * （如 S9 `niao` 的 `sizeModule` 双曲线、S8 `trail01` 的双曲线速度）会丢失曲线。
  */
 function spawnValue(mm: ParticleMinMax, rng: Rng): number {
   if (!mm) {
     return 0;
   }
-  if (mm.mode === 0 || mm.mode === 1) {
-    return mm.a;
+  switch (mm.mode) {
+    case 0:
+      return mm.a;
+    case 1: {
+      if (!mm.keysA || mm.keysA.length === 0) {
+        return mm.a;
+      }
+      const cv = curveAt(
+        mm.keysA,
+        0,
+        mm.pre,
+        mm.post,
+        mm.headSlope,
+        mm.tailSlope
+      );
+      return mm.a * cv;
+    }
+    case 2: {
+      const hi =
+        mm.keysA && mm.keysA.length > 0
+          ? mm.a *
+            curveAt(mm.keysA, 0, mm.pre, mm.post, mm.headSlope, mm.tailSlope)
+          : mm.a;
+      const lo =
+        mm.keysB && mm.keysB.length > 0
+          ? mm.b *
+            curveAt(mm.keysB, 0, mm.pre, mm.post, mm.headSlope, mm.tailSlope)
+          : mm.b;
+      return lo + (hi - lo) * rng.next();
+    }
+    case 3:
+      return rng.range(mm.a, mm.b);
+    default:
+      return mm.a;
   }
-  if (mm.mode === 2 || !(mm.keysA && mm.keysA.length > 0)) {
-    return rng.range(mm.a, mm.b);
-  }
-  return mm.b + (mm.a - mm.b) * rng.next();
 }
 
 /**
- * 寿命内乘子（SizeModule / RotationModule / VelocityModule 用）。
+ * 寿命内乘子（SizeModule / RotationModule / VelocityModule / Noise 等用）。
  *
  * ★★ `mix` = **逐粒子随机系数**（一般传 `Particle.vmix`，出生时抽一次、终生不变）。
+ * Unity 的 `MinMaxCurve` 四档语义（**已用 Unity 2022.3.62f2 实测**）：
+ *   - `mode = 0` Constant   ⇒ `a`
+ *   - `mode = 1` Curve      ⇒ `a × curveA(t)`（曲线外推由 `curveAt` 处理）
+ *   - `mode = 2` TwoCurves  ⇒ 每颗粒子固定随机系数 `mix` 在
+ *       `b × curveB(t)` 与 `a × curveA(t)` 之间线性插值
+ *       （实测：`sizeOverLifetime` 的两条曲线各自随 `age/life` 求值，粒子间比例终生不变）
+ *   - `mode = 3` TwoConstants ⇒ `lerp(a, b, mix)`（逐粒子抽一次、终生不变）
  *
- * 为什么必须带它（2026-10-12，芙丽希娅蝶语吟花"花瓣全一个方向"的根因）：
- *   Unity 的 MinMaxCurve 有四种模式，其中 `mode = 2`（随机两常量）与 `mode = 3`
- *   （随机两曲线，**曲线为空时退化成随机两常量**）的语义是
- *   **"每颗粒子在出生时从 [min, max] 里抽一个常量，之后终生不变"**。
- *   旧实现落进 `return mm.a` 这一支 ⇒ 同一系统的**全部粒子拿到同一个常量**。
- *   `huaban (1)` 的 VelocityModule 是 x∈[-6,-3]、y∈[-8,-3] ⇒ 所有花瓣被钉死成
- *   同一条 (-6,-3) 方向的速度（游戏里是各自随机的）——表现就是"花瓣只有一个方向"。
+ * 旧实现的错误：`lifeMul` 只要 `keysA` 非空就走 max 曲线，`mode=2` 的 `keysB` 永远
+ * 不参与（S9 `niao` 的 `sizeModule` 双曲线因此退化成单曲线）；而 `mode=3` 与
+ * `mode=2` 又被混成同一支。这里统一修正。
  *
- * 为什么默认 `mix = 0` 而不是必填：`emission.rateOverTime` 这类**系统级**曲线
- * 不属于逐粒子量，传 0 等价于旧行为（取 `a`），避免误改。
+ * 为什么默认 `mix = 0` 而不必填：`emission.rateOverTime` 这类**系统级**曲线不属于
+ * 逐粒子量，传 0 即取 min 侧（旧行为对常量 `mode=0` 取 `a`）。
  */
 function lifeMul(mm: ParticleMinMax, t: number, mix = 0): number {
   if (!mm) {
     return 0;
   }
-  const cv = curveOf(mm, t);
-  if (cv !== null) {
-    return cv;
+  switch (mm.mode) {
+    case 0:
+      return mm.a;
+    case 1: {
+      if (!mm.keysA || mm.keysA.length === 0) {
+        return mm.a;
+      }
+      return (
+        mm.a *
+        curveAt(mm.keysA, t, mm.pre, mm.post, mm.headSlope, mm.tailSlope)
+      );
+    }
+    case 2: {
+      const hi =
+        mm.keysA && mm.keysA.length > 0
+          ? mm.a *
+            curveAt(mm.keysA, t, mm.pre, mm.post, mm.headSlope, mm.tailSlope)
+          : mm.a;
+      const lo =
+        mm.keysB && mm.keysB.length > 0
+          ? mm.b *
+            curveAt(mm.keysB, t, mm.pre, mm.post, mm.headSlope, mm.tailSlope)
+          : mm.b;
+      return lo + (hi - lo) * mix;
+    }
+    case 3:
+      return mm.a + (mm.b - mm.a) * mix;
+    default:
+      return mm.a;
   }
-  if ((mm.mode === 2 || mm.mode === 3) && mm.b !== mm.a) {
-    return mm.a + (mm.b - mm.a) * mix;
-  }
-  return mm.a;
 }
 
 /**
- * **双曲线**（`minMaxState = 2/3`）的求值：每颗粒子在 min / max 两条曲线之间取一个
- * 固定比例（Unity 语义 = 出生时抽一次、终生不变）。
- *
- * ★ 只在 `keysB` 非空时启用这一支 —— **现存全部工程的 velocity 都是 `keysA=keysB=[]`**
- *   （实测：S9 系 9 个工程 + 探针工程，2026-10-10）⇒ 对它们是**零影响**，
- *   直接落回原来的 `a × keysA`。S8 的 `trail01` 是全仓库第一个带双曲线的粒子系统，
- *   没有它 10 颗粒子的轨迹会**完全重合**（看起来只有一条丝带）。
+ * 旧名保留（velocity / force / noise 等调用点仍用它）：如今 `lifeMul` 已完整处理
+ * `mode = 2` 的 `keysA/keysB` 双曲线，这里只是直通。
  */
 function lifeMulMix(mm: ParticleMinMax, t: number, mix: number): number {
-  if (!mm) {
-    return 0;
-  }
-  if (!(mm.keysB && mm.keysB.length > 0)) {
-    return lifeMul(mm, t, mix);
-  }
-  const hi =
-    mm.keysA && mm.keysA.length > 0 ? mm.a * keysAt(mm.keysA, t) : mm.a;
-  const lo = mm.b * keysAt(mm.keysB, t);
-  return lo + (hi - lo) * mix;
+  return lifeMul(mm, t, mix);
 }
 
 /**
@@ -685,6 +721,49 @@ function rotVec(x: number, y: number, rot: number): { x: number; y: number } {
   const cs = Math.cos(rot);
   const sn = Math.sin(rot);
   return { x: x * cs - y * sn, y: x * sn + y * cs };
+}
+
+/** 3D 向量暂存（四元数旋转用，避免每次分配） */
+const QV_OUT = [0, 0, 0];
+
+/**
+ * 把 3D 向量按 Unity 世界四元数 `(x,y,z,w)` 旋转，结果写入 `out`（缺省复用模块缓冲）。
+ *
+ * 用途：`ParticleMeshConfig.nodeQuat` 存在时，把形状采样点 / 局部速度从粒子系统
+ * 本地坐标投影到游戏世界（Unity 世界 x→屏幕右、y→屏幕上、z→深度）。旧引擎只保留
+ * `nodeRotZ`（本地 X 在屏幕上的投影角），把本地 Y 也当成屏幕内轴 —— 这对
+ * **S9 `qiqiu`/`niao`** 这类绕 X 轴 -90° 的发射器是错的：它们的本地 Y 指向屏幕深度，
+ * 形状/速度的 Y 分量应投影为 0。
+ */
+function quatRotate3(
+  qx: number,
+  qy: number,
+  qz: number,
+  qw: number,
+  vx: number,
+  vy: number,
+  vz: number,
+  out: number[] = QV_OUT
+): number[] {
+  const ix = qw * vx + qy * vz - qz * vy;
+  const iy = qw * vy + qz * vx - qx * vz;
+  const iz = qw * vz + qx * vy - qy * vx;
+  const iw = -qx * vx - qy * vy - qz * vz;
+  out[0] = ix * qw + iw * -qx + iy * -qz - iz * -qy;
+  out[1] = iy * qw + iw * -qy + iz * -qx - ix * -qz;
+  out[2] = iz * qw + iw * -qz + ix * -qy - iy * -qx;
+  return out;
+}
+
+/**
+ * `ShapeModule.m_Scale` 的单轴缩放：
+ *   · 字段缺省 / 非有限数 ⇒ 1（旧 config 的默认，旧行为）；
+ *   · **显式 0 允许**（Unity 会把该轴压扁 —— 如 S9 `niao` 的 `m_Scale=(1,0,1)`，
+ *     其本地 Y 轴被压成 0；旧实现 `boxY > 0 ? ... : 1` 把 0 当成 1，静默丢掉了这个
+ *     压扁，`_regress/70` 旧断言也把错误行为钉成了"预期"）。
+ */
+function shapeScale(v: number | undefined): number {
+  return typeof v === 'number' && isFinite(v) ? v : 1;
 }
 
 /**
@@ -1097,7 +1176,7 @@ type Particle = {
    * UV 序列帧 `frameOverTime` 的**出生采样值**。
    *
    * 只在它是「常量 / 随机两常量」时被 `buildGeometry` 使用（值不随寿命变，故出生定一次即可）；
-   * 若它是曲线，则忽略本字段、改由 `curveOf(frameOverTime, age/life)` 求值。
+   * 若它是曲线（`mode = 1/2`），则忽略本字段、改由 `lifeMul(frameOverTime, age/life, vmix)` 求值。
    */
   uvFrameOver: number;
   /**
@@ -1260,9 +1339,8 @@ export class ParticleAnimator {
   /**
    * 重力加速度（世界单位/秒²，世界 y 方向；本工程恒 ≤ 0 = 向下）。
    *
-   * = `−(gravityModifier) × 9.81 × localScale × unitScale`。
-   * 见 `ParticleMeshConfig.gravityModifier` 的说明（官方 "Scales the gravity value set in
-   * the Physics window"，且 `scalingMode = Hierarchy` 下要乘 transform scale）。
+   * = `−gravityModifier × 9.81 × unitScale`（**不乘 localScale**：Unity 2022.3 实测
+   * scale=1/30 世界位移相同，见构造函数 `gravAccY` 注释）。
    * `0` ⇒ 整套重力逻辑短路（其余 10 个系统逐位不变）。
    */
   private gravAccY = 0;
@@ -1445,6 +1523,19 @@ export class ParticleAnimator {
   /** 逐粒子 `startColor`（RGBA，4 float/顶点；见 geometry.setAttribute('aStartCol')） */
   private startColAttr: THREE.BufferAttribute;
   private rng: Rng;
+  /** 可选节点世界四元数 `[x,y,z,w]`（`ParticleMeshConfig.nodeQuat`）；无则沿用 2D 口径 */
+  private hasNq = false;
+  private nqx = 0;
+  private nqy = 0;
+  private nqz = 0;
+  private nqw = 1;
+  /** 本地 X/Y/Z 轴经四元数旋转后在**屏幕 xy** 上的投影（2 个分量/轴） */
+  private nbxX = 1;
+  private nbxY = 0;
+  private nbyX = 0;
+  private nbyY = 1;
+  private nbzX = 0;
+  private nbzY = 0;
 
   private particles: Particle[] = [];
 
@@ -1534,13 +1625,56 @@ export class ParticleAnimator {
         ? spriteTiltDeg
         : 0;
     this.rng = new Rng(1013 + meshConfig.name.length * 7919);
+    /**
+     * 节点世界四元数 → 本地三轴在屏幕上的投影。仅在 config 显式提供 `nodeQuat`
+     * 时启用（缺省走旧的 `nodeRotZ` 2D 口径，已有工程逐位不变）。
+     */
+    const nq = meshConfig.nodeQuat;
+    if (
+      Array.isArray(nq) &&
+      nq.length >= 4 &&
+      Number.isFinite(nq[0]) &&
+      Number.isFinite(nq[1]) &&
+      Number.isFinite(nq[2]) &&
+      Number.isFinite(nq[3])
+    ) {
+      let qx = nq[0],
+        qy = nq[1],
+        qz = nq[2],
+        qw = nq[3];
+      const qlen = Math.sqrt(qx * qx + qy * qy + qz * qz + qw * qw);
+      if (qlen > 1e-12) {
+        qx /= qlen;
+        qy /= qlen;
+        qz /= qlen;
+        qw /= qlen;
+        this.hasNq = true;
+        this.nqx = qx;
+        this.nqy = qy;
+        this.nqz = qz;
+        this.nqw = qw;
+        let v = quatRotate3(qx, qy, qz, qw, 1, 0, 0);
+        this.nbxX = v[0];
+        this.nbxY = v[1];
+        v = quatRotate3(qx, qy, qz, qw, 0, 1, 0);
+        this.nbyX = v[0];
+        this.nbyY = v[1];
+        v = quatRotate3(qx, qy, qz, qw, 0, 0, 1);
+        this.nbzX = v[0];
+        this.nbzY = v[1];
+      }
+    }
 
     /**
      * 重力加速度（世界单位/秒²）。
-     * = `−gravityModifier × 9.81 × localScale × unitScale`
+     * = `−gravityModifier × 9.81 × unitScale`
      *   · 9.81 = Unity `Physics.gravity` 的 y 分量默认值（本工程未改物理设置）；
-     *   · `× localScale × unitScale` = `scalingMode = Hierarchy` 下按 transform scale 折算，
-     *     与 `velocity` 完全同口径（见 ParticleMeshConfig.gravityModifier）。
+     *   · **不乘 `localScale`**：Unity 2022.3 实测（ParticleSystem scalingMode=Hierarchy）：
+     *     节点 scale=1 与 scale=30 时粒子的**世界**位移完全相同（1 s 位移 −0.250155），
+     *     `Particle.velocity` 是 local 值、随 scale 反比缩放，两者抵消
+     *     （scale=30: local −0.01635 × 30 = −0.4905/s；scale=1: local −0.4905 = −0.4905/s）。
+     *     旧实现的 `× localScale` 让 30 倍缩放的 S6 花瓣重力强了 **30 倍**！
+     *   · `× unitScale`：Unity 世界的 prefab 单位 → 本引擎世界单位。
      * `gravityModifier` 缺省 / 0 ⇒ 保持 0 ⇒ 整套重力逻辑短路。
      */
     const gravMod = Number.isFinite(meshConfig.gravityModifier)
@@ -1551,7 +1685,6 @@ export class ParticleAnimator {
         ? 0
         : -gravMod *
           9.81 *
-          (Number.isFinite(meshConfig.localScale) ? meshConfig.localScale : 1) *
           (Number.isFinite(meshConfig.unitScale) ? meshConfig.unitScale : 1);
 
     /* ── P2「按速度与力」的开关预计算（缺省全关 ⇒ 旧 config 逐位无影响）──
@@ -2225,20 +2358,59 @@ export class ParticleAnimator {
      *
      * `m_Scale` 的 x/y 分量（config 的 `boxX/boxY`）：**各轴缩放**，官方 tooltip
      * "Scale the emission shape" ⇒ 取样点被它逐轴放大（`docx/RESEARCH…` §4.2）。
-     * ⚠️ 非正数**视为 1**：0 会把发射区压成一条线/一个点（既有 Circle / Cone 口径，
-     * 见 `_regress/70…` [6]），故沿用；缺省（旧 config 无此字段）同样 ⇒ 1，零回归。
-     * ⚠️ Box(`type = 5`) 是**例外**：它的 `boxX/boxY` 是盒体**全长**，在它自己的分支里消费。
+     * ⚠️ 缺省 / 非有限 ⇒ 1；**显式 0 保留压扁语义**（Unity 实测：S9 `niao` 的
+     * `m_Scale=(1,0,1)` 会把本地 Y 压成 0；旧实现 `>0 ? : 1` 把 0 当 1）。
+     * ⚠️ Box(`type = 5`) 是**例外**：它的 `boxX/boxY` 是盒体**全长**，在它自己的分支里消费
+     * （缺省按 Unity 默认 1）。
      *
      * `m_Position`（`offsetX/offsetY`）：形状相对发射器的平移，**最后**叠加（TRS 顺序）。
      * `m_Rotation.z`（`rotZ`）：形状自身的额外旋角，与节点在屏幕内的旋角 `nodeRotZ` **同轴相加**
      *   （两者都是绕本地 Z）。合角 `rot` 同时决定：① 采样点绕原点的旋转；② 径向/朝向类
      *   方向的基准；③ 存进 `p.localRot` 供 `VelocityModule` 的 x/y 折算（与 Box 同口径）。
      */
-    const scX = sh && sh.boxX && sh.boxX > 0 ? sh.boxX : 1;
-    const scY = sh && sh.boxY && sh.boxY > 0 ? sh.boxY : 1;
-    const offX = ((sh && sh.offsetX) || 0) * s * u;
-    const offY = ((sh && sh.offsetY) || 0) * s * u;
-    const rot = (((sh && sh.rotZ) || 0) + c.nodeRotZ) * DEG2RAD;
+    /** 形状自身绕本地 Z 的旋角（弧度；不含节点转角） */
+    const shapeRotZ = ((sh && sh.rotZ) || 0) * DEG2RAD;
+    /** 旧 2D 口径的合角 = shape.rotZ + nodeRotZ（仅 `nodeQuat` 缺省时使用） */
+    const rot = shapeRotZ + c.nodeRotZ * DEG2RAD;
+    /**
+     * `m_Scale` 缺省 / 非有限 ⇒ 1；**显式 0 保留压扁语义**（Unity 实测：
+     * S9 `niao` 的 `m_Scale=(1,0,1)` 会把本地 Y 压成 0 —— 旧实现把 0 当成 1）。
+     */
+    const scX = shapeScale(sh && sh.boxX);
+    const scY = shapeScale(sh && sh.boxY);
+    const offLX = (sh && sh.offsetX) || 0;
+    const offLY = (sh && sh.offsetY) || 0;
+    const offX = offLX * s * u;
+    const offY = offLY * s * u;
+    /**
+     * `nodeQuat` 路径：先做形状自身的缩放 / 绕 Z 旋转 / 平移（全部在 prefab 本地单位里），
+     * 再用节点世界四元数投影到屏幕 xy，最后乘 `localScale×unitScale` 折到引擎世界单位。
+     * 返回 **prefab 单位**（调用方乘 `s*u`）。
+     */
+    const useNq = this.hasNq;
+    const placeNq = (lx: number, ly: number, lz: number) => {
+      const rr = rotVec(lx, ly, shapeRotZ);
+      const px = rr.x + offLX;
+      const py = rr.y + offLY;
+      return {
+        x: this.nbxX * px + this.nbyX * py + this.nbzX * lz,
+        y: this.nbxY * px + this.nbyY * py + this.nbzY * lz,
+      };
+    };
+    /** `nodeQuat` 路径的本地方向向量 → 世界（屏幕 x/y + 深度 z）单位向量 */
+    const dirNq = (dx: number, dy: number, dz: number) => {
+      const rr = rotVec(dx, dy, shapeRotZ);
+      const w = quatRotate3(
+        this.nqx,
+        this.nqy,
+        this.nqz,
+        this.nqw,
+        rr.x,
+        rr.y,
+        dz
+      );
+      return { x: w[0], y: w[1], z: w[2] };
+    };
     if (st === 10 || st === 0 || st === 2) {
       /**
        * ── 圆盘族：`Circle(10)` / `Sphere(0)` / `Hemisphere(2)`（+ 已折叠的 shell 变体）──
@@ -2254,7 +2426,7 @@ export class ParticleAnimator {
        *      差别只在"方向"（下条），而 2D 下 z 分量被丢弃 ⇒ 连方向也一致。
        *      （本引擎的 ρ 口径见 `docx/TODO.md` §2.1：`ρ = R(1 − t + t·√u)`。）
        *   ③ 因此当年"Sphere / Hemisphere 落到锥形兜底分支"是**纯粹的错路**：位置碰巧同式，
-       *      但会额外吃到锥形的 `angle/2` 方向发散（`angle` 对球/半球根本不在 UI 里，
+       *      但会额外吃到锥形的方向发散（`angle` 对球/半球根本不在 UI 里，
        *      是序列化残留）与锥形的轴向位移。全包普查：`Sphere` 启用 1163 支、`Hemisphere` 535 支
        *      （第 3 / 第 5 大形状族），误伤的规模不小。
        *
@@ -2265,8 +2437,8 @@ export class ParticleAnimator {
        *   三方实现一致：Cocos `sphereEmit/hemisphereEmit/circleEmit` 都写
        *   `Vec3.normalize(dir, pos)`、feng3d `ParticleSystemShapeCircle` 写
        *   `dir = (cos a, sin a, 0)`（**单位**方向，不带半径 ⇒ `startSpeed` 量级不变）。
-       *   ⚠️ 与 `docx/TODO.md` §2.6 保留的"锥形 `emitDir ± (ρ/R)·(angle/2)`"口径**不冲突**：
-       *     那条只针对 Cone/ConeVolume（`qiqiu` / `niao` / S6 `huaban_2` 已验收）；本支是
+       *   ⚠️ 与锥形分支的 `tan(dev)=tan(angle)·(ρ/ρ_max)` 方向口径**不冲突**：
+       *     那条只针对 Cone/ConeVolume；本支是
        *     新增形状的**首次**实现，且三个产物里圆盘族的 `startSpeed` **全为 0**
        *     （`chexiang` / `yuan_glow` / `fx_chat_*` 逐条核过）⇒ 对已发布产物零影响。
        *
@@ -2297,7 +2469,7 @@ export class ParticleAnimator {
        * 发射区拉成椭圆（`yuan_glow` 是 (1.5, 0.5)：x 半径 839 / y 半径 280 世界单位，
        * 横向正好铺满整幅画面，与实录取景吻合）。缺省 1 ⇒ 正圆。
        */
-      const rad = (sh.radius || 0) * s * u;
+      const rad = sh.radius || 0; // **prefab 本地单位**（后面统一乘 s*u）
       let phi: number;
       let rho: number;
       if (sh.arcMode === 3) {
@@ -2314,23 +2486,39 @@ export class ParticleAnimator {
         // 弧内随机（官方 "Random: Unity generates particles randomly around the arc"）
         phi = r.next() * (sh.arc ?? 360) * DEG2RAD;
       }
-      const wp = shapeXform(
-        Math.cos(phi) * rho,
-        Math.sin(phi) * rho,
-        scX,
-        scY,
-        rot,
-        offX,
-        offY
-      );
+      let wp: { x: number; y: number };
+      if (useNq) {
+        const q = placeNq(
+          Math.cos(phi) * rho * scX,
+          Math.sin(phi) * rho * scY,
+          0
+        );
+        wp = { x: q.x * s * u, y: q.y * s * u };
+      } else {
+        const rr = rotVec(
+          Math.cos(phi) * rho * scX,
+          Math.sin(phi) * rho * scY,
+          rot
+        );
+        wp = { x: rr.x * s * u + offX, y: rr.y * s * u + offY };
+      }
       p.x = wp.x;
       p.y = wp.y;
       // 径向方向（本地 φ → 世界 = φ + rot）；速度量级不因形状变化
       p.localRot = rot;
-      const a10 = phi + rot;
       const spd10 = spawnValue(c.startSpeed, r) * s * u * spdMul;
-      p.vx = Math.cos(a10) * spd10;
-      p.vy = Math.sin(a10) * spd10;
+      if (useNq) {
+        // Unity 的径向方向是本地单位向量 `(cosφ, sinφ, 0)` 经节点变换后的世界投影；
+        // 本地 Y 指向屏幕深度时（`nodeQuat` 场景）其屏幕分量为 0、速度幅值也随投影缩短。
+        const d10 = dirNq(Math.cos(phi), Math.sin(phi), 0);
+        p.vx = d10.x * spd10;
+        p.vy = d10.y * spd10;
+        p.vz = d10.z * spd10;
+      } else {
+        const a10 = phi + rot;
+        p.vx = Math.cos(a10) * spd10;
+        p.vy = Math.sin(a10) * spd10;
+      }
     } else if (st === 12) {
       /**
        * ── SingleSidedEdge(12)：线段发射器（P1 新增）──
@@ -2357,17 +2545,31 @@ export class ParticleAnimator {
        *   与 §2.6 一样，是对"发射器平面只在屏幕内旋转"的 2D 化近似；若要更严格，
        *   需数据层额外下发"本地 +Y 的投影"（`emitUp`，见报告"后续"一节）。
        */
-      const R12 = (sh.radius || 0) * s * u;
+      const R12 = sh.radius || 0; // prefab 本地单位
       const x12 = R12 * (r.next() * 2 - 1);
-      const wp = shapeXform(x12, 0, scX, scY, rot, offX, offY);
+      let wp: { x: number; y: number };
+      if (useNq) {
+        const q = placeNq(x12 * scX, 0, 0);
+        wp = { x: q.x * s * u, y: q.y * s * u };
+      } else {
+        const rr = rotVec(x12 * scX, 0, rot);
+        wp = { x: rr.x * s * u + offX, y: rr.y * s * u + offY };
+      }
       p.x = wp.x;
       p.y = wp.y;
       p.localRot = rot;
-      // 本地 +Y ⇒ 屏幕角 = rot + 90°
-      const a12 = rot + Math.PI / 2;
       const spd12 = spawnValue(c.startSpeed, r) * s * u * spdMul;
-      p.vx = Math.cos(a12) * spd12;
-      p.vy = Math.sin(a12) * spd12;
+      if (useNq) {
+        const d12 = dirNq(0, 1, 0); // 本地 +Y
+        p.vx = d12.x * spd12;
+        p.vy = d12.y * spd12;
+        p.vz = d12.z * spd12;
+      } else {
+        // 本地 +Y ⇒ 屏幕角 = rot + 90°
+        const a12 = rot + Math.PI / 2;
+        p.vx = Math.cos(a12) * spd12;
+        p.vy = Math.sin(a12) * spd12;
+      }
     } else if (st === 5) {
       /**
        * Box(5)：**盒体内均匀发射**。
@@ -2390,17 +2592,32 @@ export class ParticleAnimator {
        *   与新增的圆盘族 / 线段族共用一套口径 —— 本支的算式逐位不变（`rot = rotZ + nodeRotZ`、
        *   偏移最后叠加），只是不再就地重复声明。
        */
-      const bx = (sh.boxX ?? 0) * s * u;
-      const by = (sh.boxY ?? 0) * s * u;
-      const ox = (r.next() - 0.5) * bx;
-      const oy = (r.next() - 0.5) * by;
-      const off = rotVec(ox, oy, rot);
-      p.x = offX + off.x;
-      p.y = offY + off.y;
+      // `boxX/boxY` 是盒体全长（prefab 本地单位）；缺省按 Unity 默认 1，显式 0 保留。
+      const bxL = shapeScale(sh.boxX);
+      const byL = shapeScale(sh.boxY);
+      const ox = (r.next() - 0.5) * bxL;
+      const oy = (r.next() - 0.5) * byL;
+      if (useNq) {
+        const q = placeNq(ox, oy, 0);
+        p.x = q.x * s * u;
+        p.y = q.y * s * u;
+      } else {
+        const off = rotVec(ox, oy, rot);
+        p.x = offX + off.x * s * u;
+        p.y = offY + off.y * s * u;
+      }
       p.localRot = rot;
       const spd = spawnValue(c.startSpeed, r) * s * u * spdMul;
-      p.vx = Math.cos(dirAngle + rot) * spd;
-      p.vy = Math.sin(dirAngle + rot) * spd;
+      if (useNq) {
+        // Box 的默认发射方向是本地 +Z（经节点四元数投影）
+        const dB = dirNq(0, 0, 1);
+        p.vx = dB.x * spd;
+        p.vy = dB.y * spd;
+        p.vz = dB.z * spd;
+      } else {
+        p.vx = Math.cos(dirAngle + rot) * spd;
+        p.vy = Math.sin(dirAngle + rot) * spd;
+      }
     } else if (st === 4 || st === 8) {
       /**
        * Cone(4) / ConeVolume(8)：锥形发射器。
@@ -2442,13 +2659,13 @@ export class ParticleAnimator {
        *   `shapeXform()` 施加（先缩放、再旋转 ⇒ 与 Unity 的 `TRS` 一致；仅在等比 `m_Scale`
        *   下与"折进方位角"的旧写法等价）。
        *
-       * ★ 方向发散**沿用本引擎既有的 2D 口径**（`docx/TODO.md` §2.2 的定案）：
-       *   `spread = (ρ/R)·(angle/2)`，即"相对锥轴的**平面**张角"，Unity 方向里的 z
-       *   分量被丢弃（2D 下无意义）。锥轴仍取 `emitDir`；哪一侧由该粒子的方位角决定
-       *   （`φ` 落在锥轴哪一侧就偏向哪一侧 —— 与"离中心线越远、偏离越大"呼应）。
-       *   ⚠️ 不改成"方向 = 纯径向（`v_xy ∝ pos·tan(angle/2)`）"的另一套口径：那会把
-       *     `startSpeed` 缩掉一个 `tan(angle/2)`，S6 已验收的 `fx_touch2_huaban_2`
-       *     （`startSpeed = 8`、`angle = 5°`）会整支变样（速度掉到 1/23）。
+       * ★ 方向发散**已按 Unity 2022.3 实测更正**（`ParticleProbe4`）：
+       *   `tan(dev) = tan(angle)·(ρ/ρ_max)` —— `angle` 是边缘最大偏轴角（不是半角），
+       *   ConeVolume 的 `ρ_max` 取**当前截面半径** `R + t·tan(angle)`。旧实现写
+       *   `(ρ/R)·(angle/2)` 线性角：最大角只到一半，且 ConeVolume 归一化半径用错。
+       *   有 `nodeQuat` 时直接构造本地 3D 方向 `normalize(lateral·tan(angle)·ratio + +Z)`
+       *   再按四元数投影到屏幕（本地 Y 指向深度时其屏幕分量为 0）；否则用本轮 2D
+       *   平面角近似（锥轴取 `emitDir`，侧别由 φ 相对锥轴决定）。
        *
        * ⚠️ 已收口（2026-09-20，官方 Manual + 解包数据自证，见 06 号审计文档 §P0-b）：
        *   `Length` **只在 `Emit from: Volume` 下参与几何**（官方逐字：
@@ -2462,6 +2679,7 @@ export class ParticleAnimator {
       const R = (sh.radius || 0) * s * u; // **近盘**半径（世界单位）
       // Length = 锥长，仅 ConeVolume(8) 使用；Cone(4)/Base 下不参与几何
       const H = (sh.length || 0) * s * u;
+      const su = s * u;
       // 锥轴 = emitDir（本地 +Z 投影到 XY 并归一化）—— 只用于「轴向位移」与「方向发散」
       const axX = Math.cos(dirAngle);
       const axY = Math.sin(dirAngle);
@@ -2535,34 +2753,59 @@ export class ParticleAnimator {
             (sh.arc ?? 360) *
             DEG2RAD
           : r.next() * (sh.arc ?? 360) * DEG2RAD;
-      const wp = shapeXform(
-        Math.cos(phi) * rho,
-        Math.sin(phi) * rho,
-        scX,
-        scY,
-        rot,
-        offX,
-        offY
-      );
-      // 轴向位移沿 `emitDir`（绕 Z 的旋转不改变本地 +Z 的投影）⇒ 在变换之外单独叠加
-      p.x = axX * t + wp.x;
-      p.y = axY * t + wp.y;
+      if (useNq) {
+        // 本地采样：`x,y` 是底面圆盘（经 m_Scale 各轴缩放），`z` 是 ConeVolume 轴向位移；
+        // 形状自转/平移与节点四元数投影由 placeNq 统一施加。
+        const q = placeNq(
+          Math.cos(phi) * (rho / su) * scX,
+          Math.sin(phi) * (rho / su) * scY,
+          t / su
+        );
+        p.x = q.x * su;
+        p.y = q.y * su;
+      } else {
+        const wp = shapeXform(
+          Math.cos(phi) * rho,
+          Math.sin(phi) * rho,
+          scX,
+          scY,
+          rot,
+          offX,
+          offY
+        );
+        // 轴向位移沿 `emitDir`（绕 Z 的旋转不改变本地 +Z 的投影）⇒ 在变换之外单独叠加
+        p.x = axX * t + wp.x;
+        p.y = axY * t + wp.y;
+      }
       p.localRot = rot;
 
-      // 发散 ∝ 距中心线的距离：`发散角 = (angle/2) · (ρ / R)`，侧向 = 该粒子方位角所在侧
-      // ⚠️ 归一化仍用**近盘**半径 `R`（`docx/TODO.md` §2.6 的口径，未改）：对 ConeVolume 而言
-      //    更自然的归一化是"该截面的半径"`rhoMax`，留待大更新一并定案（只影响 `startSpeed ≠ 0`
-      //    的锥形系统，当前产物里仅 S9 `niao`）。
-      // ★ 侧别必须在**世界角**里判：`φ` 是本地角 ⇒ 加回 `rot` 才是屏幕角
-      //   （`docx/TODO.md` §2.6 的"绕 emitDir 张开"口径逐位不变；本工程三个产物的锥形
-      //   `rotZ` 全为 0/缺省 ⇒ 与旧写法同值）。
-      const side = Math.sin(phi + rot - dirAngle) >= 0 ? 1 : -1;
-      const spread =
-        (R > 1e-9 ? rho / R : 0) * ((sh.angle || 0) / 2) * DEG2RAD * side;
-      const a = dirAngle + spread;
+      // 方向发散：Unity 实测 `tan(dev) = tan(angle) · (ρ / ρ_max)`（`_rho_max` 是该轴向
+      // 截面的半径 —— ConeVolume 下为 `R + t·tan(angle)`，不是近盘半径 R）。
+      // 旧实现用 `(ρ/R)·(angle/2)` 线性角：既把最大偏轴角少算一半，也在 ConeVolume 下
+      // 用错归一化半径。
+      const ratio = rhoMax > 1e-9 ? rho / rhoMax : 0;
       const spd = spawnValue(c.startSpeed, r) * s * u * spdMul;
-      p.vx = Math.cos(a) * spd;
-      p.vy = Math.sin(a) * spd;
+      if (useNq) {
+        // 本地方向 = normalize( (cosφ, sinφ, 0)·tan(angle)·ratio + (0,0,1) )，再经节点
+        // 四元数投到屏幕。方向长度恒 1（Unity 实测 |v| = startSpeed），屏幕分量因深度投影缩短。
+        const lat = kAx * ratio;
+        const d = dirNq(Math.cos(phi) * lat, Math.sin(phi) * lat, 1);
+        const len = Math.sqrt(d.x * d.x + d.y * d.y + d.z * d.z) || 1;
+        p.vx = (d.x / len) * spd;
+        p.vy = (d.y / len) * spd;
+        p.vz = (d.z / len) * spd;
+      } else {
+        const angleRad = Math.min(
+          89.99 * DEG2RAD,
+          Math.max(0, (sh.angle || 0) * DEG2RAD)
+        );
+        const dev = Math.atan(Math.tan(angleRad) * ratio);
+        // 侧别必须在**世界角**里判：φ 是本地角 ⇒ 加回 rot 才是屏幕角
+        const side = Math.sin(phi + rot - dirAngle) >= 0 ? 1 : -1;
+        const a = dirAngle + dev * side;
+        p.vx = Math.cos(a) * spd;
+        p.vy = Math.sin(a) * spd;
+      }
     } else if (sh && sh.enabled) {
       /**
        * ⚠️ **锥形兜底**：除 0/2/5/10/12（上面各有专支）之外的**任何**启用形状都落到这里 ——
@@ -2908,27 +3151,44 @@ export class ParticleAnimator {
       let vvz = 0;
       if (c.velocity && c.velocity.enabled) {
         /**
-         * ★ `rotVec(..., p.localRot)`：`VelocityModule` 的 x/y 是**发射器本地坐标**
-         *   下的速度（Simulation Space = Local），盒形系统若节点带旋角
-         *   （`hudie01 ×3` = 30.69°）必须转回世界，否则蝴蝶会朝正右飞。
-         *   `localRot === 0` 时 `rotVec` 直接原样返回 ⇒ 锥形/圆形系统零开销零变化。
-         *
-         * ★ P2：`space === 1`(World) ⇒ **不**做这个折算（官方 "Specifies whether the
-         *   Linear X, Y, Z axes refer to local or world space"）。缺省 0 = Local = 现状。
+         * `VelocityModule` 的 x/y/z 是**发射器本地坐标**下的速度（Simulation Space = Local）。
+         *   · `nodeQuat` 路径：直接按节点世界四元数旋转 3D 本地速度再投到屏幕
+         *     （本地 Y 指向深度时其屏幕分量为 0；本地 Z 在 `qiqiu`/`niao` 这类节点上
+         *     落在屏幕内，之前被错误丢弃）；
+         *   · 旧路径：按节点绕 Z 的旋角 `p.localRot` 旋转 x/y，z 只进入速度大小。
+         * ★ P2：`space === 1`(World) ⇒ **不**做这个折算。
          */
-        const rv = rotVec(
-          lifeMulMix(c.velocity.x, pr, p.vmix) * s * u,
-          lifeMulMix(c.velocity.y, pr, p.vmix) * s * u,
-          this.volWorld ? 0 : p.localRot
-        );
-        vvx = rv.x;
-        vvy = rv.y;
-        /**
-         * ★ `z` 轴线性速度（P2）：2D 里**不产生屏幕位移**，只进入下面的 `p.spd`
-         *   （进而影响 ColorBySpeed / SizeBySpeed / RotationBySpeed 的取样）。
-         */
-        if (this.volZOn) {
-          vvz = lifeMulMix(c.velocity.z!, pr, p.vmix) * s * u;
+        const lvx = lifeMulMix(c.velocity.x, pr, p.vmix);
+        const lvy = lifeMulMix(c.velocity.y, pr, p.vmix);
+        const lvz = this.volZOn
+          ? lifeMulMix(c.velocity.z!, pr, p.vmix)
+          : 0;
+        if (this.volWorld) {
+          vvx = lvx * s * u;
+          vvy = lvy * s * u;
+          if (this.volZOn) {
+            vvz = lvz * s * u;
+          }
+        } else if (this.hasNq) {
+          const w = quatRotate3(
+            this.nqx,
+            this.nqy,
+            this.nqz,
+            this.nqw,
+            lvx,
+            lvy,
+            lvz
+          );
+          vvx = w[0] * s * u;
+          vvy = w[1] * s * u;
+          vvz = w[2] * s * u;
+        } else {
+          const rv = rotVec(lvx * s * u, lvy * s * u, p.localRot);
+          vvx = rv.x;
+          vvy = rv.y;
+          if (this.volZOn) {
+            vvz = lvz * s * u;
+          }
         }
       }
 
@@ -3013,8 +3273,11 @@ export class ParticleAnimator {
       /**
        * 4.25 GravityModifier（`InitialModule.gravityModifier`）。
        *
-       * Unity 语义 = 缩放 `Physics.gravity`（默认 (0, −9.81, 0)）；本工程只有 `huaban (1)`
-       * 是非 0（0.05），折算到世界坐标约 −15.2 单位/s² 向下。
+       * Unity 语义 = 缩放 `Physics.gravity`（默认 (0, −9.81, 0)）。★ Unity 2022.3 实测：
+       * scalingMode=Hierarchy 下世界加速度**不乘 localScale**（scale=1 与 30 位移相同），
+       * 只有 unitScale 换算 —— 公式见构造函数 `gravAccY`。
+       * 本工程 S6 `huaban (1)` / `fx_touch2_huaban_1`(0.05)、`fx_touch2_huaban_2`(0.4)、
+       * `fx_chat_lizi_san`(0.125) 启用；旧实现多乘 localScale（30）= 重力强 30 倍。
        * 用半隐式欧拉（先累速度、再积分位置），与 Unity 内部的积分顺序一致。
        * ★ `gravAccY === 0` ⇒ 整段短路，其余系统逐位不变。
        */
@@ -3034,25 +3297,81 @@ export class ParticleAnimator {
         const fo = c.force!;
         const fax = lifeMulMix(fo.x, pr, p.vmix) * s * u;
         const fay = lifeMulMix(fo.y, pr, p.vmix) * s * u;
-        const rf = this.folWorld ? null : rotVec(fax, fay, p.localRot);
-        p.vx += (rf ? rf.x : fax) * pdt;
-        p.vy += (rf ? rf.y : fay) * pdt;
-        if (fo.z) {
-          p.vz += lifeMulMix(fo.z, pr, p.vmix) * s * u * pdt;
+        const faz = fo.z ? lifeMulMix(fo.z, pr, p.vmix) * s * u : 0;
+        if (this.folWorld) {
+          p.vx += fax * pdt;
+          p.vy += fay * pdt;
+          if (fo.z) p.vz += faz * pdt;
+        } else if (this.hasNq) {
+          const wf = quatRotate3(
+            this.nqx,
+            this.nqy,
+            this.nqz,
+            this.nqw,
+            fax,
+            fay,
+            faz
+          );
+          p.vx += wf[0] * pdt;
+          p.vy += wf[1] * pdt;
+          p.vz += wf[2] * pdt;
+        } else {
+          const rf = rotVec(fax, fay, p.localRot);
+          p.vx += rf.x * pdt;
+          p.vy += rf.y * pdt;
+          if (fo.z) p.vz += faz * pdt;
         }
       }
 
-      /** 4.27 本帧总速度大小（P2，供三个 by-speed 模块取 `rate`） */
-      p.spd = Math.sqrt(
-        (p.vx + vvx) * (p.vx + vvx) +
-          (p.vy + vvy + p.gvy) * (p.vy + vvy + p.gvy) +
-          (p.vz + vvz) * (p.vz + vvz)
-      );
+      /**
+       * 4.4 ClampVelocityModule（Limit Velocity Over Lifetime）——**在积分之前**对
+       * 「本帧总速度」做钳制。
+       *
+       * ★★ Unity 2022.3 实测语义（`ParticleProbe`/`ParticleProbe2/3`）：
+       *   1. 钳制对象是 **总速度**：包含 Initial 速度、VelocityOverLifetime 增量、
+       *      Force/重力（`gravity+limit` 实测最终 |v|=limit；VOL x=10 + limit=1 时
+       *      位移 ≈ 1·t，`Particle.velocity` 报 −9 = 1−10）。旧实现只缩放 `p.vx/vy`
+       *      （忽略 `vvx/vvy/gvy` 与 z），S9 `niao` 的 VOL x 曲线 (±66) 与 S6 花瓣的
+       *      VOL x/y 完全绕过了限速。
+       *   2. `dampen` 的**精确收敛公式**：每秒 `rate = −30·ln(1−dampen)`，即每步
+       *      `(1−dampen)^(30·dt)`（实测 dampen=0.01/0.03/0.1/0.3/0.5 在 t=0.05..1s
+       *      全部精确吻合）。旧实现 `exp(−60·dampen·dt)` 在 dampen=0.03 时快约 2 倍、
+       *      在 dampen=0.3 时快约 20 倍。
+       *   3. `ColorBySpeed` / `SizeBySpeed` / `RotationBySpeed` 看到的是**钳制后**的速度
+       *      （实测 ColorBySpeed limit 开/关 alpha 255→26）⇒ `p.spd` 必须在钳制之后算。
+       *   4. `multiplyDragByParticleSize/Velocity` 在本工程数据（`drag=0`）下经 Unity
+       *      实测**无效果**（size 0.1/1/4、v0 5/20 结果逐位相同）⇒ 保持忽略。
+       *
+       * ⚠️ 把钳制挪到积分之前会改变有 clamp 系统的首帧位移（与 Unity 一致：Unity 的
+       *   Limit Velocity 在 Velocity over Lifetime 之后、位置积分之前执行）。
+       */
+      let tx = p.vx + vvx;
+      let ty = p.vy + vvy + p.gvy;
+      let tz = p.vz + vvz;
+      if (c.clamp.enabled && p.clampLimit > 0) {
+        const sp = Math.sqrt(tx * tx + ty * ty + tz * tz);
+        if (sp > p.clampLimit && sp > 1e-6) {
+          const damp = Math.min(1, Math.max(0, c.clamp.dampen));
+          const keep = Math.pow(1 - damp, 30 * pdt);
+          const newSp = p.clampLimit + (sp - p.clampLimit) * keep;
+          const f = newSp / sp;
+          tx *= f;
+          ty *= f;
+          tz *= f;
+          // 把钳制结果回写为「持久速度」（保留 vv/gvy 分解，使下帧总速度仍一致）
+          p.vx = tx - vvx;
+          p.vy = ty - vvy - p.gvy;
+          p.vz = tz - vvz;
+        }
+      }
+
+      /** 4.27 本帧总速度大小（P2；**钳制之后**，供三个 by-speed 模块取 `rate`） */
+      p.spd = Math.sqrt(tx * tx + ty * ty + tz * tz);
 
       // 4.3 积分位置：先改速度、再积分（与 Unity 的模块顺序一致）
-      p.x += (p.vx + vvx) * pdt;
-      p.y += (p.vy + vvy + p.gvy) * pdt;
-      p.z += (p.vz + vvz) * pdt;
+      p.x += tx * pdt;
+      p.y += ty * pdt;
+      p.z += tz * pdt;
 
       /**
        * 4.28 轨道 / 径向（P2，`VelocityModule.orbitalX/Y/Z` + `radial` + `orbitalOffset*`）。
@@ -3115,29 +3434,6 @@ export class ParticleAnimator {
         );
         p.x += mul * this.ivEvX * pdt;
         p.y += mul * this.ivEvY * pdt;
-      }
-
-      /**
-       * 4.4 ClampVelocityModule（Limit Velocity Over Lifetime）。
-       *
-       * ★★ 2026-09-19 已按游戏实录更正（原来的"每秒收敛"是错的）★★
-       * 证据：实录 4000×2160 里 niao 飞鸟 11 秒寿命全程贴着限速飞（实测
-       * 34 仿制 px/s = 21.9 prefab/s，正好落在 magnitude 0.7~1.0×30 = 21~30 区间），
-       * 而初速是 120~240 prefab/s —— 说明游戏在**约 1 秒内**就把速度拉到限速。
-       *   按"每秒收敛"(dampen×dt)：11 秒只降 36% → 鸟全程 ~150 prefab/s ✗ 与实录差 6.9 倍
-       *   按"每帧收敛"(1-dampen)^n：60fps 下 1 秒降到 8.6%、3 秒基本到位 ✓
-       * 故取每帧口径，并折算成**帧率无关**的指数收敛（60fps 等价速率 = 60·dampen）：
-       *   alpha = 1 - exp(-60·dampen·dt)
-       * 这样在任意帧率下都与"游戏 60fps"表现一致。
-       */
-      if (c.clamp.enabled && p.clampLimit > 0) {
-        const sp = Math.sqrt(p.vx * p.vx + p.vy * p.vy);
-        if (sp > p.clampLimit && sp > 1e-6) {
-          const alpha = 1 - Math.exp(-60 * c.clamp.dampen * pdt);
-          const f = (sp + (p.clampLimit - sp) * alpha) / sp;
-          p.vx *= f;
-          p.vy *= f;
-        }
       }
 
       /**
@@ -3591,10 +3887,10 @@ export class ParticleAnimator {
        * 1/cycles 的寿命里播完、之后冻住不动。
        *
        * ★ `frameOverTime` 是否随寿命变，**由它的 mode 决定**（见 config.type.ts 同名注释）：
-       *   · 曲线 ⇒ 由 `curveOf()` 求值（**含端点外推**，见 `curveAt`）；`niao` 由此在寿命内播 5 遍 8 帧；
+       *   · 单曲线 ⇒ 由 `lifeMul()` 求值（**含端点外推**，见 `curveAt`）；`niao` 由此在寿命内播 5 遍 8 帧；
        *   · 常量 / 随机两常量 ⇒ 用出生时定的 `p.uvFrameOver`；`qiqiu` 由此终生固定黄或粉。
        *
-       * ★★ 2026-10-13：`curveOf()` 取代了原来的 `foMM.a * keysAt(uvOverKeys, pr)`。
+       * ★★ 2026-10-13：曲线求值取代了原来的 `foMM.a * keysAt(uvOverKeys, pr)`。
        *   差别就在**端点外推**：`hudie01 ×3` 的 `frameOverTime` 末键在 t=0.0826 且
        *   `m_PostInfinity = 1(Linear)`，旧写法钳在末帧 ⇒ 蝴蝶扇一次就定住（用户的原始报障）。
        *
@@ -3633,7 +3929,15 @@ export class ParticleAnimator {
           fi = f < 0 ? 0 : f > nF - 1 ? nF - 1 : f;
         } else {
           const foMM = c.uv.frameOverTime;
-          const cv = foMM ? curveOf(foMM, pr) : null;
+          /**
+           * 随寿命变化的只有 `mode = 1`（单曲线）与 `mode = 2`（双曲线，逐粒子按
+           * `p.vmix` 在 min/max 曲线间插值）；`mode = 0/3` 是出生时定死的常量/随机常量，
+           * 用 `spawn()` 存下的 `p.uvFrameOver`。
+           */
+          const cv =
+            foMM && (foMM.mode === 1 || foMM.mode === 2)
+              ? lifeMul(foMM, pr, p.vmix)
+              : null;
           const over = !foMM
             ? pr // 兼容不带该字段的旧 config：等价于曲线 0→1（= 旧行为）
             : cv !== null
