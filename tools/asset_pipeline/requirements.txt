@@ -1,0 +1,10 @@
+# Python dependencies for tools/asset_pipeline (P0 sources).
+# Install with:
+#   python -m pip install -r tools/asset_pipeline/requirements.txt
+#
+# UnityPy: reading iqigam-prefixed Unity AssetBundles (TextAsset / Sprite / ...).
+UnityPy>=1.20
+#
+# lupa: embeds LuaJIT 2.1 (`lupa.luajit21.LuaRuntime`) to execute the game's
+# LuaJIT bytecode config tables.  Windows wheels are available on PyPI.
+lupa>=2.0
