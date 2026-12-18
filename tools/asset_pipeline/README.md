@@ -146,17 +146,15 @@ python tools/asset_pipeline/tests/smoke_real_sources.py --root "<Android>"
 - Catalog：116 灵魂 / 498 皮肤（spine 250、live2d 248）/ 112 control / 1205 动作 /
   1910 prefab 条目；S9/S8/S6 映射分别 control `604/603/601`，prefab 依赖分别落在
   `23_spine/dressspine/_batch7.ab` / `_batch3.ab` / `_batch1.ab`。
-- 当前样本里有 6 个缺失依赖包（如 S8 的 `_batch2/_batch3`），是 150 个缺失 AB 的子集，
-  catalog 已在对应皮肤 `missing_bundles` 中显式标出。
+- **2026-12-18 已按用户指令补齐 150 个缺失 AB**（`restore --apply --verify-md5`，
+  150/150 写入、0 失败；磁盘 799/799、缺失 0）；重跑 `index --fail-on-missing`：
+  R=0、catalog `missing_bundles=[]`、`skins_with_missing_bundles=0`、warnings 0。
+  （此前 S8 缺的 `_batch2/_batch3` 等 6 个依赖包均已补齐。）
 
-## 阻断项与待人工确认
+## 当前状态与后续
 
-1. **150 个缺失 AB 未补齐**：按约束我没有运行 `restore --apply`。请人工确认后执行：
-   ```bash
-   python tools/asset_pipeline/cli.py restore --root "<Android>" --apk "<base.apk>" --apply --verify-md5
-   ```
-   补齐后重跑 `index --fail-on-missing` 与 smoke，预期缺包归零；S8 等原本缺依赖的皮肤
-   的 `missing_bundles` 应清空。
+1. P0 已完成：资源补齐（799/799）、sqlite 索引、catalog（498 皮肤）、LuaJIT/CSV/assetMap 数据源、
+   离线单测 33 项与真实只读 smoke 41 项全部通过。
 2. P0 之外尚无解码/投影/校验实现（`extract/project/validate/batch` 占位），因此尚未生成
    任何壁纸工程或素材，也未操作 Wallpaper Engine / 部署。
 3. `assetMap.clv` 的 `DepAbList` 仅作依赖线索；P1 需在 AB 解码时实测对象依赖确认。
