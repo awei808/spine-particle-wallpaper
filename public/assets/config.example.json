@@ -45,6 +45,7 @@
     "standbyKinds": ["chat"],
     "touchKinds": ["touch"],
     "resumeKinds": ["greet"],
+    "resetOnResume": false,
     "eventFamilies": [
       {
         "id": "normal",

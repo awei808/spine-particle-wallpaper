@@ -1711,11 +1711,61 @@ const main = async () => {
    *   "订阅了却不播"或"没订阅却以为会播"。
    */
   const resumeGreetEnabled = eventSource.length > 0 && resumeKinds.length > 0;
+  /**
+   * ★★ **回到壁纸时重置播放状态**（2026-12-18，TODO §1.4 N2）。
+   *
+   * 缺省 `false`：保持"暂停位置恢复"（BGM/语音从暂停处续播、当前动作不动）。
+   * 开启后，页面可见 / 窗口聚焦 / WE 取消暂停三个恢复入口统一走
+   * `resetPlaybackOnResume`：
+   *   - `touchController.reset()` 取消当前动作与排队、清纯台词计时；
+   *   - `idleSequence.reset()` 让常驻序列回到起点静默重接管 track 0；
+   *   - `audioMaster.reset()` 统一复位已登记音频：BGM 从 0 开始、语音停止且不复活；
+   *   - `voiceBubble.reset()` 立即收起字幕（清掉自动收起/淡出计时器）；
+   *   - `markActivity()` 复位待机计时（避免回来立刻弹待机念白）。
+   *
+   * ⚠️ **首次进入的自动问候规则不变**：`bootGreetTimer`（`greetingDelayMs`）不在这条
+   *   路径里，也不会被清掉；问候去重（`lastGreetingAt`）/冷却/配额历史同样不清。
+   */
+  const resetOnResume = subtitleCfg?.resetOnResume === true;
+  /**
+   * 恢复入口**合并窗口**（毫秒）：浏览器切回标签页时 `visibilitychange` 与 `focus`
+   * 常成对几乎同时到达，只应算一次恢复 —— 否则第二个信号会立刻 reset 掉第一个信号
+   * 刚播出的问候/动作。真正离开（hidden / WE 暂停）会把标记清零，下次回来必重置。
+   */
+  const RESUME_RESET_COALESCE_MS = 1000;
+  let lastResumeResetAt = -Infinity;
+  const resetPlaybackOnResume = (reason: string): void => {
+    if (!resetOnResume) {
+      return;
+    }
+    const nowMs = Date.now();
+    const delta = nowMs - lastResumeResetAt;
+    // 负差（系统时钟被回拨）与问候去重同口径：不当作"刚刚重置过"
+    if (delta >= 0 && delta < RESUME_RESET_COALESCE_MS) {
+      return;
+    }
+    lastResumeResetAt = nowMs;
+    /**
+     * 顺序：先摘动作/序列（排队模式 `touchController.reset()` 会连 track 0 一起清，
+     * 紧接着 `idleSequence.reset()` 静默接管回起点），再统一复位音频、收起字幕、
+     * 复位待机计时。`voiceBubble.reset()` 不回调 `onItem`，所以不会又冒一句旧台词。
+     */
+    touchController?.reset();
+    idleSequence?.reset();
+    audioMaster.reset();
+    voiceBubble?.reset();
+    markActivity();
+    console.info('[resume] 回到壁纸：重置播放状态（%s）', reason);
+  };
   /** 进入暂停的时刻（秒）。`0` = 当前没在暂停中 */
   let pausedAt = 0;
   const onPauseChange = (isPaused: boolean) => {
     if (isPaused) {
       pausedAt = Date.now() / 1000;
+      if (resetOnResume) {
+        // 新的一次离开 ⇒ 下次 WE 恢复必须重新 reset（不被上一轮合并窗口吃掉）
+        lastResumeResetAt = -Infinity;
+      }
       return;
     }
     // 没经历过暂停（宿主上线时可能补发一次 setPaused(false)）⇒ 不当成"回主界面"
@@ -1736,6 +1786,13 @@ const main = async () => {
      *   短暂停（切个窗口几秒）同样要复位，那是最常见的一档。
      */
     markActivity();
+    /**
+     * ★ 开启「回到壁纸重置」时，WE 恢复也算恢复入口 —— **不设 15 秒门槛**，
+     *   短暂停同样要回到待机/从头播。放在 `away < 15` 早退之前。
+     */
+    if (resetOnResume) {
+      resetPlaybackOnResume('resume');
+    }
     /**
      * ★★ 时钟回退（改系统日期做节日验收）会让 `away` 为负。旧写法 `away < 15`
      *   把负差当成"刚暂停就回来"⇒ 恢复问候**永不触发**。负差 = 时钟被回拨，
@@ -1857,18 +1914,37 @@ const main = async () => {
      * 判据用 `resumeKinds`（已勾选**且**可用）而不是"配了 greet 条目"：
      * 用户把三类**显式全关**（`resumeKinds: []`）时，不必再挂一堆永远返回 false 的监听。
      * ⚠️ 反过来说：**缺省（没配 `resumeKinds`）会勾上 `greet`** ⇒ 只要配了问候就一定会挂。
+     *
+     * ★ 2026-12-18 N2：开启「回到壁纸时重置播放状态」（`resetOnResume`）时，即使
+     *   `resumeKinds: []` 也要挂 visibility/focus 两个入口，否则重置收不到这两路信号。
      */
     if (resumeGreetEnabled) {
       bootGreetTimer = window.setTimeout(() => {
         bootGreetTimer = 0;
         tryResumeEvent('boot');
       }, greetingDelayMs);
-      const onVis = () => {
-        if (!document.hidden) {
-          tryResumeEvent('visible');
+    }
+    if (resumeGreetEnabled || resetOnResume) {
+      /** 两个恢复入口统一：先按开关重置播放状态，再按原规则尝试问候 */
+      const onResumeEntry = (reason: 'visible' | 'focus') => {
+        if (resetOnResume) {
+          resetPlaybackOnResume(reason);
+        }
+        if (resumeGreetEnabled) {
+          tryResumeEvent(reason);
         }
       };
-      const onFocus = () => tryResumeEvent('focus');
+      const onVis = () => {
+        if (document.hidden) {
+          if (resetOnResume) {
+            // 新的一次离开 ⇒ 下次可见必须重新 reset（清掉上一轮合并标记）
+            lastResumeResetAt = -Infinity;
+          }
+          return;
+        }
+        onResumeEntry('visible');
+      };
+      const onFocus = () => onResumeEntry('focus');
       onVisibilityResume = onVis;
       onFocusResume = onFocus;
       document.addEventListener('visibilitychange', onVis, false);
@@ -1881,9 +1957,9 @@ const main = async () => {
      * ★★ 订阅条件**不再等于**"问候可用"（2026-10-20）：`onPauseChange` 还负责
      *   恢复时复位活动计时（见那里的注释）。若只挂了待机通道、问候全关，
      *   没有这个订阅就没人复位 ⇒ 恢复后第一个 tick 立刻弹待机念白。
-     *   ⇒ 只要**待机或问候**有一路要用，就得订阅；播不播问候由 `onPauseChange` 内部判。
+     *   ⇒ 只要**待机、问候、重置**有一路要用，就得订阅；播不播问候由 `onPauseChange` 内部判。
      */
-    if (resumeGreetEnabled || standbyKinds.length) {
+    if (resumeGreetEnabled || standbyKinds.length || resetOnResume) {
       offPauseSubscription = subscribePause(onPauseChange);
     }
     /**
@@ -2694,6 +2770,13 @@ const main = async () => {
          */
         audioPause: (v: boolean) => {
           audioMaster.apply(!!v);
+        },
+        /**
+         * 手动推一次统一复位（`resetOnResume` 开启时恢复入口的核心动作）。
+         * 给验证脚本用 —— 不依赖真实切换窗口/焦点也能验"动作/字幕/语音/BGM"是否复位。
+         */
+        resetPlayback: () => {
+          resetPlaybackOnResume('probe');
         },
       };
 

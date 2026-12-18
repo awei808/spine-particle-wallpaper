@@ -2065,6 +2065,25 @@ export type SubtitleConfig = {
    */
   resumeKinds?: TriggerEventKind[];
   /**
+   * **回到壁纸时重置播放状态**（2026-12-18，TODO §1.4 N2）。缺省 **false**。
+   *
+   * - `false`（缺省）：保持"从暂停处续播"——BGM / 语音记账 `currentTime`，
+   *   恢复后继续播；当前动作/队列不被打断。
+   * - `true`：页面重新可见、窗口重新获得焦点、WE 取消暂停等恢复入口统一执行一次
+   *   "重置"：
+   *   - 取消当前动作与排队事件（`touchController.reset()`），常驻序列回到起点；
+   *   - 立即收起字幕气泡、停止当前语音并清掉待播/降级链（不补播旧队列）；
+   *   - BGM 回到 `currentTime = 0` 从头播放；
+   *   - 重置待机计时（`lastActivityAt`）与动作/队列状态；
+   *   - **保留首次进入的自动问候规则**（启动延迟 `greetingDelayMs` 的 boot 问候计时器
+   *     不受影响，仍按原规则触发；问候去重/冷却/配额历史不清空）。
+   *
+   * 面板：「设置 → 事件触发 → 回到壁纸时重置播放状态」；保存后重载生效。
+   * ★ 与「回到壁纸可触发的事件」（`resumeKinds`）无关：即使 `resumeKinds: []`，
+   *   开启本项仍会在三个恢复入口重置播放。
+   */
+  resetOnResume?: boolean;
+  /**
    * ⚠️ **旧口径**：「休闲待机」那一条念白的 actionId（S9 = 64004）。已被 `chat` 数组取代。
    *
    * 保留仅为向后兼容：**没配 `chat` 时**，`dialogue.resolveChatIds` 会把它当成

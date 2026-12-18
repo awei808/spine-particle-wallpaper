@@ -41,13 +41,6 @@
 - 涉及：`initScene.ts`（走景唯一真源，不要第二套换算）、`settingsStore.ts`、`settingsPanel.ts`、`touchZones.ts` / `index.ts`（热区与字幕锚点同在下一套取景中投影）、`designFrame.rectAtZ` 的消费者（区分“原始设计画幅”与“当前可见范围”）。
 - 验收：关闭自适应各比例无变形/无露黑；开启自定义取景后所有层、热区、字幕锚点对齐；刷新保留；恢复默认回到现行为；`_regress/77` / `97` / `102` 零回归。
 
-#### N2 回到壁纸时重置播放状态从头播放（可开关，默认关闭）
-
-- 面板加开关；**默认关闭**（保持现有“暂停位置恢复”语义）。
-- 开启后，页面可见 / focus / WE 取消暂停等恢复入口统一：取消或复位当前动作与排队事件/语音，回到待机；收起字幕并停止当前语音（或从头播，不允许残留/旧队列补播）；BGM 从 0 开始；计时器与调度状态合理复位，保留首次进入的自动问候规则。关闭时逐字保持现行为。
-- 涉及：`audioMaster.ts`（统一 reset/restart，保持注册制，不在 bgm/voice 各自加监听）、`wePauseSignal.ts`（仍是唯一 `setPaused` 赋值点）、`index.ts`（统一恢复入口）、`touch.ts` / `idleSequence.ts` / `voiceBubble.ts`、`settingsStore.ts` / `settingsPanel.ts`。
-- 验收：开/关两态；visibility/focus/WE resume 三入口；BGM `currentTime`、语音停止/重播、动画回待机、字幕清理、队列不补播；`_regress/66` 等不得回归。
-
 ### 1.5 粒子系统：剩余差异（有意义，但非当前优先）
 
 > 2026-12-18 已修复并回归（`_regress/115`）：限速 dampen 公式 / 总速度钳制 / by-speed 读钳后速度、

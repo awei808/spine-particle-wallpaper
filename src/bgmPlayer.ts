@@ -92,6 +92,13 @@ export type BgmPlayer = {
   pause: () => void;
   /** 恢复播放（幂等；仅当此前是播放态） */
   resume: () => void;
+  /**
+   * **复位到起点并从头播放**（2026-12-18 N2，总闸 `reset()` 统一驱动）。
+   *
+   * 仅对**已 `start()` 过**的播放器生效（从未起播过的不凭空出声）；总闸处于
+   * 暂停态时只把起点归零并保留续播意图，等 `resume()` 时从头起播。
+   */
+  reset: () => void;
   /** 当前是否正在播放 */
   isPlaying: () => boolean;
   /** 当前播放位置（秒）。元素未创建时为 0 */
@@ -149,6 +156,13 @@ export const createBgmPlayer = (cfg?: BgmConfig): BgmPlayer | null => {
    *   - `dispose()` 清掉。
    */
   let wasPlaying = false;
+  /**
+   * 是否已调用过 `start()`（一旦起播意图成立就保留，直到 `dispose()`）。
+   *
+   * `wasPlaying` 会在自动播放被拒 / 自然播完时被清掉，而 `reset()` 需要区分
+   * "从未 start 过"（不该凭空出声）与"起播过、现在只是暂时没在播"⇒ 单独记账。
+   */
+  let started = false;
   /** 是否已解锁过（首次交互后置位，避免重复重试） */
   let unlocked = false;
   /** 一次性交互解锁监听是否已挂上（避免 `armUnlock` 重复累积监听） */
@@ -319,6 +333,7 @@ export const createBgmPlayer = (cfg?: BgmConfig): BgmPlayer | null => {
     if (disposed) {
       return;
     }
+    started = true;
     if (suspended) {
       // ★ 暂停期间不许起播：只记下起播意图，由 `resume()` 从头起播。
       //   注意必须在 `ensure()` 之前 —— 不创建元素也不调 `play()`。
@@ -400,10 +415,47 @@ export const createBgmPlayer = (cfg?: BgmConfig): BgmPlayer | null => {
     invokePlay(audio, onPlayRejected);
   };
 
+  /**
+   * 复位到 0 并从头播（N2）。
+   *
+   * - 从未 `start()` 过 ⇒ 什么都不做（不能因为一次 focus 就凭空起播 BGM）；
+   * - 总闸暂停中 ⇒ 只归零并保留 `wasPlaying`，等 `resume()` 时从头起播；
+   * - 否则归零：正在播时直接 seek 回 0；停着时再 `play()` 从头起播
+   *   （`ended` 的自然播完元素也会被 `play()` 回到 0）。
+   */
+  const reset = () => {
+    if (disposed || !started) {
+      return;
+    }
+    wasPlaying = true;
+    if (!el) {
+      if (!suspended) {
+        const audio = ensure();
+        invokePlay(audio, onPlayRejected);
+      }
+      return;
+    }
+    /**
+     * ★ 不 `pause()` 再 `play()`：音频总闸在 `setPaused(false)` 后刚调过 `resume()`
+     *   （可能有一个在飞的 `play()` promise），紧接着 `reset()` 若主动 `pause()`
+     *   会把那个 promise 拒成 `AbortError` → 走 `onPlayRejected` 误清 `wasPlaying`。
+     *   正在播时直接 seek 到 0 即可继续播；停着时再 `play()` 从头起播。
+     */
+    try {
+      el.currentTime = 0;
+    } catch (e) {
+      /* 尚未加载源时设 currentTime 可能抛 —— 忽略即可 */
+    }
+    if (!suspended && el.paused) {
+      invokePlay(el, onPlayRejected);
+    }
+  };
+
   return {
     start,
     pause,
     resume,
+    reset,
     isPlaying: () => !!el && !el.paused,
     currentTime: () => (el ? el.currentTime : 0),
     duration: () => (el ? el.duration : Number.NaN),
@@ -430,6 +482,7 @@ export const createBgmPlayer = (cfg?: BgmConfig): BgmPlayer | null => {
         el = null;
       }
       wasPlaying = false;
+      started = false;
       suspended = false;
       unlocked = false;
       warnedAutoplay = false;

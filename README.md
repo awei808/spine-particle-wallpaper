@@ -115,15 +115,16 @@ The settings panel splits triggering into two pages (`id` values are historical;
 
 | Page | `id` | Covers | Settings |
 | --- | --- | --- | --- |
-| **Triggers** | `sequence` | When and where it fires — trigger conditions and rules | Ambient action sequence and interval, idle duration, full-screen hit zones, click during an action, greeting mode |
+| **Triggers** | `sequence` | When and where it fires — trigger conditions and rules | Ambient action sequence and interval, idle duration, full-screen hit zones, click during an action, greeting mode, reset playback on return |
 | **Pools** | `touch` | What can be drawn after a trigger, and which animation set plays | Kind multi-selects for the first three entry points (identical, adjacent) + the last two rows: event families and animation-family display |
 
 Row order: the three entry points are listed first (idle / touch / return), followed by the two filters (event families → animation-family display). The three identical rows stay adjacent, and the filters sit after the entry points.
 
-Two behaviour switches live on the Triggers page:
+Two behaviour switches and one reset switch live on the Triggers page:
 
 - `touchFeedbackMode` — a click while an action is already playing: **`legacy`** (default; greets and chatter play immediately, clicks during a touch action are ignored) / **`immediate`** (always play the new one now) / **`queue`** (after the current one finishes) / **`none`** (no feedback).
 - `greetMode` — how a greeting is chosen: **`time`** (default, by system clock) / **`random`**.
+- `resetOnResume` — reset playback when returning to the wallpaper: **`false`** (default; keep the pause-position behaviour: BGM/voice resume where they were paused) / **`true`** (page visible, window focus and WE unpause all return to idle: cancel the current action and queued events, hide the subtitle and stop the voice, restart BGM from 0, reset the idle timer; the first-entry auto greeting rule is preserved).
 
 ### Pools page: three "events triggerable by …" multi-selects (`*Kinds`)
 

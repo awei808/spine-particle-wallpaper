@@ -77,6 +77,17 @@ export type AudioSink = {
   /** 恢复（从暂停处续播）。未处于挂起态时必须什么都不做 */
   resume: () => void;
   /**
+   * **复位到起点**（可选；2026-12-18 N2）。
+   *
+   * 由总闸的 `reset()` 统一驱动（`resetOnResume` 开启时的恢复入口）：
+   *   - BGM：`currentTime = 0` 并从头播放（仍尊重总闸暂停态）；
+   *   - 语音：停止当前、清掉待播/在飞降级链（不补播旧队列）。
+   *
+   * 没实现本方法的 sink 在 `reset()` 时跳过 —— 仍保持注册制，不在播放器里
+   * 各自订阅宿主信号（不变式 1）。
+   */
+  reset?: () => void;
+  /**
    * 供诊断用的一句话标识（会打进暂停/恢复日志）。
    *
    * 有意用最宽松的结构：只取 `name` / `label` 字段，不为诊断给 sink 强加接口。
@@ -98,6 +109,13 @@ export type AudioMaster = {
   isPaused: () => boolean;
   /** 已登记的音频路数（诊断/验证用） */
   size: () => number;
+  /**
+   * **统一复位**已登记的全部音频（只对实现了 `reset()` 的 sink 调用）。
+   *
+   * 不改变总闸的「已暂停」状态与登记表；由恢复入口在 `resetOnResume` 开启时调用
+   * （`index.ts` 的 `resetPlaybackOnResume`）。BGM 从头播、语音停下且不复活。
+   */
+  reset: () => void;
   /**
    * 手动推一次暂停/恢复（不改变"已暂停"标记以外的东西）。
    *
@@ -211,6 +229,34 @@ export const createAudioMaster = (opts?: { log?: boolean }): AudioMaster => {
     },
     isPaused: () => paused,
     size: () => sinks.size,
+    reset: () => {
+      if (disposed) {
+        return;
+      }
+      // 快照遍历理由同 push：sink 回调理论上可能增删登记
+      const list = Array.from(sinks.values());
+      list.forEach((sink) => {
+        if (typeof sink.reset !== 'function') {
+          return;
+        }
+        try {
+          sink.reset();
+        } catch (e) {
+          console.warn(
+            '[audio] 复位 %s 失败: %s',
+            sink.name ?? '?',
+            (e as Error)?.message ?? e
+          );
+        }
+      });
+      if (log && list.length) {
+        console.debug(
+          `[audio] 复位 ${list.length} 路音频: ${list
+            .map((s) => s.name ?? '?')
+            .join(', ')}`
+        );
+      }
+    },
     apply: (next: boolean) => {
       onPauseSignal(next);
     },

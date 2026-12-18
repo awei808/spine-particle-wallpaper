@@ -248,6 +248,13 @@ export type VoicePlayer = {
    *   `stop()`/`dispose()` 停掉的，不会被凭空唤醒。
    */
   resume: () => void;
+  /**
+   * **复位到空闲**（2026-12-18 N2，总闸 `reset()` 统一驱动）。
+   *
+   * 语义 = `stop()`：停止当前语音、进度归零、作废在飞降级链并清掉暂停期间
+   * 延后的待播（`deferredFile`）⇒ 恢复后旧队列不会补播/复活。
+   */
+  reset: () => void;
   /** 当前是否在播（元素未创建时为 `false`） */
   isPlaying: () => boolean;
   /** 当前播放位置（秒）。元素未创建时为 0 */
@@ -725,11 +732,23 @@ export const createVoicePlayer = (
     }
   };
 
+  /**
+   * 复位到空闲（N2）：停止当前语音并作废待播/在飞降级链。
+   *
+   * 直接复用 `stop()` —— 那里已经包含 `cancelPending()`（代际 +1、摘 error 监听）、
+   * 清 `deferredFile`、`currentTime = 0` 与 `wasPlaying = false` 四件事，避免
+   * 再堆一份半截逻辑。**没有**"从头重播"：旧队列不补播。
+   */
+  const reset = () => {
+    stop();
+  };
+
   return {
     play,
     stop,
     pause,
     resume,
+    reset,
     isPlaying: () => !!el && !el.paused,
     currentTime: () => (el ? el.currentTime : 0),
     setVolume: (v: number) => {
