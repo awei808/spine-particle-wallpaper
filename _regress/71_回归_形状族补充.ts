@@ -94,6 +94,7 @@ type Sample = { x: number; y: number; vx: number; vy: number };
  */
 function sample(base: any, shapeOverride: any, n: number, batch?: [number, number]) {
   const cfg = JSON.parse(JSON.stringify(base));
+  delete cfg.nodeQuat; // 本测试只测 2D 形状采样；nodeQuat 3D 投影由 115 回归
   cfg.shape = Object.assign({}, cfg.shape, shapeOverride);
   cfg.maxNumParticles = 1000000;
   const a: any = new ParticleAnimator(cfg, new THREE.Texture());
@@ -233,6 +234,7 @@ function main() {
   // 用一条 startSpeed ≠ 0 的基底（若无则覆盖一个非 0 常量）
   const spdBase = { mode: 0, a: 40, b: 40, keysA: [], keysB: [] };
   const c3 = JSON.parse(JSON.stringify(base));
+  delete c3.nodeQuat;
   c3.startSpeed = spdBase;
   const dirOv = Object.assign(
     { type: 0, arc: 360, arcMode: 0, radiusThickness: 0.6, radius: 9 },

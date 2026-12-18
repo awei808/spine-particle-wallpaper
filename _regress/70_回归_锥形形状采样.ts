@@ -95,6 +95,7 @@ type Sample = { x: number; y: number; vx: number; vy: number };
  */
 function sample(base: any, shapeOverride: any, n: number, batch?: [number, number]) {
   const cfg = JSON.parse(JSON.stringify(base));
+  delete cfg.nodeQuat; // 本测试只测 2D 形状采样；nodeQuat 3D 投影由 115 回归
   cfg.shape = Object.assign({}, cfg.shape, shapeOverride);
   cfg.maxNumParticles = 1000000;
   const a: any = new ParticleAnimator(cfg, new THREE.Texture());
@@ -370,12 +371,25 @@ function main() {
     '`m_Scale` 与 `m_Rotation` 的顺序 = Unity `TRS`（先缩放后旋转，R·S）',
     max(normBack) <= 1 + 1e-6 && max(normRaw) > 1.05
   );
-  const SD2 = sample(base, { arc: 360, arcMode: 0, radiusThickness: 1, boxX: 0, boxY: 0 }, 2000);
+  // ★ 2026-12-18 Unity 实测更正：显式 0 是**合法压扁**（S9 niao m_Scale=(1,0,1)），
+  //   只有字段缺省才回落 1；旧测试把"0 也当 1"钉成了预期，是错误口径。
+  const SD2 = sample(base, { arc: 360, arcMode: 0, radiusThickness: 1, boxX: 0, boxY: 0 }, 500);
   const rho2 = SD2.map((p) => Math.hypot(p.x, p.y));
   chk(
-    'boxX / boxY 缺省或 0 ⇒ 视为 1（半径不放大，旧 config 零回归）',
-    Math.abs(max(rho2) - R) / R < 1e-3,
+    'boxX / boxY 显式 0 ⇒ 形状压成一点（Unity 实测：0 不是 1）',
+    max(rho2) < 1e-9,
     `max ρ/R = ${(max(rho2) / R).toFixed(6)}`
+  );
+  const SD3 = sample(
+    base,
+    { arc: 360, arcMode: 0, radiusThickness: 1, boxX: undefined, boxY: undefined },
+    2000
+  );
+  const rho3 = SD3.map((p) => Math.hypot(p.x, p.y));
+  chk(
+    'boxX / boxY 缺省 ⇒ 视为 1（半径不放大，旧 config 零回归）',
+    Math.abs(max(rho3) - R) / R < 1e-3,
+    `max ρ/R = ${(max(rho3) / R).toFixed(6)}`
   );
 
   /* ── ⑦ ConeVolume 的轴向几何 ────────────────────────────────────────── */
@@ -514,16 +528,28 @@ function main() {
 
   /* ── ⑧ 方向发散口径 ─────────────────────────────────────────────────── */
   console.log('');
-  console.log('[8] 方向发散 = 锥轴 ± (ρ/R)·(angle/2)，幅度不随 arc 变');
+  console.log('[8] 方向发散 = 锥轴 ± atan(tan(angle)·ρ/R)（Unity 2022.3 实测公式）');
   const sv = S.filter((p) => Math.hypot(p.vx, p.vy) > 1e-9);
   if (sv.length) {
     const devs = sv.map((p) => Math.abs(angDiff(Math.atan2(p.vy, p.vx), dirAngle)));
-    const lim = ((base.shape.angle || 0) / 2) * DEG;
+    const rotRad = (base.nodeRotZ || 0) * DEG;
+    const errs = S.map((p, i) => {
+      const b = rotVec2(p.x, p.y, -rotRad);
+      const ratio = Math.min(1, Math.hypot(b.x / scX0, b.y / scY0) / R);
+      const want = Math.atan(Math.tan(((base.shape.angle || 0) * DEG)) * ratio);
+      const got = Math.abs(angDiff(Math.atan2(S[i].vy, S[i].vx), dirAngle));
+      return Math.abs(got - want);
+    });
     console.log(
-      `   偏轴角 max=${(max(devs) / DEG).toFixed(4)}° 上限 (angle/2)=${(lim / DEG).toFixed(3)}°` +
-        `（粒子里有 ${sv.length}/${S.length} 颗 startSpeed ≠ 0）`
+      `   偏轴角 max=${(max(devs) / DEG).toFixed(4)}°（angle=${(base.shape.angle || 0).toFixed(2)}°）` +
+        ` 逐颗公式误差 max=${max(errs).toExponential(3)} rad`
     );
-    chk('全部偏轴角 ≤ angle/2', max(devs) <= lim + 1e-6);
+    chk('全部偏轴角 ≤ angle', max(devs) <= ((base.shape.angle || 0) * DEG) + 1e-6);
+    chk(
+      '逐颗满足 tan(dev) = tan(angle)·(ρ/R)',
+      max(errs) < 1e-4,
+      `max |Δdev| = ${max(errs).toExponential(3)} rad`
+    );
   } else {
     console.log('   基准记录 startSpeed ≡ 0（如 S8 特效）⇒ 方向发散不影响观感，跳过幅值断言');
     chk('startSpeed ≡ 0 时速度恒为 0', S.every((p) => p.vx === 0 && p.vy === 0));

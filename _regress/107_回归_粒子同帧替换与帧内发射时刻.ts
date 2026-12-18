@@ -93,6 +93,7 @@ const K = (a: number) => ({ mode: 0, a, b: a });
 /** 造一条干净基底（从真实 config 的一个 particle 记录复制后覆写无关模块） */
 function makeBase(real: any, over: any = {}) {
   const c: any = JSON.parse(JSON.stringify(real));
+  delete c.nodeQuat;
   Object.assign(c, {
     name: 'p107',
     localScale: 1,

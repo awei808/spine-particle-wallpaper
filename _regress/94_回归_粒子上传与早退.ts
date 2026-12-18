@@ -103,6 +103,7 @@ const K = (a: number) => ({ mode: 0, a, b: a });
  */
 function makeBase(real: any, over: any = {}) {
   const c: any = JSON.parse(JSON.stringify(real));
+  delete c.nodeQuat;
   Object.assign(c, {
     name: 'p94',
     localScale: 1,

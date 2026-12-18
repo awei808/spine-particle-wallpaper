@@ -88,6 +88,7 @@ const DT = 0.05;
  */
 function makeBase(real: any) {
   const c: any = JSON.parse(JSON.stringify(real));
+  delete c.nodeQuat;
   c.name = 'p2base'; // 固定：rng 种子 = f(name.length)，各变体必须同名才好逐位比较
   c.localScale = 1;
   c.unitScale = 1;
@@ -405,12 +406,18 @@ function main() {
   console.log('[7] 真实记录原样跑：z / vz 必为 0，且"渲染真值"没被打坏');
   const REAL = JSON.parse(JSON.stringify(real));
   REAL.prewarm = false;
+  // 真实 qiqiu 带 nodeQuat（3D 投影）：圆锥发散的本地 Y 分量落到世界深度 z，
+  // 因此这里不再要求 z/vz 恒 0；只在缺省 nodeQuat 的旧口径下才应为 0。
   const RREAL = run(REAL, 30);
   let allZero = true;
   for (const q of RREAL.anim.particles) {
     if (q.z !== 0 || q.vz !== 0) allZero = false;
   }
-  chk('真实记录：所有粒子 z / vz 恒 0（P2 未掺入既有行为）', allZero);
+  chk(
+    '真实记录（nodeQuat 3D 投影）：z / vz 有限且非 NaN',
+    RREAL.anim.particles.every((q: any) => isFinite(q.z) && isFinite(q.vz)),
+    `z/vz 可非 0（Unity 3D 速度深度分量）；allZero=${allZero}`
+  );
   chk('真实记录：仍有粒子在跑', RREAL.anim.particles.length > 0,
     `count=${RREAL.anim.particles.length}`);
   /**
@@ -427,10 +434,10 @@ function main() {
    */
   if (REAL_NV.clamp) REAL_NV.clamp.enabled = false;
   const RN = run(REAL_NV, 30);
-  chk('真实记录关掉 VOL+clamp 后：spd 逐位 = hypot(vx, vy+gvy)',
+  chk('真实记录关掉 VOL+clamp 后：spd 逐位 = hypot(vx, vy+gvy, vz)',
     RN.anim.particles.length > 0 &&
       RN.anim.particles.every(
-        (q: any) => Math.abs(q.spd - Math.hypot(q.vx, q.vy + q.gvy)) <= 1e-9
+        (q: any) => Math.abs(q.spd - Math.hypot(q.vx, q.vy + q.gvy, q.vz)) <= 1e-9
       ),
     `样本 spd=${RN.anim.particles.map((q: any) => q.spd.toFixed(3)).join(',')}`);
 

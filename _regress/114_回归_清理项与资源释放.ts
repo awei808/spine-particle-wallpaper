@@ -628,6 +628,7 @@ console.log('\nA. 死代码接线 / 移除 + pagehide dispose 统一入口');
       } else {
         const K = (a: number) => ({ mode: 0, a, b: a });
         const c: any = JSON.parse(JSON.stringify(real));
+        delete c.nodeQuat;
         c.name = 'trail114';
         c.localScale = 1;
         c.unitScale = 1;

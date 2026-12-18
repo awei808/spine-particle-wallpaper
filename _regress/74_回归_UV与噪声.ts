@@ -116,6 +116,7 @@ const DT = 0.05;
  */
 function makeBase(real: any) {
   const c: any = JSON.parse(JSON.stringify(real));
+  delete c.nodeQuat;
   c.name = 'p4base';
   c.localScale = 1;
   c.unitScale = 1;

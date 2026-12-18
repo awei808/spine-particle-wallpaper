@@ -73,6 +73,7 @@ npx ts-node --transpile-only _regress/<脚本名>.ts [参数...]
 | `112_回归_排队动作回调与交接保护.ts` | **无**（动画状态桩：排队项真正开播才回调/计数、dispose 不回调、`manual=true` 随动作传到开播载荷；自动通道交接窗口与序列 gap 让位；`poolOfKind` enabled 判据） | — | — |
 | `113_回归_相机兜底与音频暂停.ts` | **无**（无 texture 层 `computeFitBase` 设计深度兜底 + `computeFitView` 生产取景几何；BGM suspended/ended 与恢复被拒补挂解锁、距结束<50ms/loop 暂停；`audioMaster`/`armPauseSignal` 初始暂停态） | — | — |
 | `114_回归_清理项与资源释放.ts` | **无**（DOM 替身 + 可选 `WK_CONFIG`：静态断言 subEmitter 校验已接线 / 死导出已删 / pagehide 非 bfcache 才 disposeAll 且覆盖 11 个体 / 自动播放句柄释放 / render 停帧闸门；运行时 bgmPlayer/audioMaster/settingsPanel/触摸排队 dispose 摘监听与 flashTimer；pointerTrail 空帧不标脏 + 区间上传；丝带环形缓冲上限与新旧顺序） | `WK_CONFIG`（可选） | `public/assets/config.json` 或 demo S9 |
+| `115_回归_Unity粒子语义修正.ts` | **无**（Unity 2022.3.62f2 实测对照：dampen `(1-d)^(30dt)`、限速钳总速度含 VOL + by-speed 读钳后速度、重力不乘 localScale、TwoCurves 逐粒子双曲线、锥形 `tan(dev)=tan(angle)·ρ/ρ_max`、m_Scale 显式 0、S9 qiqiu/niao 的 `nodeQuat` 3D 投影与 `niao.shape.boxY=0`） | `WK_CONFIG`（可选） | `public/assets/config.json` 或 demo S9 |
 
 > ⚠️ **编号先看现状再取号**：`docx/PLAN_自定义事件系统_2026-10-18.md` §10 把自定义事件的
 > S1~S9 排在 **83~88**（77 = 触摸热区、82 = 多格式语音均已落地；78~81 留给并行工作线）。
@@ -81,7 +82,8 @@ npx ts-node --transpile-only _regress/<脚本名>.ts [参数...]
 > **103 热区引用共享** / **104 纯台词事件** / **105 手动触发记账**），**106~110 已用**。
 > **111~113 已于 2026-12-17 落地**（P1 缺陷回归：111 面板缩放与滑块口径 / 112 排队动作回调与交接保护 / 113 相机兜底与音频暂停）。
 > **114 已于 2026-12-18 落地**（#25 P2 清理：死代码接线 / dispose 资源释放 / 每帧分配）。
-> 新脚本落地前先 `ls _regress` 确认下一个可用号（**115** 起）。
+> **115 已于 2026-12-18 落地**（Unity 粒子语义修正：dampen/限速/重力/TwoCurves/锥形方向/`nodeQuat`）。
+> 新脚本落地前先 `ls _regress` 确认下一个可用号（**116** 起）。
 
 例：
 
