@@ -1,0 +1,743 @@
+"""Offline unit tests for P1 decode / adapters / validate (synthetic fixtures only)."""
+
+from __future__ import annotations
+
+import json
+import math
+import tempfile
+import unittest
+from pathlib import Path
+
+from tools.asset_pipeline.adapters.action_effects import sanitize_particle_name
+from tools.asset_pipeline.adapters.events_builder import (
+    _expand_env,
+    apply_phase_animations,
+    build_builtin_events,
+    build_events,
+    collect_animation_names,
+    collect_voice_files,
+    load_custom_events,
+    load_event_manual_overrides,
+    write_events_jsonc,
+)
+from tools.asset_pipeline.adapters.jsonc import load_jsonc, strip_jsonc
+from tools.asset_pipeline.adapters.scene_model import build_scene_model
+from tools.asset_pipeline.adapters.we_projector import (
+    _build_meshes,
+    _clean_particle_model,
+    _copy_ui_theme_assets,
+)
+from tools.asset_pipeline.decode.particle import (
+    _alpha_keys,
+    _curve,
+    _scalar_curve_value,
+    _start_color_gradient,
+    _trail_config,
+)
+from tools.asset_pipeline.decode.pointer_textures import resolve_pointer_trail_textures
+from tools.asset_pipeline.decode.prefab_walk import qmul, qrot, z_deg_of
+from tools.asset_pipeline.decode.spine_unit import _varint, animation_exists
+from tools.asset_pipeline.validate.golden import compare_golden
+from tools.asset_pipeline.validate.skeleton import validate_project
+
+
+class _Repo:
+    def lookup_one(self, prefix: str, key):
+        if prefix == "CfgCVTable":
+            return {"Id": key, "Text": f"line-{key}", "SoundID": 100, "TextTime": 5}
+        if prefix == "CfgSoundTable":
+            return {"Id": key, "FileName": "CV/Test/voice.ogg", "Loop": True}
+        return None
+
+    def get_single(self, name: str):
+        return {}
+
+
+class JsoncAndEventsTest(unittest.TestCase):
+    def test_strip_jsonc_comments_and_trailing_commas(self):
+        txt = '{\n  // head\n  "a": 1, /* inline */\n  "b": [1, 2,],\n  "s": "// not comment",\n}\n'
+        data = json.loads(strip_jsonc(txt))
+        self.assertEqual(data, {"a": 1, "b": [1, 2], "s": "// not comment"})
+
+    def test_custom_events_from_and_roundtrip(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            src = root / "events.jsonc"
+            src.write_text(
+                '// header\n{"schema":1,"events":[{"id":"game:1","text":"x"},{"id":"custom:a","on":["touch"],"text":"y"},]}\n',
+                encoding="utf-8",
+            )
+            ov = {"customEventsFrom": "events.jsonc"}
+            custom = load_custom_events(ov, root)
+            self.assertEqual([e["id"] for e in custom], ["custom:a"])
+            out = root / "out.jsonc"
+            write_events_jsonc(out, custom)
+            parsed = load_jsonc(out)
+            self.assertEqual(parsed["events"][0]["id"], "custom:a")
+            self.assertEqual(parsed["schema"], 1)
+
+    def test_collects(self):
+        events = [
+            {"animation": "greet", "voice": "CV/A/x.ogg", "variants": [{"animation": "chat", "voice": "y.ogg"}]},
+            {"phaseAnimations": {"oath": "greet_marry"}},
+        ]
+        self.assertEqual(collect_animation_names(events), ["greet", "chat", "greet_marry"])
+        self.assertEqual(collect_voice_files(events), ["CV/A/x.ogg", "y.ogg"])
+
+    def test_build_builtin_events(self):
+        catalog = {
+            "controllers": {
+                "604": {
+                    "fields": {
+                        "MorningGreetings": 64001,
+                        "NoonGreetings": 64002,
+                        "EveningGreetings": 64003,
+                        "StandbyAction": 64004,
+                        "TouchFeedback": [64005, 64006],
+                    }
+                }
+            },
+            "actions": {
+                str(aid): {
+                    "animation": "greet" if aid <= 64003 else "chat",
+                    "action_name": f"label-{aid}",
+                    "cv_id": 1000 + aid,
+                }
+                for aid in (64001, 64002, 64003, 64004, 64005, 64006)
+            },
+        }
+        events, warnings = build_builtin_events(_Repo(), catalog, 604)
+        self.assertEqual(len(events), 6)
+        self.assertEqual(warnings, [])
+        self.assertEqual(events[0]["id"], "game:64001")
+        self.assertEqual(events[0]["on"], ["resume"])
+        self.assertEqual(events[0]["when"], {"time": {"start": 5, "end": 12}})
+        self.assertEqual(events[0]["text"], "line-65001")
+        self.assertEqual(events[0]["voice"], "CV/Test/voice.ogg")
+        self.assertEqual(events[0]["textTime"], 5)
+        self.assertEqual(events[3]["on"], ["standby"])
+        self.assertEqual(events[5]["kind"], "touch")
+        self.assertNotIn("when", events[4])
+
+
+class ParticleMathTest(unittest.TestCase):
+    def test_curve_rounding_and_modes(self):
+        c = {
+            "minMaxState": 1,
+            "scalar": 1.0,
+            "minScalar": 0.5,
+            "maxCurve": {
+                "m_Curve": [
+                    {"time": 0.1055412, "value": 0.86074316},
+                    {"time": 1.0, "value": 1.0},
+                ]
+            },
+            "minCurve": {"m_Curve": []},
+        }
+        out = _curve(c, 0.0, 0.0)
+        self.assertEqual(out["mode"], 1)
+        self.assertEqual(out["a"], 1.0)
+        self.assertEqual(out["b"], 0.5)
+        self.assertEqual(out["keysA"], [[0.105541, 0.860743], [1.0, 1.0]])
+        self.assertEqual(out["keysB"], [])
+        empty = _curve(None, 2.0, 3.0)
+        self.assertEqual(empty, {"mode": 0, "a": 2.0, "b": 3.0, "keysA": [], "keysB": []})
+
+    def test_alpha_keys(self):
+        grad = {
+            "maxGradient": {
+                "m_NumAlphaKeys": 3,
+                "atime0": 0,
+                "key0": {"a": 0.0},
+                "atime1": 32768,
+                "key1": {"a": 1.0},
+                "atime2": 65535,
+                "key2": {"a": 0.0},
+            }
+        }
+        keys = _alpha_keys(grad)
+        self.assertEqual(keys[0], [0.0, 0.0])
+        self.assertEqual(keys[1][0], round(32768 / 65535, 6))
+        self.assertEqual(keys[1][1], 1.0)
+        self.assertEqual(keys[2], [1.0, 0.0])
+        self.assertEqual(_alpha_keys(None), [[0.0, 1.0], [1.0, 1.0]])
+
+
+class DamageFreeGeometryTest(unittest.TestCase):
+    def test_quat_helpers(self):
+        q = (0.0, 0.0, math.sin(math.radians(-13.0)), math.cos(math.radians(-13.0)))
+        self.assertAlmostEqual(z_deg_of(q), -26.0, places=6)
+        # identity multiply keeps q
+        self.assertEqual(qmul((0, 0, 0, 1), q), q)
+
+    def test_animation_exists_length_prefixed(self):
+        raw = b"\x00junk" + _varint(len(b"idle") + 1) + b"idle" + b"tail"
+        self.assertTrue(animation_exists(raw, "idle"))
+        self.assertFalse(animation_exists(raw, "greet"))
+
+    def test_build_meshes_and_clean_particle(self):
+        scene = {
+            "textures": [
+                {
+                    "texture_name": "b.png",
+                    "width": 10.0,
+                    "height": 20.0,
+                    "position": {"x": 1.0, "y": 2.0, "z": -10.0},
+                    "color": [1, 1, 1, 1],
+                }
+            ],
+            "spines": [
+                {
+                    "skeletonFileName": "a.skel",
+                    "atlasFileName": "a.atlas",
+                    "animationName": "idle",
+                    "scale": 0.5,
+                    "position": {"x": 0.0, "y": 0.0, "z": -5.0},
+                }
+            ],
+            "particles": [
+                {
+                    "model": {
+                        "type": "particle",
+                        "name": "p",
+                        "position": {"x": 0.0, "y": 0.0, "z": -1.0},
+                        "unitScale": 1.0,
+                        "meta_only": {"ignored": True},
+                    }
+                }
+            ],
+        }
+        meshes = _build_meshes(scene)
+        self.assertEqual([m["type"] for m in meshes], ["texture", "spine", "particle"])
+        self.assertEqual(meshes[0]["textureFileName"], "b.png")
+        self.assertEqual(meshes[1]["scale"], 0.5)
+        cleaned = _clean_particle_model(scene["particles"][0]["model"])
+        self.assertIn("unitScale", cleaned)
+        self.assertNotIn("meta_only", cleaned)
+
+
+class SceneModelProjectionTest(unittest.TestCase):
+    def _raw_image(self, seq, name, active, ui_x, ui_y, w, h, order=1):
+        return {
+            "node_name": f"Image_{seq}",
+            "path": f"Root/Layer/Image_{seq}",
+            "order": order,
+            "dfs": seq,
+            "image_seq": seq,
+            "active": active,
+            "ui_x": ui_x,
+            "ui_y": ui_y,
+            "ui_w": w,
+            "ui_h": h,
+            "color": [1, 1, 1, 1],
+            "zdeg": 0.0,
+            "image_type": 0,
+            "border": [0, 0, 0, 0],
+            "sprite": {"name": name, "bundle": "b.ab", "pid": 1},
+        }
+
+    def test_calibration_include_inactive_and_projection(self):
+        raw = {
+            "images": [
+                self._raw_image(1, "Bg_A", True, 0.0, 192.0, 1700.0, 1558.0),
+                self._raw_image(2, "Bg_B", False, 10.0, 20.0, 100.0, 50.0),
+                self._raw_image(3, "Bg_C", True, 100.0, 0.0, 200.0, 100.0, order=2),
+            ],
+            "spines": [],
+            "particles": [],
+            "animations": [],
+            "warnings": [],
+        }
+        sat = 2.0 * 1520.0 * math.tan(math.radians(59.255924 / 2.0)) / 750.0
+        profile = {
+            "canvas": {"width": 1700, "height": 750, "fov": 59.255924, "cameraX": -33.96},
+            "calibration": {
+                "zBase": -1520.0,
+                "zStep": 10.0,
+                "designOffset": {"x": -14.731712, "y": 33.6086},
+                "origin": {"x": 0.0, "y": 0.0},
+                "includeSprites": ["Bg_B"],
+                "excludeSprites": [],
+            },
+            "template": {},
+            "_override_path": "x.json",
+        }
+        scene = build_scene_model(
+            store=None,  # type: ignore[arg-type]
+            raw_prefab=raw,
+            selected={"skin_key": "T", "slug": "T", "runtime": "spine", "control_id": None},
+            catalog={},
+            repo=_Repo(),
+            profile=profile,
+            base_dir=Path("."),
+        )
+        self.assertEqual(len(scene["textures"]), 3)
+        by_name = {t["sprite_name"]: t for t in scene["textures"]}
+        # sequence 1 -> z -1520; seq 2 -> -1510; seq 3 -> -1500
+        self.assertAlmostEqual(by_name["Bg_A"]["position"]["z"], -1520.0)
+        self.assertAlmostEqual(by_name["Bg_B"]["position"]["z"], -1510.0)
+        self.assertAlmostEqual(by_name["Bg_C"]["position"]["z"], -1500.0)
+        exp_x = (0.0 - 14.731712) * sat
+        self.assertAlmostEqual(by_name["Bg_A"]["position"]["x"], round(exp_x, 2), places=2)
+        self.assertAlmostEqual(by_name["Bg_A"]["width"], round(1700 * sat, 2), places=2)
+
+    def test_exclude_sprites(self):
+        raw = {"images": [self._raw_image(1, "Bad", True, 0, 0, 10, 10)], "spines": [], "particles": [], "animations": [], "warnings": []}
+        profile = {
+            "canvas": {"width": 1700, "height": 750, "fov": 59.255924, "cameraX": 0.0},
+            "calibration": {"excludeSprites": ["Bad"]},
+            "template": {},
+        }
+        scene = build_scene_model(
+            store=None,  # type: ignore[arg-type]
+            raw_prefab=raw,
+            selected={"skin_key": "T", "slug": "T", "runtime": "spine", "control_id": None},
+            catalog={},
+            repo=_Repo(),
+            profile=profile,
+            base_dir=Path("."),
+        )
+        self.assertEqual(scene["textures"], [])
+
+
+class ValidationTest(unittest.TestCase):
+    def _write_project(self, root: Path, x: float = 1.0) -> None:
+        assets = root / "assets"
+        assets.mkdir(parents=True, exist_ok=True)
+        cfg = {
+            "width": 1700,
+            "height": 750,
+            "fov": 59.255924,
+            "fitAspect": "width",
+            "dpr": "auto",
+            "antialias": False,
+            "touch": {"enabled": True, "zones": []},
+            "meshes": [
+                {
+                    "type": "texture",
+                    "textureFileName": "bg.png",
+                    "width": 10.0,
+                    "height": 10.0,
+                    "position": {"x": x, "y": 0.0, "z": -10.0},
+                }
+            ],
+        }
+        (assets / "config.json").write_text(json.dumps(cfg), encoding="utf-8")
+        write_events_jsonc(assets / "events.jsonc", [{"id": "custom:a", "on": ["touch"], "text": "hi"}])
+        (assets / "bg.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+
+    def test_compare_golden_pass_and_diff(self):
+        with tempfile.TemporaryDirectory() as td:
+            gen = Path(td) / "gen"
+            gold = Path(td) / "gold"
+            self._write_project(gen, x=1.0)
+            self._write_project(gold, x=1.0)
+            rep = compare_golden(gen, gold / "assets")
+            self.assertTrue(rep["summary"]["ok"], rep["summary"])
+            self._write_project(gen, x=2.0)
+            rep2 = compare_golden(gen, gold / "assets")
+            self.assertFalse(rep2["summary"]["ok"])
+            diffs = rep2["meshes"]["texture"]["layers"]["bg.png"]
+            self.assertTrue(diffs)
+
+    def test_validate_project_structure(self):
+        with tempfile.TemporaryDirectory() as td:
+            proj = Path(td) / "p"
+            self._write_project(proj)
+            rep = validate_project(proj)
+            self.assertTrue(rep["ok"], rep["errors"])
+            (proj / "assets" / "bg.png").unlink()
+            rep2 = validate_project(proj)
+            self.assertFalse(rep2["ok"])
+
+
+class P2EventsAndFamiliesTest(unittest.TestCase):
+    def test_marry_actions_families_phase_and_voice_basename(self):
+        catalog = {
+            "controllers": {
+                "1": {
+                    "fields": {
+                        "TouchFeedback": [100, 200],
+                        "MarryAction": [200],
+                    }
+                }
+            },
+            "actions": {
+                "100": {"animation": "chat", "action_name": "L100", "cv_id": 1100},
+                "200": {"animation": "touch1", "action_name": "L200", "cv_id": 1200},
+            },
+        }
+        override = {
+            "config": {
+                "subtitle": {
+                    "eventFamilies": [
+                        {"id": "postMarry", "matchSuffix": "_marry"},
+                        {"id": "normal", "fallback": True},
+                    ]
+                }
+            },
+            "events": {"voiceMode": "basename"},
+        }
+        doc = build_events(_Repo(), catalog, 1, override, base_dir=Path("."))
+        events = {e["id"]: e for e in doc["events"]}
+        self.assertEqual(set(events), {"game:100", "game:200"})
+        self.assertEqual(events["game:100"]["phase"], "normal")
+        self.assertEqual(events["game:100"]["on"], ["touch"])
+        self.assertEqual(events["game:100"]["voice"], "voice.ogg")
+        self.assertEqual(events["game:200"]["phase"], "postMarry")
+        self.assertEqual(events["game:200"]["animation"], "touch1")
+        self.assertEqual(doc["warnings"], [])
+
+    def test_phase_animations_picks_marry_suffix_candidate(self):
+        events = [
+            {"id": "game:1", "actionId": 1, "animation": "chat"},
+            {"id": "game:2", "actionId": 2, "animation": "greet"},
+        ]
+        action_table = {
+            1: {"MarryActionState": "Marry"},
+            2: {"MarryActionState": "Marry"},
+        }
+        warnings: list[str] = []
+        apply_phase_animations(
+            events, action_table, {"chat", "chat2_marry", "greet", "greet_marry"}, "postMarry", "_marry", warnings
+        )
+        self.assertEqual(events[0]["phaseAnimations"], {"postMarry": "chat2_marry"})
+        self.assertNotIn("phaseAnimations", events[1])
+        self.assertEqual(warnings, [])
+
+    def test_event_overrides_from_env_expansion_and_labels(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            src = root / "gold.jsonc"
+            src.write_text(
+                '{"schema":1,"events":[{"id":"game:7","label":"golden-label","note":"n"},{"id":"custom:x","displayName":"D"}]}',
+                encoding="utf-8",
+            )
+            old = __import__("os").environ.get("TEST_GOLD_EVENTS")
+            __import__("os").environ["TEST_GOLD_EVENTS"] = str(src)
+            try:
+                self.assertEqual(_expand_env("${TEST_GOLD_EVENTS:-missing}"), str(src))
+                self.assertEqual(_expand_env("${UNSET_X:-fallback}"), "fallback")
+                ov = {"eventOverridesFrom": "${TEST_GOLD_EVENTS:-missing}"}
+                manual = load_event_manual_overrides(ov, root)
+                self.assertEqual(manual["game:7"]["label"], "golden-label")
+                self.assertEqual(manual["custom:x"]["displayName"], "D")
+            finally:
+                if old is None:
+                    __import__("os").environ.pop("TEST_GOLD_EVENTS", None)
+                else:
+                    __import__("os").environ["TEST_GOLD_EVENTS"] = old
+
+
+class P2ParticleExtendedAndPointerTest(unittest.TestCase):
+    def test_extended_curve_and_start_color_helpers(self):
+        c = {
+            "minMaxState": 1,
+            "scalar": 1.0,
+            "minScalar": 0.5,
+            "maxCurve": {
+                "m_Curve": [
+                    {"time": 0.0, "value": 0.0, "inSlope": 4.0, "outSlope": 4.0},
+                    {"time": 1.0, "value": 1.0, "inSlope": 0.0, "outSlope": 5.0},
+                ],
+                "m_PreInfinity": 2,
+                "m_PostInfinity": 1,
+            },
+            "minCurve": {"m_Curve": []},
+        }
+        out = _curve(c, 0.0, 0.0, extended=True)
+        self.assertEqual(out["pre"], 2)
+        self.assertEqual(out["post"], 1)
+        self.assertEqual(out["headSlope"], 4.0)
+        self.assertEqual(out["tailSlope"], 5.0)
+        self.assertNotIn("pre", _curve(c, 0.0, 0.0))
+
+        grad = _start_color_gradient(
+            {
+                "minMaxState": 2,
+                "minColor": {"r": 0.5, "g": 0.25, "b": 0.0, "a": 0.25},
+                "maxColor": {"r": 1.0, "g": 1.0, "b": 1.0, "a": 1.0},
+            },
+            2,
+        )
+        self.assertEqual(grad["colorKeys"], [[0.0, [0.5, 0.25, 0.0]], [1.0, [1.0, 1.0, 1.0]]])
+        self.assertEqual(grad["alphaKeys"], [[0.0, 0.25], [1.0, 1.0]])
+        self.assertEqual(_scalar_curve_value({"minMaxState": 3, "scalar": 6.0, "minScalar": 2.0}), 4.0)
+        self.assertEqual(_scalar_curve_value({"minMaxState": 0, "scalar": 5.0}), 5.0)
+
+    def test_trail_config_and_particle_overrides(self):
+        trail = _trail_config(
+            {
+                "TrailModule": {
+                    "enabled": True,
+                    "lifetime": {"scalar": 0.5},
+                    "minVertexDistance": 0.2,
+                    "widthOverTrail": {"minMaxState": 3, "scalar": 15.0, "minScalar": 10.0},
+                    "textureMode": 0,
+                    "colorOverTrail": {
+                        "maxGradient": {
+                            "m_NumAlphaKeys": 2,
+                            "atime0": 0,
+                            "key0": {"a": 0.0},
+                            "atime1": 65535,
+                            "key1": {"a": 1.0},
+                        }
+                    },
+                    "colorOverLifetime": {
+                        "maxGradient": {
+                            "m_NumAlphaKeys": 2,
+                            "atime0": 0,
+                            "key0": {"a": 1.0},
+                            "atime1": 65535,
+                            "key1": {"a": 0.0},
+                        }
+                    },
+                }
+            }
+        )
+        self.assertEqual(trail["lifetime"], 0.5)
+        self.assertEqual(trail["width"]["a"], 15.0)
+        self.assertEqual(trail["colorOverTrailAlpha"][0], [0.0, 0.0])
+        self.assertEqual(trail["colorOverTrailAlpha"][1], [1.0, 1.0])
+        self.assertIsNone(_trail_config({"TrailModule": {"enabled": False}}))
+
+    def test_action_effects_name_sanitize(self):
+        self.assertEqual(sanitize_particle_name("glow01 (1)"), "glow01_1")
+        self.assertEqual(sanitize_particle_name("huaban (2)"), "huaban_2")
+        self.assertEqual(sanitize_particle_name("fx_glow 01"), "fx_glow_01")
+
+    def test_pointer_texture_scene_source_and_no_demo_fallback(self):
+        profile = {
+            "config": {
+                "pointerTrail": {
+                    "enabled": True,
+                    "emitters": [{"textureFileName": "FX_by_trail01.png"}],
+                }
+            }
+        }
+        existing = {
+            "fx_by_trail01": {"name": "FX_by_trail01", "bundle": "14_effect/ui/batch1.ab", "pid": 123}
+        }
+        warnings: list[str] = []
+
+        class _NoSourceStore:
+            def get(self, rel):
+                raise RuntimeError("no source bundle")
+
+        items = resolve_pointer_trail_textures(_NoSourceStore(), profile, existing, [], warnings)
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0]["source"], "scene_particle")
+        self.assertEqual(items[0]["file_name"], "FX_by_trail01.png")
+        self.assertEqual(items[0]["bundle"], "14_effect/ui/batch1.ab")
+        self.assertEqual(warnings, [])
+        # unresolved requests fail loudly and never copy a demo fallback
+        warnings2: list[str] = []
+        items2 = resolve_pointer_trail_textures(_NoSourceStore(), profile, {}, [], warnings2)
+        self.assertEqual(items2, [])
+        self.assertEqual(len(warnings2), 1)
+        self.assertIn("no fallback copy", warnings2[0])
+
+
+class P2ProjectionScheduleTest(unittest.TestCase):
+    def _img(self, seq, name, order, dfs, active=True, **extra):
+        d = {
+            "node_name": f"Image_{seq}",
+            "path": f"Root/Layer/Image_{seq}",
+            "order": order,
+            "dfs": dfs,
+            "image_seq": seq,
+            "active": active,
+            "ui_x": 0.0,
+            "ui_y": 0.0,
+            "ui_w": 100.0,
+            "ui_h": 50.0,
+            "color": [1, 1, 1, 1],
+            "zdeg": 0.0,
+            "image_type": 0,
+            "border": [0, 0, 0, 0],
+            "sprite": {"name": name, "bundle": "b.ab", "pid": 1},
+        }
+        d.update(extra)
+        return d
+
+    def test_draw_schedule_fixed_z_and_particle_overrides(self):
+        from unittest import mock
+
+        raw = {
+            "images": [
+                self._img(1, "Bg_A", 1, 1),
+                self._img(2, "Bg_B", 2, 1),
+            ],
+            "spines": [],
+            "particles": [
+                {"node_name": "p1", "path": "Root/FX/p1", "order": 1, "dfs": 2, "ui_x": 10.0, "ui_y": 20.0}
+            ],
+            "animations": [],
+            "warnings": [],
+        }
+        profile = {
+            "canvas": {"width": 1700, "height": 750, "fov": 29.990158, "cameraX": 0.0},
+            "calibration": {
+                "zLayout": {
+                    "mode": "draw_schedule",
+                    "start": -1440.0,
+                    "step": 3.0,
+                    "fixedZ": {"texture:Bg_B": -1450.0},
+                },
+                "particleOverrides": {
+                    "_note": "ignored",
+                    "p1": {"_note": "manual", "localScale": 0.5, "position": {"x": 9.0, "y": 8.0, "z": -1437.0}},
+                },
+            },
+            "template": {},
+        }
+        fake_built = {
+            "model": {"type": "particle", "name": "p1", "renderer": {"alignment": 2}, "localScale": 1.0},
+            "meta": {},
+        }
+        with mock.patch(
+            "tools.asset_pipeline.adapters.scene_model.build_particle_model",
+            return_value=fake_built,
+        ):
+            scene = build_scene_model(
+                store=None,  # type: ignore[arg-type]
+                raw_prefab=raw,
+                selected={"skin_key": "T", "slug": "T", "runtime": "spine", "control_id": None},
+                catalog={},
+                repo=_Repo(),
+                profile=profile,
+                base_dir=Path("."),
+            )
+        by_tex = {t["sprite_name"]: t for t in scene["textures"]}
+        self.assertEqual(by_tex["Bg_A"]["position"]["z"], -1440.0)
+        self.assertEqual(by_tex["Bg_B"]["position"]["z"], -1450.0)
+        self.assertEqual(len(scene["particles"]), 1)
+        p = scene["particles"][0]["model"]
+        self.assertEqual(p["localScale"], 0.5)
+        self.assertEqual(p["position"], {"x": 9.0, "y": 8.0, "z": -1437.0})
+        self.assertNotIn("_note", p)
+
+    def test_mesh_emission_new_fields(self):
+        scene = {
+            "textures": [
+                {
+                    "texture_name": "t.png",
+                    "width": 2.0,
+                    "height": 3.0,
+                    "position": {"x": 0.0, "y": 0.0, "z": -1.0},
+                    "scaleX": 1,
+                    "limitEdge": {"left": 10},
+                    "spinDegPerSec": 12.5,
+                }
+            ],
+            "spines": [
+                {
+                    "skeletonFileName": "s.skel",
+                    "atlasFileName": "s.atlas",
+                    "animationName": "idle",
+                    "scale": 1.0,
+                    "position": {"x": 0.0, "y": 0.0, "z": -2.0},
+                    "is_main": True,
+                    "flip_x": True,
+                    "flip_y": False,
+                }
+            ],
+            "particles": [],
+        }
+        meshes = _build_meshes(scene, {"emitIsCharacter": True})
+        tex, spine = meshes
+        self.assertEqual(tex["scaleX"], 1)
+        self.assertEqual(tex["limitEdge"], {"left": 10})
+        self.assertEqual(tex["spinDegPerSec"], 12.5)
+        self.assertTrue(spine["flipX"])
+        self.assertNotIn("flipY", spine)
+        self.assertTrue(spine["isCharacter"])
+        no_char = _build_meshes(scene, {"emitIsCharacter": False})[1]
+        self.assertNotIn("isCharacter", no_char)
+        cleaned = _clean_particle_model(
+            {
+                "type": "particle",
+                "startColorGradient": {"mode": 2},
+                "gravityModifier": 0.0,
+                "trail": None,
+                "autoplay": False,
+                "looping": False,
+                "fadeBelowDesignFrame": 50,
+                "meta_only": 1,
+            }
+        )
+        for key in ("startColorGradient", "gravityModifier", "trail", "autoplay", "looping", "fadeBelowDesignFrame"):
+            self.assertIn(key, cleaned)
+        self.assertNotIn("meta_only", cleaned)
+
+    def test_ui_theme_asset_copy_and_validation(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td) / "repo"
+            assets = Path(td) / "out" / "assets"
+            assets.mkdir(parents=True)
+            (root / "public" / "assets").mkdir(parents=True)
+            (root / "public" / "assets" / "bubble_frame.png").write_bytes(b"png")
+            warnings: list[str] = []
+            copied = _copy_ui_theme_assets(
+                {"subtitle": {"skin": {"image": "bubble_frame.png"}}}, assets, root, warnings
+            )
+            self.assertEqual(copied, ["bubble_frame.png"])
+            self.assertTrue((assets / "bubble_frame.png").is_file())
+            self.assertEqual(warnings, [])
+            # validation fails when subtitle.skin.image is missing
+            (assets / "bubble_frame.png").unlink()
+            (assets / "config.json").write_text(
+                json.dumps(
+                    {
+                        "subtitle": {"skin": {"image": "bubble_frame.png"}},
+                        "touch": {"enabled": True},
+                        "meshes": [],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            write_events_jsonc(assets / "events.jsonc", [{"id": "custom:a", "on": ["touch"], "text": "x"}])
+            rep = validate_project(assets.parent)
+            self.assertFalse(rep["ok"])
+            self.assertFalse(rep["checks"]["uiSkin"]["exists"])
+            self.assertTrue(any("missing UI skin image" in e for e in rep["errors"]))
+
+
+class BatchTargetTest(unittest.TestCase):
+    def test_groups_slug_and_picks_spine(self):
+        from tools.asset_pipeline.cli import _batch_targets
+
+        catalog = {
+            "skins": [
+                {
+                    "skin_key": "T_S9",
+                    "slug": "T_S9",
+                    "dress_id": 2,
+                    "runtime": "live2d",
+                    "control_id": 1,
+                    "has_spine_control": True,
+                    "display_name": "角色·皮肤",
+                    "aliases": ["角色/皮肤"],
+                    "missing_bundles": [],
+                },
+                {
+                    "skin_key": "T_S9",
+                    "slug": "T_S9",
+                    "dress_id": 1,
+                    "runtime": "spine",
+                    "control_id": 1,
+                    "has_spine_control": True,
+                    "display_name": "角色·皮肤",
+                    "aliases": ["角色/皮肤"],
+                    "missing_bundles": [],
+                },
+            ]
+        }
+        targets = _batch_targets(catalog, "角色/皮肤")
+        self.assertEqual(len(targets), 1)
+        self.assertEqual(targets[0]["dress_id"], 1)
+        self.assertEqual(targets[0]["runtime"], "spine")
+
+
+if __name__ == "__main__":
+    unittest.main()

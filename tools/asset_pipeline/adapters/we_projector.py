@@ -1,0 +1,473 @@
+"""S3 WE projection: scene_model -> config.json / events.jsonc / assets."""
+
+from __future__ import annotations
+
+import json
+import shutil
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+from PIL import Image
+
+from ..decode import audio as audio_mod
+from ..decode.asset_refs import read_typetree
+from ..decode.bundle_store import BundleStore
+from ..decode.spine_unit import extract_spine_unit
+from ..errors import DependencyError, PipelineError
+from .events_builder import write_events_jsonc
+
+PARTICLE_CONFIG_KEYS = [
+    "type",
+    "name",
+    "clipToDesignFrame",
+    "renderer",
+    "textureFileName",
+    "maskFileName",
+    "blend",
+    "alphe",
+    "startColor",
+    "startColorGradient",
+    "unitScale",
+    "localScale",
+    "sizeScale",
+    "startDelay",
+    "nodeRotZ",
+    "emitDir",
+    "nodeQuat",
+    "cycleSec",
+    "maxNumParticles",
+    "prewarm",
+    "startLifetime",
+    "startSpeed",
+    "startSize",
+    "startSizeY",
+    "startSizeZ",
+    "size3D",
+    "startRotation",
+    "gravityModifier",
+    "rotationEnabled",
+    "rotationCurve",
+    "velocity",
+    "sizeModule",
+    "colorModule",
+    "uv",
+    "customData",
+    "emission",
+    "shape",
+    "clamp",
+    "noise",
+    "scale",
+    "position",
+    "groupRotation",
+    "trail",
+    "autoplay",
+    "looping",
+    "fadeBelowDesignFrame",
+]
+
+
+def _deep_merge(base: dict[str, Any], extra: dict[str, Any]) -> dict[str, Any]:
+    out = dict(base)
+    for k, v in extra.items():
+        if isinstance(v, dict) and isinstance(out.get(k), dict):
+            out[k] = _deep_merge(out[k], v)
+        else:
+            out[k] = v
+    return out
+
+
+def _export_texture(
+    store: BundleStore,
+    bundle_rel: str | None,
+    pid: int | None,
+    name: str,
+    out_dir: Path,
+    *,
+    skip_existing: bool = True,
+) -> str | None:
+    if not bundle_rel or not pid:
+        return None
+    fname = name if name.lower().endswith(".png") else name + ".png"
+    dest = out_dir / fname
+    if skip_existing and dest.is_file():
+        return fname
+    be = store.get(bundle_rel)
+    obj = be.obj(int(pid))
+    if obj is None or obj.type.name != "Texture2D":
+        return None
+    img = obj.read().image
+    if img is None:
+        return None
+    img = img.convert("RGBA")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    img.save(dest, "PNG")
+    return fname
+
+
+def _export_sprite(store: BundleStore, bundle_rel: str | None, pid: int | None, name: str, out_dir: Path) -> str | None:
+    if not bundle_rel or not pid:
+        return None
+    fname = name if name.lower().endswith(".png") else name + ".png"
+    dest = out_dir / fname
+    if dest.is_file():
+        return fname
+    be = store.get(bundle_rel)
+    obj = be.obj(int(pid))
+    if obj is None:
+        return None
+    try:
+        img = obj.read().image
+    except Exception:
+        return None
+    if img is None:
+        return None
+    img = img.convert("RGBA")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    img.save(dest, "PNG")
+    return fname
+
+
+_UI_THEME_ASSETS = ("bubble_frame.png",)
+
+
+def _copy_ui_theme_assets(
+    cfg: dict[str, Any],
+    assets_dir: Path,
+    repo_root: Path | str | None,
+    warnings: list[str],
+) -> list[str]:
+    """Copy framework UI skin images (never game content, never pointerTrail).
+
+    The bubble skin is a local framework asset looked up in ``public/assets``
+    (no demo fallback copy).
+    """
+    names: list[str] = []
+    sub = cfg.get("subtitle")
+    skin = sub.get("skin") if isinstance(sub, dict) else None
+    if isinstance(skin, dict) and isinstance(skin.get("image"), str):
+        names.append(Path(skin["image"]).name)
+    for n in _UI_THEME_ASSETS:
+        if n not in names:
+            names.append(n)
+    root = Path(repo_root) if repo_root else Path(__file__).resolve().parents[3]
+    roots = [root / "public" / "assets"]
+    copied: list[str] = []
+    for name in names:
+        if not name:
+            continue
+        if (assets_dir / name).is_file():
+            copied.append(name)
+            continue
+        for r in roots:
+            src = r / name
+            if src.is_file():
+                shutil.copy2(src, assets_dir / name)
+                copied.append(name)
+                break
+        else:
+            warnings.append(f"framework UI asset {name} not found in repo theme directories")
+    return copied
+
+
+def _clean_particle_model(model: dict[str, Any]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for k in PARTICLE_CONFIG_KEYS:
+        if k in model:
+            out[k] = model[k]
+    return out
+
+
+def _build_meshes(scene: dict[str, Any], profile: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+    profile = profile or {}
+    meshes: list[dict[str, Any]] = []
+    for t in sorted(scene.get("textures") or [], key=lambda x: x["position"]["z"]):
+        m: dict[str, Any] = {
+            "type": "texture",
+            "textureFileName": t["texture_name"],
+            "width": t["width"],
+            "height": t["height"],
+            "tilesHorizontal": 1,
+            "tilesVertical": 1,
+            "numTiles": 1,
+            "tileDisplayDuration": 0,
+            "scale": 1,
+            "position": t["position"],
+        }
+        col = t.get("color")
+        if isinstance(col, list) and len(col) >= 4 and any(abs(float(c) - 1.0) > 1e-6 for c in col):
+            m["color"] = col
+        if abs(float(t.get("zdeg", 0.0))) > 1e-4:
+            m["rotation"] = float(t["zdeg"])
+        if "scaleX" in t:
+            m["scaleX"] = t["scaleX"]
+        if t.get("limitEdge"):
+            m["limitEdge"] = t["limitEdge"]
+        if "spinDegPerSec" in t and abs(float(t["spinDegPerSec"])) > 1e-9:
+            m["spinDegPerSec"] = float(t["spinDegPerSec"])
+        meshes.append(m)
+    for sp in scene.get("spines") or []:
+        m = {
+            "type": "spine",
+            "skeletonFileName": sp["skeletonFileName"],
+            "atlasFileName": sp["atlasFileName"],
+            "animationName": sp["animationName"],
+            "scale": sp["scale"],
+            "position": sp["position"],
+        }
+        if sp.get("flip_x"):
+            m["flipX"] = True
+        if sp.get("flip_y"):
+            m["flipY"] = True
+        calib = profile.get("calibration") or {}
+        if bool(profile.get("emitIsCharacter", calib.get("emitIsCharacter", False))):
+            m["isCharacter"] = bool(sp.get("is_main"))
+        meshes.append(m)
+    for pt in scene.get("particles") or []:
+        meshes.append(_clean_particle_model(pt["model"]))
+    return meshes
+
+
+def project_scene(
+    scene: dict[str, Any],
+    out_dir: Path | str,
+    *,
+    store: BundleStore,
+    profile: dict[str, Any],
+    asset_map_path: Path | str | None,
+    ffmpeg_exe: str | None,
+    shell_from: Path | str | None = None,
+    resolve_audio: bool = True,
+    repo_root: Path | str | None = None,
+) -> dict[str, Any]:
+    out_dir = Path(out_dir)
+    assets_dir = out_dir / "assets"
+    assets_dir.mkdir(parents=True, exist_ok=True)
+    warnings: list[str] = list(scene.get("warnings") or [])
+    exported: dict[str, Any] = {
+        "textures": [],
+        "spines": [],
+        "particle_textures": [],
+        "theme_assets": [],
+        "audio": [],
+        "skipped_audio": [],
+    }
+
+    # ---------------- config ------------------------------------------
+    template = dict(profile.get("template") or {})
+    template.pop("meshes", None)
+    config_override = profile.get("config") or {}
+    cfg = _deep_merge(template, config_override)
+    canvas = scene.get("canvas") or {}
+    for k in ("width", "height", "fov", "cameraX", "dpr", "antialias", "maxFps", "fitAspect"):
+        if k in canvas and k in ("width", "height", "fov", "cameraX", "dpr", "antialias", "maxFps", "fitAspect"):
+            cfg[k] = canvas[k]
+    # remove deprecated aspect gates (PLAN §2.1/§2.4)
+    cfg.pop("minAspect", None)
+    cfg.pop("maxAspect", None)
+    if scene.get("actionEffects"):
+        cfg["actionEffects"] = scene["actionEffects"]
+    cfg["meshes"] = _build_meshes(scene, profile)
+
+    # touch: always design-pixel zones
+    touch = dict(cfg.get("touch") or {})
+    if not touch:
+        touch = {
+            "enabled": True,
+            "showZones": False,
+            "zones": [
+                {
+                    "id": "hit1",
+                    "label": "whole screen",
+                    "design": {"x": 0, "y": 0, "w": int(canvas.get("width", 1700)), "h": int(canvas.get("height", 750))},
+                }
+            ],
+        }
+    cfg["touch"] = touch
+
+    # bgm
+    bgm_scene = scene.get("bgm") or {}
+    bgm = dict(cfg.get("bgm") or {})
+    if bgm_scene.get("basename"):
+        profile_bgm = config_override.get("bgm") if isinstance(config_override.get("bgm"), dict) else {}
+        bgm["enabled"] = bool(profile_bgm.get("enabled", True))
+        bgm["file"] = profile_bgm.get("file") or bgm_scene["basename"]
+        bgm["path"] = profile_bgm.get("path") or "./assets/bgm/"
+        bgm["volume"] = profile_bgm.get("volume", 0.5)
+        bgm["loop"] = bool(profile_bgm.get("loop", bgm_scene.get("loop", True)))
+    cfg["bgm"] = bgm
+    if "pointerTrail" in cfg and cfg.get("pointerTrail") is None:
+        cfg.pop("pointerTrail", None)
+
+    # ---------------- assets: textures --------------------------------
+    for t in scene.get("textures") or []:
+        name = _export_sprite(store, t.get("bundle"), t.get("pid"), t["texture_name"], assets_dir)
+        if name:
+            exported["textures"].append(name)
+        else:
+            warnings.append(f"texture export failed: {t['texture_name']}")
+
+    # ---------------- assets: spines --------------------------------
+    for sp in scene.get("spines") or []:
+        try:
+            info = extract_spine_unit(store, sp["unit_info"], assets_dir, pma_unpremultiply=True)
+            exported["spines"].append(info)
+        except Exception as exc:
+            warnings.append(f"spine export failed for {sp['skeletonFileName']}: {type(exc).__name__}: {exc}")
+
+    # ---------------- assets: particle textures ---------------------
+    for pt in scene.get("particles") or []:
+        meta = pt.get("meta") or {}
+        for key in ("main_texture", "mask_texture"):
+            tex = meta.get(key)
+            if not tex:
+                continue
+            fname = _export_texture(store, tex.get("bundle"), tex.get("pid"), tex["name"], assets_dir)
+            if fname:
+                if fname not in exported["particle_textures"]:
+                    exported["particle_textures"].append(fname)
+            else:
+                warnings.append(f"particle texture export failed: {tex.get('name')}")
+
+    # ---------------- assets: extra textures (pointerTrail) ----------
+    exported["pointer_trail_textures"] = []
+    for item in scene.get("extra_textures") or []:
+        fname = _export_texture(
+            store, item.get("bundle"), item.get("pid"), item.get("file_name") or item.get("name", ""), assets_dir
+        )
+        if fname:
+            if fname not in exported["particle_textures"]:
+                exported["particle_textures"].append(fname)
+            exported["pointer_trail_textures"].append(
+                {
+                    "file": fname,
+                    "source": item.get("source", ""),
+                    "bundle": item.get("bundle"),
+                    "pid": item.get("pid"),
+                    "texture_name": item.get("name"),
+                }
+            )
+        else:
+            warnings.append(f"pointerTrail source texture export failed: {item}")
+    pointer_trail = cfg.get("pointerTrail")
+    if isinstance(pointer_trail, dict) and pointer_trail.get("enabled"):
+        for em in pointer_trail.get("emitters") or []:
+            fname = em.get("textureFileName") if isinstance(em, dict) else None
+            if not fname:
+                continue
+            if not (assets_dir / fname).is_file():
+                warnings.append(
+                    f"pointerTrail texture {fname} missing from generated assets (source resolution failed)"
+                )
+
+    # ---------------- assets: framework UI theme ----------------------
+    exported["theme_assets"] = _copy_ui_theme_assets(cfg, assets_dir, repo_root, warnings)
+
+    # ---------------- assets: audio ----------------------------------
+    events_doc = scene.get("events") or {"schema": 1, "events": []}
+    events = events_doc.get("events") or []
+    if resolve_audio:
+        audio_map = None
+        if asset_map_path and Path(asset_map_path).is_file():
+            try:
+                audio_map = audio_mod.build_audio_map(asset_map_path)
+            except Exception as exc:
+                warnings.append(f"audio map build failed: {type(exc).__name__}: {exc}")
+        if audio_map is None:
+            warnings.append("audio assetMap unavailable; voice/bgm extraction skipped")
+        else:
+            voice_dir = assets_dir / "voice"
+            try:
+                voices = set()
+                for ev in events:
+                    v = ev.get("voice")
+                    if isinstance(v, str) and v:
+                        voices.add(v)
+                    for var in ev.get("variants") or []:
+                        if isinstance(var, dict) and isinstance(var.get("voice"), str):
+                            voices.add(var["voice"])
+                for voice in sorted(voices):
+                    basename = Path(voice.replace("\\", "/")).name
+                    dest = voice_dir / basename
+                    try:
+                        info = audio_mod.extract_audio_to_ogg(
+                            store,
+                            audio_map,
+                            voice,
+                            dest,
+                            ffmpeg_exe or "",
+                            quality=5.0,
+                        )
+                        exported["audio"].append(info)
+                    except DependencyError as exc:
+                        exported["skipped_audio"].append({"voice": voice, "reason": str(exc)})
+                    except PipelineError as exc:
+                        exported["skipped_audio"].append({"voice": voice, "reason": str(exc)})
+            except Exception as exc:
+                warnings.append(f"voice extraction failed: {type(exc).__name__}: {exc}")
+            if bgm_scene.get("file_name"):
+                dest = assets_dir / "bgm" / bgm_scene["basename"]
+                try:
+                    info = audio_mod.extract_audio_to_ogg(
+                        store,
+                        audio_map,
+                        bgm_scene["file_name"],
+                        dest,
+                        ffmpeg_exe or "",
+                        quality=5.0,
+                    )
+                    exported["audio"].append(info)
+                except DependencyError as exc:
+                    exported["skipped_audio"].append({"bgm": bgm_scene["file_name"], "reason": str(exc)})
+                except PipelineError as exc:
+                    exported["skipped_audio"].append({"bgm": bgm_scene["file_name"], "reason": str(exc)})
+    if exported["skipped_audio"]:
+        warnings.append(
+            f"{len(exported['skipped_audio'])} audio file(s) were not transcoded (see skipped_audio)"
+        )
+
+    # ---------------- write config/events ----------------------------
+    config_path = assets_dir / "config.json"
+    config_path.write_text(
+        json.dumps(cfg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+    )
+    events_path = assets_dir / "events.jsonc"
+    write_events_jsonc(events_path, events)
+
+    # optional engine shell copy (index.html/bundle.js/project.json)
+    if shell_from:
+        src = Path(shell_from)
+        if src.is_dir():
+            for name in ("index.html", "bundle.js", "bundle.js.map", "project.json", "preview.jpg"):
+                sp = src / name
+                if sp.is_file():
+                    shutil.copy2(sp, out_dir / name)
+
+    result = {
+        "out_dir": str(out_dir),
+        "assets_dir": str(assets_dir),
+        "config": str(config_path),
+        "events": str(events_path),
+        "mesh_counts": {
+            "texture": len(scene.get("textures") or []),
+            "spine": len(scene.get("spines") or []),
+            "particle": len(scene.get("particles") or []),
+        },
+        "exported": exported,
+        "warnings": warnings,
+    }
+    # strip bulky metadata from manifest
+    manifest = dict(result)
+    manifest["exported"] = {
+        "textures": len(exported["textures"]),
+        "spines": len(exported["spines"]),
+        "particle_textures": len(exported["particle_textures"]),
+        "pointer_trail_textures": exported.get("pointer_trail_textures", []),
+        "theme_assets": exported.get("theme_assets", []),
+        "audio": len(exported["audio"]),
+        "skipped_audio": exported["skipped_audio"],
+    }
+    (out_dir / "project_manifest.json").write_text(
+        json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+    )
+    return result

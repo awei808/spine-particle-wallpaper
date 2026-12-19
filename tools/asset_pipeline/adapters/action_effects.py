@@ -1,0 +1,225 @@
+"""Decode controller action ``EffectId`` prefabs into particle groups + actionEffects."""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+from typing import Any
+
+from ..decode.asset_refs import read_typetree
+from ..decode.bundle_store import BundleStore
+from ..decode.particle import build_particle_model
+from ..decode.prefab_walk import walk_prefab_scene
+from ..sources.lua_source import LuaTableRepository
+
+
+def _as_int(v: Any) -> int | None:
+    if isinstance(v, bool):
+        return None
+    if isinstance(v, int):
+        return v
+    if isinstance(v, float) and v.is_integer():
+        return int(v)
+    if isinstance(v, str):
+        try:
+            return int(v.strip())
+        except ValueError:
+            return None
+    return None
+
+
+def _iter_ints(v: Any):
+    if isinstance(v, bool):
+        return
+    if isinstance(v, int):
+        yield v
+        return
+    if isinstance(v, float) and v.is_integer():
+        yield int(v)
+        return
+    if isinstance(v, list):
+        for x in v:
+            yield from _iter_ints(x)
+        return
+    if isinstance(v, dict):
+        for x in v.values():
+            yield from _iter_ints(x)
+
+
+def sanitize_particle_name(name: str) -> str:
+    s = re.sub(r"\s*\((\d+)\)\s*", r"_\1", name.strip())
+    s = re.sub(r"\s+", "_", s)
+    s = re.sub(r"[^0-9A-Za-z_]+", "_", s).strip("_")
+    return s or "particle"
+
+
+def _resolve_prefab_name(
+    repo: LuaTableRepository,
+    effect_ids: set[int],
+) -> dict[int, str]:
+    if not effect_ids:
+        return {}
+    try:
+        eff_tbl = repo.get_single("CfgEffectTable.lua")
+        ent_tbl = repo.get_single("CfgEffectEntityTable.lua")
+    except Exception:
+        return {}
+    out: dict[int, str] = {}
+    for eid in sorted(effect_ids):
+        e = eff_tbl.get(eid) if isinstance(eff_tbl, dict) else None
+        ent_id = _as_int((e or {}).get("EntityID")) if isinstance(e, dict) else None
+        if ent_id is None:
+            continue
+        ent = ent_tbl.get(ent_id) if isinstance(ent_tbl, dict) else None
+        pf = (ent or {}).get("PrefabName") if isinstance(ent, dict) else None
+        if pf:
+            out[eid] = str(pf)
+    return out
+
+
+def build_action_effects(
+    store: BundleStore,
+    catalog: dict[str, Any],
+    repo: LuaTableRepository,
+    control_id: int | None,
+    candidates: list[str],
+    *,
+    extended: bool = False,
+    renderer_style: str = "full",
+    material_cache: dict[str, Any] | None = None,
+    noise_curve_extended: bool | None = None,
+    uv_drift_from_material: bool | None = None,
+) -> dict[str, Any]:
+    """Return ``{actionEffects, particles, bindings, warnings}`` for a controller."""
+    warnings: list[str] = []
+    result: dict[str, Any] = {
+        "actionEffects": [],
+        "particles": [],
+        "bindings": {},
+        "warnings": warnings,
+    }
+    if not control_id:
+        return result
+    ctrl = (catalog.get("controllers") or {}).get(str(control_id))
+    if not isinstance(ctrl, dict):
+        return result
+    fields = ctrl.get("fields") or {}
+    action_ids = sorted(set(_iter_ints({k: v for k, v in fields.items() if k not in ("SoulAction",)})))
+    if not action_ids:
+        return result
+    try:
+        action_table = repo.get_single("CfgSoulSpineActionTable.lua")
+    except Exception as exc:
+        warnings.append(f"action effect lookup: cannot load action table: {exc}")
+        return result
+    if not isinstance(action_table, dict):
+        return result
+
+    effect_anims: dict[int, set[str]] = {}
+    effect_actions: dict[int, list[int]] = {}
+    for aid in action_ids:
+        row = action_table.get(aid)
+        if not isinstance(row, dict):
+            continue
+        for eid_key, state_key in (("EffectId", "SoulActionState"), ("MarryEffectId", "MarryActionState")):
+            eid = _as_int(row.get(eid_key))
+            state = row.get(state_key)
+            if eid and isinstance(state, str) and state:
+                effect_anims.setdefault(eid, set()).add(state)
+                effect_actions.setdefault(eid, []).append(aid)
+    if not effect_anims:
+        return result
+
+    prefab_names = _resolve_prefab_name(repo, set(effect_anims))
+    all_cands = list(candidates)
+    for extra in (
+        "14_effect/ui/batch1.ab",
+        "14_effect/ui/batch2.ab",
+        "14_effect/ui/batch3.ab",
+        "14_effect/battle/_batch11.ab",
+        "14_effect/battle/_batch12.ab",
+        "14_effect/battle/_batch10.ab",
+        "15_shader/15_shader_base.ab",
+        "03_prefabs/art_prefabs.ab",
+    ):
+        if extra not in all_cands:
+            all_cands.append(extra)
+    for extra in store.fallback_bundles():
+        if extra not in all_cands:
+            all_cands.append(extra)
+
+    effect_groups: dict[int, list[str]] = {}
+    for eid in sorted(effect_anims):
+        pname = prefab_names.get(eid)
+        if not pname:
+            warnings.append(f"action effect {eid}: prefab name not resolved from CfgEffectEntityTable")
+            continue
+        asset_path = f"Assets/03_Prefabs/ART_Prefabs/Effect/{pname}.prefab"
+        try:
+            raw = walk_prefab_scene(
+                store,
+                bg_asset_path=asset_path,
+                entity_asset_path=None,
+                candidates=all_cands,
+            )
+        except Exception as exc:
+            warnings.append(
+                f"action effect {eid} prefab {pname} walk failed: {type(exc).__name__}: {exc}"
+            )
+            continue
+        stem_base = Path(pname).name.lower()
+        suffix = stem_base.rsplit("_", 1)[-1] if "_" in stem_base else stem_base
+        prefix = f"fx_{suffix}_"
+        names: list[str] = []
+        for pt_raw in raw.get("particles") or []:
+            try:
+                built = build_particle_model(
+                    store,
+                    pt_raw,
+                    all_cands,
+                    material_cache=material_cache,
+                    extended=extended,
+                    is_action_effect=True,
+                    renderer_style=renderer_style,
+                    noise_curve_extended=noise_curve_extended,
+                    uv_drift_from_material=uv_drift_from_material,
+                )
+            except Exception as exc:
+                warnings.append(
+                    f"action effect {eid} particle {pt_raw.get('node_name')} decode failed: "
+                    f"{type(exc).__name__}: {exc}"
+                )
+                continue
+            if not built:
+                warnings.append(
+                    f"action effect {eid} particle {pt_raw.get('node_name')} skipped (no material)"
+                )
+                continue
+            model = built["model"]
+            meta = built["meta"]
+            pname2 = prefix + sanitize_particle_name(str(pt_raw.get("node_name") or "particle"))
+            model["name"] = pname2
+            meta["action_effect"] = True
+            meta["effect_id"] = eid
+            meta["effect_prefab"] = pname
+            meta["effect_animations"] = sorted(effect_anims.get(eid) or [])
+            meta["raw_node_name"] = pt_raw.get("node_name")
+            result["particles"].append({"model": model, "meta": meta, "effect_id": eid})
+            names.append(pname2)
+        effect_groups[eid] = names
+
+    bindings: dict[str, list[str]] = {}
+    for eid, anims in effect_anims.items():
+        pnames = effect_groups.get(eid) or []
+        if not pnames:
+            continue
+        for anim in anims:
+            bindings.setdefault(anim, [])
+            for n in pnames:
+                if n not in bindings[anim]:
+                    bindings[anim].append(n)
+    result["bindings"] = bindings
+    result["actionEffects"] = [
+        {"animation": anim, "particles": bindings[anim]} for anim in sorted(bindings)
+    ]
+    return result

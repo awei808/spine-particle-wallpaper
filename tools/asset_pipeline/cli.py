@@ -60,6 +60,18 @@ from tools.asset_pipeline.sources.resource_root import (
     restore_plan,
 )
 
+from tools.asset_pipeline.adapters.events_builder import build_events
+from tools.asset_pipeline.adapters.scene_model import (
+    _candidates_for,
+    build_scene_model,
+    load_profile,
+)
+from tools.asset_pipeline.adapters.we_projector import project_scene
+from tools.asset_pipeline.decode.bundle_store import BundleStore
+from tools.asset_pipeline.decode.prefab_walk import walk_prefab_scene
+from tools.asset_pipeline.validate.golden import compare_golden
+from tools.asset_pipeline.validate.skeleton import validate_project
+
 REPO_ROOT = _REPO_ROOT
 DEFAULT_WORK_DIR = REPO_ROOT / "work"
 DEFAULT_INDEX_OUT = DEFAULT_WORK_DIR / "asset-cache" / "index.sqlite"
@@ -614,16 +626,571 @@ def cmd_plan(args: argparse.Namespace) -> int:
 
 
 # --------------------------------------------------------------------------
-# placeholders (P1/P2)
+# P1: extract / project / validate / batch
 # --------------------------------------------------------------------------
 
+_ENV_FFMPEG = "SOULTIDE_FFMPEG"
 
-def _cmd_not_implemented(args: argparse.Namespace) -> int:
-    print(
-        f"[not-implemented] 子命令 '{args.command}' 在 P0 尚未实现（仅占位）。"
-        " 参见 docx/PLAN_批量解包到WE壁纸工程化方案_2026-12-17.md §4/§6。"
+
+def _profiles_dir(args: argparse.Namespace) -> Path:
+    raw = getattr(args, "profiles_dir", None)
+    if raw:
+        return Path(raw)
+    return REPO_ROOT / "tools" / "asset_pipeline" / "profiles"
+
+
+def _ffmpeg_exe(args: argparse.Namespace) -> Optional[str]:
+    raw = getattr(args, "ffmpeg", None) or os.environ.get(_ENV_FFMPEG)
+    return str(raw) if raw else None
+
+
+def _load_json_file(path: Path, label: str) -> dict:
+    if not path.is_file():
+        raise PipelineError(f"{label} 不存在: {path}")
+    try:
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+    except Exception as exc:
+        raise SourceError(f"无法读取 {label} {path}: {exc}") from exc
+    if not isinstance(data, dict):
+        raise SourceError(f"{label} {path} 顶层不是对象")
+    return data
+
+
+def _resolve_catalog_path(args: argparse.Namespace, plan: Optional[dict] = None) -> Path:
+    raw = getattr(args, "catalog", None)
+    if raw:
+        p = Path(raw)
+        return p if p.is_absolute() else (Path.cwd() / p)
+    if plan and plan.get("catalog"):
+        p = Path(str(plan["catalog"]))
+        if p.is_absolute():
+            return p
+        for base in (Path.cwd(), REPO_ROOT):
+            if (base / p).is_file():
+                return base / p
+    return DEFAULT_CATALOG_OUT
+
+
+def _select_prefab_paths(selected: dict) -> tuple[Optional[str], Optional[str]]:
+    prefabs = selected.get("prefabs") or []
+    bg_asset = None
+    for p in prefabs:
+        a = str(p.get("asset") or "")
+        if a.lower().endswith("_background.prefab"):
+            bg_asset = a
+            break
+    if not bg_asset:
+        for p in prefabs:
+            a = str(p.get("asset") or "")
+            if "maincity_dress_bg" in a.lower() and a.lower().endswith(".prefab"):
+                bg_asset = a
+                break
+    ent_asset = None
+    for p in prefabs:
+        a = str(p.get("asset") or "")
+        low = a.lower()
+        if "/dressspine/" not in low or not low.endswith(".prefab"):
+            continue
+        base = Path(low).name
+        if not base.startswith("souldress_"):
+            continue
+        if any(tok in base for tok in ("_person", "_ui", "_bg_", "_bg.", "_unlock", "_tree", "_prop", "_fx", "hitarea")):
+            continue
+        ent_asset = a
+        break
+    return bg_asset, ent_asset
+
+
+def _make_store(root: Path, max_envs: int = 8) -> BundleStore:
+    cache_path = DEFAULT_WORK_DIR / "asset-cache" / "cab_map.json"
+    return BundleStore(root, max_envs=max_envs, cache_path=cache_path)
+
+
+def _make_repo(root: Path, args: argparse.Namespace) -> LuaTableRepository:
+    lua_ab = _resolve_lua_ab(root, args)
+    if not lua_ab.is_file():
+        raise PipelineError(f"LuaJIT 资源包不存在: {lua_ab}")
+    return LuaTableRepository(LuaJitSource(lua_ab))
+
+
+def _skin_slug(selected: dict) -> str:
+    return str(selected.get("slug") or selected.get("skin_key") or "skin")
+
+
+def cmd_extract(args: argparse.Namespace) -> int:
+    plan_path = Path(args.plan).expanduser()
+    plan = _load_json_file(plan_path, "plan")
+    selected = plan.get("selected")
+    if not isinstance(selected, dict):
+        raise PipelineError(f"plan {plan_path} 缺少 selected 对象")
+    runtime = selected.get("runtime")
+    if runtime and runtime != "spine":
+        raise PipelineError(
+            f"skin {_skin_slug(selected)} runtime={runtime}; 本管线目前只支持 spine（Live2D 未纳入）"
+        )
+    catalog_path = _resolve_catalog_path(args, plan)
+    catalog = _load_json_file(catalog_path, "catalog")
+    root = _require_root(args)
+    if not root.is_dir():
+        raise PipelineError(f"资源目录不存在: {root}")
+    repo = _make_repo(root, args)
+    slug = _skin_slug(selected)
+    profile = load_profile(slug, profiles_dir=_profiles_dir(args), override_path=getattr(args, "override", None))
+    bg_asset, ent_asset = _select_prefab_paths(selected)
+    if not bg_asset:
+        raise PipelineError(f"catalog selected 缺少 MainCity_Dress_BG prefab: {slug}")
+    store = _make_store(root)
+    try:
+        raw_scene = walk_prefab_scene(
+            store,
+            bg_asset_path=bg_asset,
+            entity_asset_path=ent_asset,
+            candidates=_candidates_for(selected),
+        )
+        scene = build_scene_model(
+            store,
+            raw_scene,
+            selected,
+            catalog,
+            repo,
+            profile,
+            base_dir=REPO_ROOT,
+        )
+    finally:
+        store.save_cab_cache()
+        store.close()
+    if not scene.get("textures") and not scene.get("spines"):
+        raise PipelineError(
+            f"extract produced no textures/spines for {slug}; warnings={scene.get('warnings')[:5]}"
+        )
+    raw_doc = {
+        "schema": 1,
+        "pipeline_version": PIPELINE_VERSION,
+        "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "resource_root": str(root),
+        "catalog": str(catalog_path),
+        "plan": str(plan_path),
+        "selected": selected,
+        "profile": profile,
+        "scene": scene,
+        "raw_prefab": {
+            "prefab_path": raw_scene.get("prefab_path"),
+            "prefab_bundle": raw_scene.get("prefab_bundle"),
+            "images": len(raw_scene.get("images") or []),
+            "spines": len(raw_scene.get("spines") or []),
+            "particles": len(raw_scene.get("particles") or []),
+            "animations": len(raw_scene.get("animations") or []),
+            "warnings": raw_scene.get("warnings") or [],
+        },
+    }
+    out = Path(args.out).expanduser() if args.out else (DEFAULT_WORK_DIR / "raw" / f"{slug}.json")
+    write_json_atomic(out, raw_doc)
+    summary = {
+        "out": str(out),
+        "slug": slug,
+        "skin_key": selected.get("skin_key"),
+        "textures": len(scene.get("textures") or []),
+        "spines": len(scene.get("spines") or []),
+        "particles": len(scene.get("particles") or []),
+        "events": len((scene.get("events") or {}).get("events") or []),
+        "warnings": scene.get("warnings") or [],
+        "prefab": raw_doc["raw_prefab"]["prefab_path"],
+    }
+    if args.json:
+        _print_json(summary)
+    else:
+        print(
+            f"extract 已写入 {out}: slug={slug} textures={summary['textures']} "
+            f"spines={summary['spines']} particles={summary['particles']} events={summary['events']}"
+        )
+        for w in summary["warnings"][:12]:
+            print(f"  warning: {w}")
+    return 0
+
+
+def cmd_project(args: argparse.Namespace) -> int:
+    raw_path = Path(args.raw).expanduser()
+    raw_doc = _load_json_file(raw_path, "raw")
+    scene = raw_doc.get("scene")
+    selected = raw_doc.get("selected") or {}
+    if not isinstance(scene, dict):
+        raise PipelineError(f"raw {raw_path} 缺少 scene 对象")
+    slug = str(scene.get("slug") or _skin_slug(selected))
+    root_raw = getattr(args, "root", None) or os.environ.get(ENV_ROOT) or raw_doc.get("resource_root")
+    if not root_raw:
+        raise PipelineError(f"缺少 --root（或环境变量 {ENV_ROOT}），且 raw 未记录 resource_root")
+    root = Path(root_raw)
+    profile = load_profile(slug, profiles_dir=_profiles_dir(args), override_path=getattr(args, "override", None))
+    if not profile.get("config") and isinstance(raw_doc.get("profile"), dict):
+        profile = raw_doc["profile"]
+    out = Path(args.out).expanduser() if args.out else (REPO_ROOT / "build" / "wallpapers" / slug)
+    asset_map = _resolve_asset_map(root, args)
+    store = _make_store(root)
+    try:
+        result = project_scene(
+            scene,
+            out,
+            store=store,
+            profile=profile,
+            asset_map_path=asset_map,
+            ffmpeg_exe=_ffmpeg_exe(args),
+            shell_from=getattr(args, "shell_from", None),
+            resolve_audio=not bool(getattr(args, "no_audio", False)),
+            repo_root=REPO_ROOT,
+        )
+    finally:
+        store.save_cab_cache()
+        store.close()
+    summary = {
+        "out_dir": result["out_dir"],
+        "assets_dir": result["assets_dir"],
+        "mesh_counts": result["mesh_counts"],
+        "exported": {
+            "textures": len(result["exported"]["textures"]),
+            "spines": len(result["exported"]["spines"]),
+            "particle_textures": len(result["exported"]["particle_textures"]),
+            "audio": len(result["exported"]["audio"]),
+            "skipped_audio": result["exported"]["skipped_audio"],
+        },
+        "warnings": result["warnings"],
+    }
+    if args.json:
+        _print_json(summary)
+    else:
+        print(
+            f"project 已写入 {result['out_dir']}: meshes={summary['mesh_counts']} "
+            f"textures={summary['exported']['textures']} spines={summary['exported']['spines']} "
+            f"particles_tex={summary['exported']['particle_textures']} audio={summary['exported']['audio']}"
+        )
+        if summary["exported"]["skipped_audio"]:
+            print(f"  skipped audio: {len(summary['exported']['skipped_audio'])}")
+        for w in summary["warnings"][:12]:
+            print(f"  warning: {w}")
+    return 0
+
+
+def _run_ts_checks(assets_dir: Path) -> dict:
+    import subprocess
+    import shutil
+
+    out: dict = {"validateEvents": None, "voiceManifest": None}
+    npx = shutil.which("npx") or "npx"
+    ts_script = REPO_ROOT / "scripts" / "validateEvents.ts"
+    if ts_script.is_file():
+        cmd = [npx, "ts-node", "--transpile-only", str(ts_script), str(assets_dir), "--strict"]
+        proc = subprocess.run(cmd, cwd=str(REPO_ROOT), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        out["validateEvents"] = {
+            "returncode": proc.returncode,
+            "stdout": proc.stdout.decode("utf-8", "replace")[-4000:],
+            "stderr": proc.stderr.decode("utf-8", "replace")[-2000:],
+        }
+    else:
+        out["validateEvents"] = {"returncode": -1, "error": f"script not found: {ts_script}"}
+    voice_script = REPO_ROOT / "scripts" / "voiceManifest.ts"
+    voice_dir = assets_dir / "voice"
+    config_path = assets_dir / "config.json"
+    if voice_script.is_file():
+        cmd = [npx, "ts-node", "--transpile-only", str(voice_script), str(voice_dir), str(config_path)]
+        proc = subprocess.run(cmd, cwd=str(REPO_ROOT), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        out["voiceManifest"] = {
+            "returncode": proc.returncode,
+            "stdout": proc.stdout.decode("utf-8", "replace")[-4000:],
+            "stderr": proc.stderr.decode("utf-8", "replace")[-2000:],
+        }
+    else:
+        out["voiceManifest"] = {"returncode": -1, "error": f"script not found: {voice_script}"}
+    return out
+
+
+def cmd_validate(args: argparse.Namespace) -> int:
+    project = Path(args.project).expanduser()
+    if not project.is_dir():
+        raise PipelineError(f"project 目录不存在: {project}")
+    structural = validate_project(project)
+    golden_report = None
+    if args.golden:
+        golden_report = compare_golden(project, args.golden)
+    ts_report = None
+    if getattr(args, "ts", False):
+        assets = project / "assets" if (project / "assets").is_dir() else project
+        ts_report = _run_ts_checks(assets)
+    report = {
+        "project": str(project),
+        "structural": structural,
+        "golden": golden_report,
+        "ts": ts_report,
+    }
+    report_path = Path(args.report).expanduser() if args.report else (project / "validation_report.json")
+    write_json_atomic(report_path, report)
+    ok = bool(structural.get("ok"))
+    if golden_report is not None and not golden_report.get("summary", {}).get("ok"):
+        ok = False
+    if ts_report is not None:
+        for name, r in ts_report.items():
+            if not isinstance(r, dict) or r.get("returncode") != 0:
+                ok = False
+    if args.json:
+        _print_json(report)
+    else:
+        print(f"validate {project}: {'PASS' if ok else 'FAIL'} (report: {report_path})")
+        print(f"  structural: {'ok' if structural.get('ok') else 'FAIL'} errors={len(structural.get('errors') or [])}")
+        for e in (structural.get("errors") or [])[:10]:
+            print(f"    - {e}")
+        if golden_report:
+            s = golden_report.get("summary") or {}
+            print(f"  golden: {'ok' if s.get('ok') else 'FAIL'}")
+            for issue in s.get("issues") or []:
+                print(f"    - {issue}")
+        if ts_report:
+            for name, r in ts_report.items():
+                rc = r.get("returncode") if isinstance(r, dict) else None
+                print(f"  ts.{name}: {'ok' if rc == 0 else 'FAIL'} rc={rc}")
+    return 0 if ok else 1
+
+
+def _batch_targets(catalog: dict, only: Optional[str]) -> list[dict]:
+    if only:
+        matches = find_skins(catalog, only)
+        groups: dict[str, list[dict]] = {}
+        for sk in matches:
+            key = str(sk.get("slug") or sk.get("skin_key") or sk.get("dress_id"))
+            groups.setdefault(key, []).append(sk)
+        targets = []
+        for key, group in groups.items():
+            primary = pick_primary_skin(group)
+            if primary:
+                targets.append(primary)
+            else:
+                targets.extend(group[:1])
+        return targets
+    targets = []
+    seen: set[str] = set()
+    for sk in catalog.get("skins") or []:
+        if sk.get("runtime") != "spine":
+            continue
+        if not sk.get("has_spine_control") or not sk.get("control_id"):
+            continue
+        key = str(sk.get("slug") or sk.get("skin_key") or sk.get("dress_id"))
+        if key in seen:
+            continue
+        seen.add(key)
+        targets.append(sk)
+    return targets
+
+
+def _write_state(state_dir: Path, slug: str, state: dict) -> None:
+    write_json_atomic(state_dir / f"{slug}.json", state)
+
+
+def _run_batch_target(
+    target: dict,
+    *,
+    args: argparse.Namespace,
+    root: Path,
+    catalog_path: Path,
+    profiles_dir: Path,
+    raw_dir: Path,
+    state_dir: Path,
+    out_root: Path,
+    cli_path: Path,
+) -> dict:
+    import subprocess
+
+    slug = _skin_slug(target)
+    started = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    state: dict = {
+        "slug": slug,
+        "skin_key": target.get("skin_key"),
+        "dress_id": target.get("dress_id"),
+        "display_name": target.get("display_name"),
+        "control_id": target.get("control_id"),
+        "runtime": target.get("runtime"),
+        "status": "running",
+        "started_at": started,
+        "stages": {},
+        "warnings": [],
+    }
+    if target.get("runtime") != "spine":
+        state["status"] = "skipped"
+        state["error"] = f"unsupported runtime: {target.get('runtime')}"
+        state["finished_at"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        _write_state(state_dir, slug, state)
+        return state
+    if not target.get("control_id"):
+        state["status"] = "skipped"
+        state["error"] = "missing control_id"
+        state["finished_at"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        _write_state(state_dir, slug, state)
+        return state
+    if target.get("missing_bundles"):
+        state["status"] = "failed"
+        state["error"] = f"missing bundles: {target.get('missing_bundles')}"
+        state["finished_at"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        _write_state(state_dir, slug, state)
+        return state
+
+    plan_path = DEFAULT_WORK_DIR / "plans" / f"{slug}.json"
+    plan = {
+        "schema": 1,
+        "pipeline_version": PIPELINE_VERSION,
+        "query": target.get("display_name") or slug,
+        "catalog": str(catalog_path),
+        "selected": target,
+    }
+    write_json_atomic(plan_path, plan)
+    raw_path = raw_dir / f"{slug}.json"
+    out_dir = out_root / slug
+
+    def run_stage(name: str, cmd: list[str]) -> bool:
+        env = os.environ.copy()
+        env[ENV_ROOT] = str(root)
+        proc = subprocess.run(cmd, cwd=str(REPO_ROOT), env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        rec = {
+            "returncode": proc.returncode,
+            "stdout_tail": proc.stdout.decode("utf-8", "replace")[-1200:],
+            "stderr_tail": proc.stderr.decode("utf-8", "replace")[-1200:],
+        }
+        state["stages"][name] = rec
+        if proc.returncode != 0:
+            state["error"] = f"{name} failed (rc={proc.returncode}): {rec['stderr_tail'] or rec['stdout_tail']}"
+            return False
+        return True
+
+    base = [sys.executable, str(cli_path)]
+    common = ["--root", str(root), "--profiles-dir", str(profiles_dir)]
+    if getattr(args, "override", None):
+        common += ["--override", str(args.override)]
+    ok = run_stage(
+        "extract",
+        base
+        + ["extract", "--plan", str(plan_path), "--out", str(raw_path), "--catalog", str(catalog_path), "--json"]
+        + common,
     )
-    return _EXIT_NOT_IMPLEMENTED
+    if ok:
+        cmd = base + ["project", "--raw", str(raw_path), "--out", str(out_dir), "--json"] + common
+        ff = _ffmpeg_exe(args)
+        if ff:
+            cmd += ["--ffmpeg", ff]
+        if getattr(args, "skip_audio", False):
+            cmd += ["--no-audio"]
+        if getattr(args, "shell_from", None):
+            cmd += ["--shell-from", str(args.shell_from)]
+        ok = run_stage("project", cmd)
+    if ok:
+        cmd = base + ["validate", "--project", str(out_dir), "--json"]
+        if getattr(args, "ts", False):
+            cmd += ["--ts"]
+        ok = run_stage("validate", cmd)
+    state["status"] = "ok" if ok else "failed"
+    if ok:
+        state.pop("error", None)
+        try:
+            raw_doc = json.loads(raw_path.read_text(encoding="utf-8"))
+            scene = raw_doc.get("scene") or {}
+            unsupported = scene.get("unsupported") or []
+            if unsupported:
+                state["status"] = "partial"
+                state["unsupported"] = unsupported
+            state["warnings"] = scene.get("warnings") or []
+        except Exception:
+            pass
+    state["out"] = str(out_dir)
+    state["raw"] = str(raw_path)
+    state["finished_at"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    _write_state(state_dir, slug, state)
+    return state
+
+
+def cmd_batch(args: argparse.Namespace) -> int:
+    from concurrent.futures import ThreadPoolExecutor, as_completed
+
+    catalog_path = Path(args.catalog).expanduser() if args.catalog else DEFAULT_CATALOG_OUT
+    catalog = _load_json_file(catalog_path, "catalog")
+    root_raw = getattr(args, "root", None) or os.environ.get(ENV_ROOT)
+    if not root_raw:
+        raise PipelineError(f"缺少 --root（或环境变量 {ENV_ROOT}）")
+    root = Path(root_raw)
+    targets = _batch_targets(catalog, getattr(args, "only", None))
+    if not targets:
+        raise PipelineError(f"catalog 中没有可处理的目标（only={getattr(args, 'only', None)!r}）")
+    out_root = Path(args.out).expanduser() if args.out else (REPO_ROOT / "build" / "wallpapers")
+    out_root.mkdir(parents=True, exist_ok=True)
+    raw_dir = DEFAULT_WORK_DIR / "raw"
+    raw_dir.mkdir(parents=True, exist_ok=True)
+    state_dir = Path(args.state_dir).expanduser() if getattr(args, "state_dir", None) else (DEFAULT_WORK_DIR / "batch-state")
+    state_dir.mkdir(parents=True, exist_ok=True)
+    profiles_dir = _profiles_dir(args)
+    cli_path = Path(__file__).resolve()
+    workers = max(1, int(getattr(args, "workers", 2) or 1))
+    results: list[dict] = []
+    if workers == 1 or len(targets) == 1:
+        for target in targets:
+            st = _run_batch_target(
+                target,
+                args=args,
+                root=root,
+                catalog_path=catalog_path,
+                profiles_dir=profiles_dir,
+                raw_dir=raw_dir,
+                state_dir=state_dir,
+                out_root=out_root,
+                cli_path=cli_path,
+            )
+            results.append(st)
+            if st["status"] == "failed" and not getattr(args, "continue_on_error", False):
+                break
+    else:
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            futs = [
+                pool.submit(
+                    _run_batch_target,
+                    target,
+                    args=args,
+                    root=root,
+                    catalog_path=catalog_path,
+                    profiles_dir=profiles_dir,
+                    raw_dir=raw_dir,
+                    state_dir=state_dir,
+                    out_root=out_root,
+                    cli_path=cli_path,
+                )
+                for target in targets
+            ]
+            for fut in as_completed(futs):
+                results.append(fut.result())
+    results.sort(key=lambda s: str(s.get("slug")))
+    summary = {
+        "catalog": str(catalog_path),
+        "out": str(out_root),
+        "state_dir": str(state_dir),
+        "targets": len(targets),
+        "ok": sum(1 for r in results if r.get("status") == "ok"),
+        "partial": sum(1 for r in results if r.get("status") == "partial"),
+        "failed": sum(1 for r in results if r.get("status") == "failed"),
+        "skipped": sum(1 for r in results if r.get("status") == "skipped"),
+        "results": [
+            {
+                "slug": r.get("slug"),
+                "status": r.get("status"),
+                "control_id": r.get("control_id"),
+                "out": r.get("out"),
+                "error": r.get("error"),
+            }
+            for r in results
+        ],
+    }
+    if args.json:
+        _print_json(summary)
+    else:
+        print(
+            f"batch 完成: targets={summary['targets']} ok={summary['ok']} "
+            f"partial={summary['partial']} failed={summary['failed']} skipped={summary['skipped']} out={out_root}"
+        )
+        for r in summary["results"]:
+            print(f"  - {r['slug']}: {r['status']}" + (f" ({r['error'][:120]})" if r.get("error") else ""))
+    if summary["failed"]:
+        return 1
+    return 0
 
 
 # --------------------------------------------------------------------------
@@ -635,11 +1202,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="asset_pipeline",
         description=(
-            "灵魂潮汐资源 -> WE 壁纸工程 批量管线（P0：只读数据源 + catalog + 索引骨架）"
+            "灵魂潮汐资源 -> WE 壁纸工程 批量管线（P1：S9 端到端闭环 + 批量骨架）"
         ),
         epilog=(
-            "P0 已实现: doctor / restore(dry-run) / index / catalog / plan(最小)。"
-            " P1 待实现: extract / project / validate / batch。"
+            "已实现: doctor / restore / index / catalog / plan / extract / project / validate / batch。"
         ),
     )
     parser.add_argument(
@@ -663,10 +1229,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _add_root_arg(p)
     p.add_argument("--apk", help=f"base.apk 路径（缺省读环境变量 {ENV_APK}）")
-    p.add_argument(
-        "--apk-prefix",
-        help="APK 内前缀（默认自动探测，通常 assets/Android/）",
-    )
+    p.add_argument("--apk-prefix", help="APK 内前缀（默认自动探测，通常 assets/Android/）")
     p.add_argument(
         "--verify-md5",
         action="store_true",
@@ -677,12 +1240,7 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="实际写入缺失文件（不覆盖已有、自动校验 MD5；需人工确认后再用）",
     )
-    p.add_argument(
-        "--limit",
-        type=int,
-        default=None,
-        help="只检查/处理前 N 个缺失项（调试用）",
-    )
+    p.add_argument("--limit", type=int, default=None, help="只检查/处理前 N 个缺失项（调试用）")
     p.add_argument("--json", action="store_true", help="输出 JSON")
     p.set_defaults(handler=cmd_restore)
 
@@ -694,24 +1252,10 @@ def build_parser() -> argparse.ArgumentParser:
     _add_root_arg(p)
     p.add_argument("--lua-ab", help="覆盖 luajit_base.ab.x64 路径")
     p.add_argument("--asset-map", help="覆盖 assetMap.clv 路径")
-    p.add_argument(
-        "--out",
-        help=f"sqlite 输出路径（默认 {DEFAULT_INDEX_OUT}）",
-    )
-    p.add_argument(
-        "--catalog-out",
-        help="catalog.json 输出路径（默认与 sqlite 同目录的 catalog.json）",
-    )
-    p.add_argument(
-        "--skip-catalog",
-        action="store_true",
-        help="只建 manifest/assetMap sqlite，不解析 Lua catalog",
-    )
-    p.add_argument(
-        "--fail-on-missing",
-        action="store_true",
-        help="存在缺失 AB 时返回非零退出码（P0 验收用，补齐后应为 0）",
-    )
+    p.add_argument("--out", help=f"sqlite 输出路径（默认 {DEFAULT_INDEX_OUT}）")
+    p.add_argument("--catalog-out", help="catalog.json 输出路径（默认与 sqlite 同目录的 catalog.json）")
+    p.add_argument("--skip-catalog", action="store_true", help="只建 manifest/assetMap sqlite，不解析 Lua catalog")
+    p.add_argument("--fail-on-missing", action="store_true", help="存在缺失 AB 时返回非零退出码（P0 验收用）")
     p.add_argument("--json", action="store_true", help="输出 JSON")
     p.set_defaults(handler=cmd_index)
 
@@ -723,56 +1267,72 @@ def build_parser() -> argparse.ArgumentParser:
     _add_root_arg(p)
     p.add_argument("--lua-ab", help="覆盖 luajit_base.ab.x64 路径")
     p.add_argument("--asset-map", help="覆盖 assetMap.clv 路径")
-    p.add_argument(
-        "--no-asset-map",
-        action="store_true",
-        help="不读取 assetMap（跳过 prefab 依赖）",
-    )
-    p.add_argument(
-        "--out",
-        help=f"catalog JSON 输出路径（默认 {DEFAULT_CATALOG_OUT}）",
-    )
+    p.add_argument("--no-asset-map", action="store_true", help="不读取 assetMap（跳过 prefab 依赖）")
+    p.add_argument("--out", help=f"catalog JSON 输出路径（默认 {DEFAULT_CATALOG_OUT}）")
     p.add_argument("--query", help="生成后查询皮肤（slug / 角色/皮肤 / dress id）")
     p.add_argument("--json", action="store_true", help="输出 JSON")
     p.set_defaults(handler=cmd_catalog)
 
     # plan
-    p = sub.add_parser(
-        "plan",
-        help="从 catalog 查询皮肤并生成 plan JSON（P1 解码前的计划文件）",
-    )
+    p = sub.add_parser("plan", help="从 catalog 查询皮肤并生成 plan JSON")
     p.add_argument("--skin", required=True, help="slug 或 角色/皮肤（如 星见亚砂/盛夏游乐场）")
-    p.add_argument(
-        "--catalog",
-        help=f"catalog JSON 路径（默认 {DEFAULT_CATALOG_OUT}）",
-    )
+    p.add_argument("--catalog", help=f"catalog JSON 路径（默认 {DEFAULT_CATALOG_OUT}）")
     p.add_argument("--out", help="plan JSON 输出路径（默认 work/plans/<slug>.json）")
     p.add_argument("--json", action="store_true", help="输出 JSON")
     p.set_defaults(handler=cmd_plan)
 
-    # placeholders
-    p = sub.add_parser("extract", help="[P1 占位] 从 AB 解码皮肤素材到原始中间模型")
-    p.add_argument("--plan", help="plan JSON")
-    p.add_argument("--out", help="输出路径")
-    p.set_defaults(handler=_cmd_not_implemented)
+    # extract
+    p = sub.add_parser("extract", help="从 plan/AB 解码皮肤素材与场景参数到 raw JSON")
+    p.add_argument("--plan", required=True, help="plan JSON")
+    p.add_argument("--out", help="raw JSON 输出路径（默认 work/raw/<slug>.json）")
+    _add_root_arg(p)
+    p.add_argument("--catalog", help="catalog JSON 路径（默认取 plan 内记录或 work/asset-cache/catalog.json）")
+    p.add_argument("--lua-ab", help="覆盖 luajit_base.ab.x64 路径")
+    p.add_argument("--override", help="per-skin override JSON（默认 profiles/overrides/<slug>.json）")
+    p.add_argument("--profiles-dir", help="profiles 目录（默认 tools/asset_pipeline/profiles）")
+    p.add_argument("--json", action="store_true", help="输出 JSON")
+    p.set_defaults(handler=cmd_extract)
 
-    p = sub.add_parser("project", help="[P1 占位] raw -> WE config.json/events.jsonc/assets")
-    p.add_argument("--raw", help="raw JSON")
-    p.add_argument("--out", help="输出目录")
-    p.set_defaults(handler=_cmd_not_implemented)
+    # project
+    p = sub.add_parser("project", help="raw -> WE 工程 config.json/events.jsonc/assets")
+    p.add_argument("--raw", required=True, help="raw JSON")
+    p.add_argument("--out", help="输出工程目录（默认 build/wallpapers/<slug>）")
+    _add_root_arg(p)
+    p.add_argument("--asset-map", help="覆盖 assetMap.clv 路径")
+    p.add_argument("--ffmpeg", help=f"ffmpeg 可执行文件（缺省读环境变量 {_ENV_FFMPEG}）")
+    p.add_argument("--override", help="per-skin override JSON")
+    p.add_argument("--profiles-dir", help="profiles 目录")
+    p.add_argument("--shell-from", help="可选：从该工程目录复制 index.html/bundle.js/project.json")
+    p.add_argument("--no-audio", action="store_true", help="跳过 voice/bgm 提取")
+    p.add_argument("--json", action="store_true", help="输出 JSON")
+    p.set_defaults(handler=cmd_project)
 
-    p = sub.add_parser("validate", help="[P1 占位] 校验生成工程/对比 golden")
-    p.add_argument("--project", help="生成的 WE 工程目录")
-    p.add_argument("--golden", help="golden assets 目录")
-    p.set_defaults(handler=_cmd_not_implemented)
+    # validate
+    p = sub.add_parser("validate", help="校验生成工程并可与 golden assets 对比")
+    p.add_argument("--project", required=True, help="生成的 WE 工程目录")
+    p.add_argument("--golden", help="golden assets 目录（如 demo/S9_盛夏游乐场/assets）")
+    p.add_argument("--ts", action="store_true", help="同时运行 validateEvents.ts --strict 与 voiceManifest.ts")
+    p.add_argument("--report", help="报告 JSON 输出路径（默认 <project>/validation_report.json）")
+    p.add_argument("--json", action="store_true", help="输出 JSON")
+    p.set_defaults(handler=cmd_validate)
 
-    p = sub.add_parser("batch", help="[P3 占位] 按 catalog 批量生成（失败隔离/续跑）")
+    # batch
+    p = sub.add_parser("batch", help="按 catalog 批量生成（失败隔离 + per-skin state）")
     p.add_argument("--catalog", help="catalog JSON")
-    p.add_argument("--only", help="只处理匹配的皮肤")
-    p.add_argument("--workers", type=int, default=2, help="并行 worker 数")
-    p.add_argument("--continue-on-error", action="store_true")
-    p.add_argument("--out", help="输出目录")
-    p.set_defaults(handler=_cmd_not_implemented)
+    p.add_argument("--only", help="只处理匹配的皮肤（slug / 角色/皮肤）")
+    p.add_argument("--workers", type=int, default=2, help="并行 worker 数（子进程隔离）")
+    p.add_argument("--continue-on-error", action="store_true", help="失败后继续其它皮肤")
+    p.add_argument("--out", help="输出根目录（默认 build/wallpapers）")
+    p.add_argument("--state-dir", help="per-skin 状态文件目录（默认 work/batch-state）")
+    p.add_argument("--root", help=f"资源目录（缺省读环境变量 {ENV_ROOT}）")
+    p.add_argument("--ffmpeg", help=f"ffmpeg 可执行文件（缺省读环境变量 {_ENV_FFMPEG}）")
+    p.add_argument("--override", help="per-skin override JSON")
+    p.add_argument("--profiles-dir", help="profiles 目录")
+    p.add_argument("--shell-from", help="可选：引擎壳目录")
+    p.add_argument("--skip-audio", action="store_true", help="跳过 voice/bgm 提取")
+    p.add_argument("--ts", action="store_true", help="每项运行 TS 校验脚本")
+    p.add_argument("--json", action="store_true", help="输出 JSON")
+    p.set_defaults(handler=cmd_batch)
 
     return parser
 

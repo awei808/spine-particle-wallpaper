@@ -1,0 +1,86 @@
+{
+  "width": 1700,
+  "height": 750,
+  "fov": 59.255924,
+  "dpr": "auto",
+  "antialias": false,
+  "maxFps": 60,
+  "idleFps": 20,
+  "idleAfterSec": 10,
+  "touch": {
+    "enabled": true,
+    "showZones": false,
+    "zones": [
+      {
+        "id": "hit1",
+        "label": "whole screen",
+        "design": {
+          "x": 0,
+          "y": 0,
+          "w": 1700,
+          "h": 750
+        }
+      }
+    ]
+  },
+  "subtitle": {
+    "enabled": true,
+    "position": "game",
+    "fontSize": 20,
+    "lineSpacing": 1.05,
+    "paddingX": 15,
+    "paddingY": 12,
+    "fadeMs": 260,
+    "audio": {
+      "enabled": true,
+      "volume": 0.8,
+      "path": "./assets/voice/",
+      "extOrder": [
+        "ogg",
+        "mp3",
+        "wav",
+        "m4a"
+      ]
+    },
+    "greetMode": "time",
+    "touchFeedbackMode": "legacy",
+    "standbyKinds": [
+      "chat"
+    ],
+    "touchKinds": [
+      "touch"
+    ],
+    "resumeKinds": [
+      "greet"
+    ],
+    "eventFamilies": [
+      {
+        "id": "normal",
+        "label": "普通事件",
+        "fallback": true,
+        "default": true
+      }
+    ]
+  },
+  "bgm": {
+    "enabled": false,
+    "file": "bgm.ogg",
+    "path": "./assets/bgm/",
+    "volume": 0.5,
+    "loop": true
+  },
+  "idleSequence": {
+    "enabled": false,
+    "items": [],
+    "gapMs": 0,
+    "startIndex": 0
+  },
+  "pointerTrail": {
+    "enabled": false
+  },
+  "probe": {
+    "enabled": false,
+    "hud": false
+  },
+  "meshes": []
+}
