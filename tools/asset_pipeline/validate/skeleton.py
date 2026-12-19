@@ -110,14 +110,24 @@ def validate_project(project_dir: Path | str) -> dict[str, Any]:
     }
 
     # framework UI skin image (e.g. bubble_frame.png) referenced by subtitle.skin
+    # (legacy top-level subtitle.image is still accepted by voiceBubble.ts)
     sub = cfg.get("subtitle") if isinstance(cfg.get("subtitle"), dict) else {}
     skin = sub.get("skin") if isinstance(sub, dict) else None
     skin_image = skin.get("image") if isinstance(skin, dict) else None
+    if not skin_image and isinstance(sub, dict):
+        legacy_image = sub.get("image")
+        if isinstance(legacy_image, str) and legacy_image:
+            skin_image = legacy_image
     skin_missing = False
     if isinstance(skin_image, str) and skin_image:
         skin_missing = not ((assets / Path(skin_image).name).is_file() or (assets / skin_image).is_file())
         if skin_missing:
             errors.append(f"missing UI skin image: {skin_image}")
+    elif isinstance(cfg.get("subtitle"), dict) and sub.get("enabled", True) is not False:
+        # createVoiceBubble() returns null when no image is configured, which
+        # silently disables subtitles; surface it as a validation error.
+        skin_missing = True
+        errors.append("subtitle.skin.image is missing (subtitle bubble disabled)")
     report["checks"]["uiSkin"] = {"image": skin_image, "exists": not skin_missing}
 
     # voice / bgm existence

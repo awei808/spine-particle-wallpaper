@@ -96,7 +96,9 @@ def _describe_shader(
 ) -> dict[str, Any]:
     obj, rel, env = resolve_pptr(store, material_bundle_rel, material_env, shader_pptr, candidates)
     if obj is None or env is None:
-        return {"name": "", "additive": False}
+        # Fail open: if the shader cannot be resolved we cannot prove `_UV_t`
+        # is stale, so preserve the legacy behaviour (honour the material value).
+        return {"name": "", "additive": False, "declares_uv_t": True}
     tt = read_typetree(obj)
     pf = tt.get("m_ParsedForm") or {}
     name = str(pf.get("m_Name") or obj.peek_name() or "")
@@ -120,11 +122,30 @@ def _describe_shader(
         additive = abs(dest_blend - 1.0) < 0.1
     else:
         additive = ("additive" in low) or ("_add" in low) or ("/add" in low)
+    # Only shaders that actually declare `_UV_t` in their property block consume
+    # the material's saved `_UV_t` value. Legacy particle shaders can carry a
+    # stale `_UV_t` color entry that Unity ignores; applying it as UV drift makes
+    # static backgrounds scroll (e.g. Akaset_S4 BG01 water).
+    prop_names: set[str] = set()
+    prop_info = pf.get("m_PropInfo") or {}
+    for prop in prop_info.get("m_Props") or []:
+        if isinstance(prop, dict):
+            pname = prop.get("m_Name")
+        else:
+            pname = prop
+        if pname is not None:
+            prop_names.add(str(pname))
+    # Fail open when the property list is unavailable/empty (stripped shader
+    # data): only an explicit, successfully parsed property list that lacks
+    # `_UV_t` disables the material drift.
+    declares_uv_t = ("_UV_t" in prop_names) if prop_names else True
     return {
         "name": name,
         "additive": bool(additive),
         "dest_blend": dest_blend,
         "bundle": rel,
+        "declares_uv_t": declares_uv_t,
+        "properties": sorted(prop_names),
     }
 
 
@@ -178,6 +199,7 @@ def describe_material(
         "alphe": float(floats.get("_Alphe", 1.0)),
         "offon": float(floats.get("_offon", 0.0)),
         "additive": bool(shader.get("additive")),
+        "uv_t_declared": bool(shader.get("declares_uv_t")),
         "main_tex": main_tex,
         "mask_tex": mask_tex,
         "textures": textures,

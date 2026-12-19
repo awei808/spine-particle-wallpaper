@@ -293,17 +293,158 @@ def _clip_rotation_deg_per_sec(
     return {"name": str(tt.get("m_Name") or ""), "rotationDegPerSec": curves, "bundle": rel}
 
 
-def _color_module_cfg(col_m: dict[str, Any], extended: bool) -> dict[str, Any]:
+def _color_module_cfg(
+    col_m: dict[str, Any],
+    extended: bool,
+    *,
+    respect_disabled: bool = False,
+) -> dict[str, Any]:
     grad = col_m.get("gradient") if isinstance(col_m.get("gradient"), dict) else {}
+    enabled = bool(col_m.get("enabled", False))
+    if enabled:
+        alpha_source = "colorModule"
+    elif respect_disabled:
+        # Explicit marker consumed by ParticleAnimator: alpha stays constant
+        # (Colcher_S2 huaban*: disabled ColorModule must not apply stale keys).
+        alpha_source = "disabled"
+    else:
+        # Legacy/golden compatibility: existing skins rely on the residual
+        # gradient as a shader-fade approximation (see config.type.ts).
+        alpha_source = "constant"
     out: dict[str, Any] = {
-        "enabled": bool(col_m.get("enabled", False)),
+        "enabled": enabled,
         "alphaKeys": _alpha_keys(grad),
-        "alphaSource": "colorModule" if col_m.get("enabled", False) else "constant",
+        "alphaSource": alpha_source,
     }
     if extended and int(grad.get("minMaxState", 0) or 0) == 3:
         out["alphaKeysMin"] = _alpha_keys_from_gradient_dict(grad.get("minGradient") or {})
         out["alphaMix"] = True
     return out
+
+
+def _safe_float(value: Any, default: float = 0.0, *, digits: int | None = None) -> float:
+    try:
+        out = float(value)
+    except (TypeError, ValueError):
+        return default
+    if not math.isfinite(out):
+        return default
+    return round(out, digits) if digits is not None else out
+
+
+def describe_particle_renderer(
+    psr: dict[str, Any], renderer_style: str = "full"
+) -> dict[str, Any]:
+    """Decode ``ParticleSystemRenderer`` fields into the engine's renderer block.
+
+    Besides mode/alignment/pivot, Unity stores Stretched-billboard sizing on
+    the renderer typetree (``m_LengthScale`` / ``m_VelocityScale``). Dropping
+    them makes ``ParticleAnimator`` fall back to lengthScale = 0, giving every
+    Stretched particle zero length (invisible), e.g. the Colcher_S2 greet/touch2
+    butterfly particles (FX_ZC_Special262). Only Stretched renderers consume
+    these fields, so emit them only for renderMode == 1: billboard/mesh configs
+    stay byte-identical to the calibrated golden skins (S6/S8/S9).
+    """
+    render_mode = int(psr.get("m_RenderMode", 0) or 0)
+    render_align = int(psr.get("m_RenderAlignment", 0) or 0)
+    if renderer_style == "alignment_only":
+        return {"alignment": render_align}
+    pivot = psr.get("m_Pivot") or {}
+    flip = psr.get("m_Flip") or {}
+    out: dict[str, Any] = {
+        "renderMode": render_mode,
+        "alignment": render_align,
+        "pivot": [float(pivot.get("x", 0.0)), float(pivot.get("y", 0.0)), float(pivot.get("z", 0.0))],
+        "sortingFudge": _safe_float(psr.get("m_SortingFudge", 0.0)),
+        "flip": [float(flip.get("x", 0.0)), float(flip.get("y", 0.0)), float(flip.get("z", 0.0))],
+    }
+    if render_mode == 1:
+        out["velocityScale"] = _safe_float(psr.get("m_VelocityScale", 0.0), digits=6)
+        out["lengthScale"] = _safe_float(psr.get("m_LengthScale", 0.0), digits=6)
+    return out
+
+
+def material_uv_drift_enabled(
+    uv_drift_from_material: Any, material: dict[str, Any] | None
+) -> bool:
+    """Only shaders declaring ``_UV_t`` consume the material's saved drift."""
+    return bool(uv_drift_from_material) and bool(material and material.get("uv_t_declared"))
+
+
+# Design pixels per Unity world unit for the game's UI canvas hierarchy: a
+# 750px-tall dress prefab maps to 25 world units (Canvas root scale = 1/30).
+UI_CANVAS_INVERSE_SCALE_DEFAULT = 30.0
+
+
+def resolve_local_scale(
+    raw: dict[str, Any],
+    ps: dict[str, Any],
+    ui_canvas_inverse_scale: float = UI_CANVAS_INVERSE_SCALE_DEFAULT,
+) -> float:
+    """Effective design-px scale of a ParticleSystem's local-space lengths.
+
+    * ``scalingMode = 0`` (Hierarchy): startSize / shape m_Scale / speeds inherit
+      every parent below the prefab root -> use the walker's ``wsx`` (existing
+      golden skins S6/S8/S9 all use this path).
+    * ``scalingMode = 1`` (Local): only the particle node's own Transform scale
+      applies; parent Transforms — including the UI Canvas root scale — are
+      ignored. The Canvas maps 30 design pixels per world unit, so local-space
+      values are 30x larger in design-px terms (e.g. Colcher_S2's butterfly
+      glows/action FX: startSize 10 -> ~300 design px halo; startSize 4
+      butterfly action sprite -> ~120 design px).
+    """
+    scaling_mode = int(ps.get("scalingMode", raw.get("scaling_mode", 0)) or 0)
+    if scaling_mode == 1:
+        own_scale = raw.get("local_scale")
+        if isinstance(own_scale, (list, tuple)) and own_scale:
+            own = float(own_scale[0])
+        elif isinstance(own_scale, (int, float)):
+            own = float(own_scale)
+        else:
+            own = 1.0
+        return own * float(ui_canvas_inverse_scale)
+    return float(raw.get("wsx", 1.0))
+
+
+def shape_box_fields(
+    shape: dict[str, Any],
+    *,
+    extended: bool = False,
+    shape_box_fields_all: bool = False,
+) -> dict[str, Any]:
+    """ShapeModule ``m_Scale`` -> engine ``boxX/boxY`` (+ optional offset/rotation).
+
+    * Legacy schema only emits the fields when meaningful: Box(type 5) and
+      ConeVolume(type 8) always consume them, any non-unit m_Scale is an
+      emitter-axis scale for the other shape families.  Default (1,1) shapes
+      stay byte-identical to the calibrated S9 golden.
+    * Extended schema always emits rounded box/offset/rotZ (S6/S8 golden).
+    """
+    shape_scale = shape.get("m_Scale")
+    has_scale = isinstance(shape_scale, dict) and bool(shape_scale)
+    if not has_scale:
+        shape_scale = {}
+    sx = float(shape_scale.get("x", 1.0))
+    sy = float(shape_scale.get("y", 1.0 if has_scale else 0.0))
+    if extended:
+        shape_pos = shape.get("m_Position") or {}
+        shape_rot = shape.get("m_Rotation") or {}
+        return {
+            "boxX": round(sx, 6),
+            "boxY": round(sy, 6),
+            "offsetX": round(float(shape_pos.get("x", 0.0)), 6),
+            "offsetY": round(float(shape_pos.get("y", 0.0)), 6),
+            "rotZ": round(float(shape_rot.get("z", 0.0)), 6),
+        }
+    shape_type = int(shape.get("type", 0) or 0)
+    if has_scale and (
+        shape_type in (5, 8)
+        or shape_box_fields_all
+        or abs(sx - 1.0) > 1e-6
+        or abs(sy - 1.0) > 1e-6
+    ):
+        return {"boxX": sx, "boxY": sy}
+    return {}
 
 
 def build_particle_model(
@@ -319,6 +460,8 @@ def build_particle_model(
     uv_drift_from_material: bool | None = None,
     emit_trail_field: bool = False,
     shape_box_fields_all: bool = False,
+    ui_canvas_inverse_scale: float = UI_CANVAS_INVERSE_SCALE_DEFAULT,
+    respect_color_module_enabled: bool = False,
 ) -> dict[str, Any] | None:
     """Normalise one raw particle node; returns ``None`` when it is not drawable."""
     if noise_curve_extended is None:
@@ -350,6 +493,9 @@ def build_particle_model(
             material_cache[cache_key] = mat
     if mat is None or not mat.get("main_tex"):
         return None
+    # `_UV_t` is only a live UV-scroll speed when the shader declares it. Legacy
+    # particle shaders can retain a stale `_UV_t` value that Unity ignores.
+    use_material_drift = material_uv_drift_enabled(uv_drift_from_material, mat)
     main_tex = mat["main_tex"]
     mask_tex = mat.get("mask_tex")
     init = ps.get("InitialModule") or {}
@@ -373,12 +519,16 @@ def build_particle_model(
     ]
     start_color_raw = init.get("startColor") or {}
     start_color_mode = int(start_color_raw.get("minMaxState", 0) or 0)
+    # TwoColors / gradients are runtime data, not schema extensions: legacy
+    # configs (Colcher/Akaset) need blue<->white butterfly/glow gradients too.
     start_color_gradient = (
         _start_color_gradient(start_color_raw, start_color_mode)
-        if extended and start_color_mode != 0
+        if start_color_mode != 0
         else None
     )
     gravity_modifier = _scalar_curve_value(init.get("gravityModifier") or {}, 0.0)
+    scaling_mode = int(ps.get("scalingMode", raw.get("scaling_mode", 0)) or 0)
+    local_scale = resolve_local_scale(raw, ps, ui_canvas_inverse_scale)
     bursts = []
     for b in em.get("m_Bursts") or []:
         bursts.append(
@@ -393,9 +543,21 @@ def build_particle_model(
         "angle": float(shape.get("angle", 25.0)),
     }
     shape_scale = shape.get("m_Scale") or {}
-    if int(shape.get("type", 0) or 0) == 8 or shape_box_fields_all:
+    shape_type = int(shape.get("type", 0) or 0)
+    # Preserve the calibrated golden key order: type-8/shapeBoxFieldsAll box
+    # fields precede radius, while other extended shapes append box/offset/rotZ
+    # after the radius block.
+    if shape_type == 8 or shape_box_fields_all:
         shape_cfg["boxX"] = float(shape_scale.get("x", 1.0))
         shape_cfg["boxY"] = float(shape_scale.get("y", 0.0))
+    elif not extended:
+        shape_cfg.update(
+            shape_box_fields(
+                shape,
+                extended=False,
+                shape_box_fields_all=shape_box_fields_all,
+            )
+        )
     radius = shape.get("radius") or {}
     arc = shape.get("arc") or {}
     shape_cfg.update(
@@ -408,13 +570,13 @@ def build_particle_model(
         }
     )
     if extended:
-        shape_pos = shape.get("m_Position") or {}
-        shape_rot = shape.get("m_Rotation") or {}
-        shape_cfg["boxX"] = round(float(shape_scale.get("x", 1.0)), 6)
-        shape_cfg["boxY"] = round(float(shape_scale.get("y", 0.0)), 6)
-        shape_cfg["offsetX"] = round(float(shape_pos.get("x", 0.0)), 6)
-        shape_cfg["offsetY"] = round(float(shape_pos.get("y", 0.0)), 6)
-        shape_cfg["rotZ"] = round(float(shape_rot.get("z", 0.0)), 6)
+        shape_cfg.update(
+            shape_box_fields(
+                shape,
+                extended=True,
+                shape_box_fields_all=shape_box_fields_all,
+            )
+        )
     noise_enabled = bool(noise_m.get("enabled", False))
     noise_strength_curve = noise_m.get("strength") or {}
     noise_strength = float(noise_strength_curve.get("scalar", 1.0))
@@ -451,11 +613,11 @@ def build_particle_model(
         "cycles": float(uv_m.get("cycles", 1.0)),
         "animationType": int(uv_m.get("animationType", 0) or 0),
         "frameOverTime": _curve(uv_m.get("frameOverTime") or {}, 1.0, 0.0, extended=extended),
-        "driftX": float(mat.get("drift_x", 0.0)) if uv_drift_from_material else 0.0,
-        "driftY": float(mat.get("drift_y", 0.0)) if uv_drift_from_material else 0.0,
+        "driftX": float(mat.get("drift_x", 0.0)) if use_material_drift else 0.0,
+        "driftY": float(mat.get("drift_y", 0.0)) if use_material_drift else 0.0,
         "wrap": (
             "repeat"
-            if uv_drift_from_material
+            if use_material_drift
             and abs(float(mat.get("drift_x", 0.0))) + abs(float(mat.get("drift_y", 0.0))) > 1e-12
             else "clamp"
         ),
@@ -467,23 +629,11 @@ def build_particle_model(
         "speedModifier": float((vel_m.get("speedModifier") or {}).get("scalar", 1.0)),
     }
     render_mode = int(psr.get("m_RenderMode", 0) or 0)
-    render_align = int(psr.get("m_RenderAlignment", 0) or 0)
-    pivot = psr.get("m_Pivot") or {}
-    flip = psr.get("m_Flip") or {}
-    if renderer_style == "alignment_only":
-        renderer: dict[str, Any] = {"alignment": render_align}
-    else:
-        renderer = {
-            "renderMode": render_mode,
-            "alignment": render_align,
-            "pivot": [float(pivot.get("x", 0.0)), float(pivot.get("y", 0.0)), float(pivot.get("z", 0.0))],
-            "sortingFudge": float(psr.get("m_SortingFudge", 0.0)),
-            "flip": [float(flip.get("x", 0.0)), float(flip.get("y", 0.0)), float(flip.get("z", 0.0))],
-        }
-        if render_mode == 4:
-            mesh = _parse_mesh(store, source_bundle, source_env, raw.get("mesh"), candidates)
-            if mesh is not None:
-                renderer["mesh"] = mesh
+    renderer = describe_particle_renderer(psr, renderer_style)
+    if renderer_style != "alignment_only" and render_mode == 4:
+        mesh = _parse_mesh(store, source_bundle, source_env, raw.get("mesh"), candidates)
+        if mesh is not None:
+            renderer["mesh"] = mesh
 
     lq = tuple(float(v) for v in (raw.get("lq") or (0.0, 0.0, 0.0, 1.0)))
     node_quat = None
@@ -503,7 +653,7 @@ def build_particle_model(
         "blend": "add" if mat.get("additive") else "normal",
         "alphe": float(mat.get("alphe", 1.0)),
         "startColor": start_color_list,
-        "localScale": float(raw.get("wsx", 1.0)),
+        "localScale": local_scale,
         "sizeScale": 1.0,
         "startDelay": float((ps.get("startDelay") or {}).get("scalar", 0.0)),
         "nodeRotZ": round(float(raw.get("local_zdeg", 0.0)), 6),
@@ -525,7 +675,11 @@ def build_particle_model(
             "enabled": bool(size_m.get("enabled", False)),
             "curve": _curve(size_m.get("curve") or {}, 1.0, 1.0, extended=extended),
         },
-        "colorModule": _color_module_cfg(col_m, extended),
+        "colorModule": _color_module_cfg(
+            col_m,
+            extended,
+            respect_disabled=respect_color_module_enabled,
+        ),
         "uv": uv_cfg,
         "customData": {
             "enabled": bool(cd_m.get("enabled", False)),
@@ -543,9 +697,9 @@ def build_particle_model(
         "groupRotation": None,
         "renderer": renderer,
     }
+    if start_color_gradient is not None:
+        model["startColorGradient"] = start_color_gradient
     if extended:
-        if start_color_gradient is not None:
-            model["startColorGradient"] = start_color_gradient
         model["gravityModifier"] = gravity_modifier
     if extended or emit_trail_field:
         model["trail"] = _trail_config(ps)
@@ -564,6 +718,7 @@ def build_particle_model(
         "source_bundle": source_bundle,
         "material_name": mat.get("name"),
         "render_mode": render_mode,
+        "scaling_mode": scaling_mode,
         "order": raw.get("order", 0),
         "dfs": raw.get("dfs", 0),
         "ui_x": raw.get("ui_x", 0.0),

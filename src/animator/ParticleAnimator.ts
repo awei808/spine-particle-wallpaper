@@ -1149,6 +1149,7 @@ function sampleGradient(
  *
  * `mode`：
  *  · 1 / 4（Gradient / RandomColor）⇒ 在梯度上随机取一点；
+ *  · 2（TwoColors）⇒ 每颗粒子二选一（`u01 < 0.5` 取首键 / 否则取末键，颜色与 alpha 同时选）；
  *  · 3（TwoGradients）⇒ 先在梯度上取一点，再与 min 梯度上同一点按 `u01` 做 lerp
  *    （Unity 用两个独立随机数，这里复用同一个 —— 分布仍是随机的，只是两轴相关，如实标注）；
  *  · 其余 / 无梯度 ⇒ 退回常量 `startColor`（旧 config 路径，逐位一致）。
@@ -1162,6 +1163,28 @@ function pickStartColor(
     g &&
     ((g.colorKeys && g.colorKeys.length) || (g.alphaKeys && g.alphaKeys.length))
   ) {
+    if (g.mode === 2) {
+      /**
+       * Unity `ParticleSystemGradientMode.TwoColors`：minColor / maxColor 二选一
+       * （不是沿渐变插值）。`_start_color_gradient(mode=2)` 把它们存成
+       * colorKeys 首/末 + alphaKeys 首/末；逐粒子按 `u01 < 0.5` 取一侧。
+       */
+      const pickFirst = u01 < 0.5;
+      const ck =
+        g.colorKeys && g.colorKeys.length
+          ? pickFirst
+            ? g.colorKeys[0]
+            : g.colorKeys[g.colorKeys.length - 1]
+          : undefined;
+      const ak =
+        g.alphaKeys && g.alphaKeys.length
+          ? pickFirst
+            ? g.alphaKeys[0]
+            : g.alphaKeys[g.alphaKeys.length - 1]
+          : undefined;
+      const rgb = ck ? ck[1] : [1, 1, 1];
+      return [rgb[0], rgb[1], rgb[2], ak ? ak[1] : 1];
+    }
     const hi = sampleGradient(g.colorKeys, g.alphaKeys, u01);
     if (g.mode === 3 && g.minAlphaKeys && g.minAlphaKeys.length) {
       const lo = sampleGradient(g.minColorKeys, g.minAlphaKeys, u01);
@@ -3706,15 +3729,28 @@ export class ParticleAnimator {
     const px0 = gr ? gr.pivotX : 0;
     const py0 = gr ? gr.pivotY : 0;
     const useSize = !!(c.sizeModule && c.sizeModule.enabled);
-    const alKeys = c.colorModule ? c.colorModule.alphaKeys : [];
+    /**
+     * ★ ColorModule 关闭时 alpha 必须恒定（2026-12-19）。
+     *
+     * Colcher_S2 `huaban*` 原始 `ColorModule.enabled = false`，却残留一组
+     * 0→1→0 的旧 alphaKeys；旧实现无条件套用 alphaKeys ⇒ 楼梯扶手上的花
+     * 跟粒子寿命一起忽明忽暗（用户报“一闪一闪”）。游戏里关闭 ColorModule
+     * 时 alpha 全程恒定，只靠 RotationModule 微微摆动。
+     *
+     * 既有 golden（S9/S6/Akaset）在 `ColorModule.enabled=false` 时依赖残留
+     * alphaKeys 近似未公开 shader 的淡出（`alphaSource='constant'`），不能
+     * 全局改行为：解码器只有在该皮肤 profile 打开
+     * `respectColorModuleEnabled` 时才输出显式标记 `alphaSource='disabled'`；
+     * 本引擎仅对 `'disabled'` 关闭 alphaKeys，其余值保持旧行为逐位兼容。
+     */
+    const cm = c.colorModule;
+    const alphaOn = !!cm && cm.alphaSource !== 'disabled';
+    const alKeys = alphaOn ? cm.alphaKeys : [];
     /**
      * ★ `TwoGradients` 的 min 侧（逐粒子在两条之间 lerp）。
      * 缺省（旧 config）⇒ `undefined` ⇒ `alphaAt` 直接返回 `alKeys` 的值，逐位一致。
      */
-    const alKeysMin =
-      c.colorModule && c.colorModule.alphaMix
-        ? c.colorModule.alphaKeysMin
-        : undefined;
+    const alKeysMin = alphaOn && cm.alphaMix ? cm.alphaKeysMin : undefined;
 
     let n = 0;
     for (let i = 0; i < this.particles.length; i++) {
@@ -4062,7 +4098,9 @@ export class ParticleAnimator {
             : cv !== null
             ? cv
             : p.uvFrameOver;
-          fi = ((Math.floor(sf + over * cycles * nF) % nF) + nF) % nF;
+          // Epsilon guards exact tile boundaries represented as float32 values
+          // (e.g. 0.7 & 0.9 in a 10-tile sheet): floor(0.7*10) can become 6.
+          fi = ((Math.floor(sf + over * cycles * nF + 1e-4) % nF) + nF) % nF;
         }
         // 写回真值：快照读的就是这里算出来的帧号，验收脚本无需重抄公式
         p.uvFrame = fi;

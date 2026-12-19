@@ -288,16 +288,37 @@ S9 产物：`build/wallpapers/Asuna_S9/`（含 `assets/`、`project_manifest.jso
   `mode: draw_schedule`：images/spines/particles 按 `(order, dfs)` 排序从 `start` 起 `step` 递推，
   支持 `fixedZ` 钉死、`spineOrder` 给 entity 多层 Spine 排序、`actionParticles` 的 `append`（S6）
   或 `anchor`（S8，贴主 Spine z + offset + step）；S8 的 `includeLimitLayers:false` 跳过 limit 层。
+  未校准皮肤（空 `zLayout`）默认使用 `draw_schedule`（按 prefab 的 `order`/`dfs`，粒子按完整 `path`
+  映射避免同名节点互相覆盖）；只有显式写了 `zLayout` 但没写 `mode` 的旧配置才回退 `legacy`。
+  override 列表：Asuna_S9 / Asuna_S8 / Freesia_S6 / Colcher_S2（`Colcher_S2` 仅记录游戏 UI 画布
+  `uiCanvasInverseScale: 30.0` 与 `respectColorModuleEnabled: true`，不再用 `particleOverrides`
+  手改动作粒子位置/尺寸/颜色；动作特效的挂载/缩放/渐变/形状全部走共享解码）。
 - Spine：`.skel` 原样拷贝（不转 JSON）；`.atlas` 行尾转 CRLF（与 golden 一致）；PMA 图集按顺序
   **V4.4 ETC2 净化 → 一次反预乘（`round(RGB*255/A)`，A=0 保留原值）→ 按 region 2px RGB alpha bleed**
   （与游戏 PMA 实现的差异见上节，未来排查务必注意）；骨架动画名用长度前缀字节检查（不依赖外部 Spine 工具），
   P2 用同一字节扫描查 `*_marry` 动画名；`flipX/flipY` 由 prefab 初始翻转/旋转导出，
   `isCharacter` 仅在 profile `emitIsCharacter` 打开时按主 Spine 写入。
 - 粒子：`obj.read_typetree()` 读取并尊重模块 `enabled`；曲线 `mode/a/b/keysA/keysB`；单位 =
-  `s(z)` + prefab `localScale`；`nodeRotZ` 取节点本地 z 旋转、`nodeQuat` 仅在 x/y 非零时写入、
+  `s(z)` + 有效 `localScale`（Unity `scalingMode=0/Hierarchy` 用 prefab 层级 `wsx`；
+  `scalingMode=1/Local` 忽略父级/UI Canvas 缩放，取节点自身 `local_scale × 30` 设计像素——30 是本游戏
+  UI Canvas 的 750 设计高 ↔ 25 世界单位换算，Colcher_S2 蝴蝶外发光/闪点与光线路径光圈靠这一项才
+  得到 30× 尺寸与速度）；`nodeRotZ` 取节点本地 z 旋转、`nodeQuat` 仅在 x/y 非零时写入、
   `emitDir` 由 nodeRotZ 导出；`uv.wrap` 在 drift≠0 时 repeat 否则 clamp（匹配 golden）；
-  `renderMode=4` 的 mesh 原样带 positions/uv0/indices；legacy Animation 旋转曲线→`groupRotation`
+  `renderMode=4` 的 mesh 原样带 positions/uv0/indices；`renderMode=1` (Stretched) 额外输出
+  `velocityScale`/`lengthScale`（缺省会让粒子长度为 0 不可见；仅 Stretched 输出，保持 S6/S8/S9 golden 逐字节兼容）；
+  `_UV_t` 漂移仅在 Shader `m_PropInfo.m_Props` 声明 `_UV_t` 时启用；legacy Animation 旋转曲线→`groupRotation`
   （`alignment==2` 追加 `rotateSelf`）；`unsupported/warnings` 写入 scene_model。
+  形状 `m_Scale` → `shape.boxX/boxY`：legacy 也会对 Box(5)/ConeVolume(8) 或非 (1,1) 缩放输出
+  （Colcher 光圈 Box(42,15)、内层闪点 Cone(1.5,1.5)、动作烟雾 Box(0,2)、Akaset 大型发射盒）；
+  `startColor` 的 TwoColors/梯度（`minMaxState != 0`）在 legacy schema 也输出 `startColorGradient`
+  （蓝↔白蝴蝶/光圈、动作粒子双色；mode=2 TwoColors 时引擎逐粒子首/末键二选一，不再做中间插值）；
+  动作特效 prefab 按 `effect_prefab` 分组判断是否位于本地坐标（`|x|>width` 或 `|y|>height`，如
+  Colcher y≈8367、S8 y≈1829），越界组挂到实体 `Point_Root` 变换（位置 × 实体全局缩放 + 全局平移；
+  挂载 Z 旋角同步到 `nodeRotZ`/`nodeQuat`/`emitDir`；Hierarchy 粒子尺寸再乘挂载缩放均值，Local
+  保持 30×）；S6 画面内 prefab（|x|≤width, |y|≤height）保持原样；越界但缺 `Point_Root` 时写 warning。
+  `ColorModule.enabled=false` 默认仍保留旧 golden 的残留 alphaKeys 近似（`alphaSource: constant`）；
+  profile/calibration 打开 `respectColorModuleEnabled: true` 时解码器输出 `alphaSource: disabled`，
+  引擎对该标记强制 alpha 恒定（Colcher_S2 楼梯花不再闪；S9/S6/Akaset 既有粒子渲染不变）。
   P2 增加 `particleSchema: extended`（梯度/预乘后斜率/3D/噪声扩展字段）、按节点 `particleSchemaOverrides`、
   `particleRendererStyle`（S8 为 `alignment_only`）、`particleTrailField`、`shapeBoxFieldsAll`、
   `omitNullMaskScene`、`emitTextureScaleX`；actionEffects 粒子统一 `autoplay:false/looping:false`。
@@ -312,8 +333,9 @@ S9 产物：`build/wallpapers/Asuna_S9/`（含 `assets/`、`project_manifest.jso
   `FX_UI_CommonUI_Click.prefab` 材质贴图 → `14_effect/ui` / battle 贴图名扫描）；解析失败只写
   warning，绝不从 demo 复制。`project_manifest.json` 记录每个 pointerTrail 文件的 source/bundle/pid。
 - 框架 UI skin（`subtitle.skin.image` / `bubble_frame.png`）：仅在 `project` 中从本地
-  `public/assets` 复制（框架主题资产，非游戏素材、非 pointerTrail；不从 demo 复制）；
-  `validate` 的 `uiSkin` 检查文件存在。
+  `public/assets` 复制（框架主题资产，非游戏素材、非 pointerTrail）；`public/assets` 缺失时回退
+  跟踪的 `demo/S9_盛夏游乐场/assets/bubble_frame.png`（pointerTrail 仍不从 demo 回退）；
+  `validate` 的 `uiSkin` 检查文件存在且 `subtitle.skin.image` 未缺失。
 - 取景/风格人工值（S9/S6/S8 的 canvas/subtitle/touch/pointerTrail/bgm 音量等）放
   `profiles/overrides/<slug>.json`，自动生成不覆盖；`minAspect/maxAspect` 不再生成。
 - 只读源：除 `restore --apply` 外不写资源目录；不拷贝 `soultide-live2d-spine-tools` 实现。
@@ -321,13 +343,13 @@ S9 产物：`build/wallpapers/Asuna_S9/`（含 `assets/`、`project_manifest.jso
 ## 验证命令
 
 ```bash
-python -m unittest discover -s tools/asset_pipeline/tests -t . -v   # 离线单测（63 项，合成 fixture）
+python -m unittest discover -s tools/asset_pipeline/tests -t . -v   # 离线单测（73 项，合成 fixture）
 python tools/asset_pipeline/tests/smoke_real_sources.py --root "<Android>"  # P0 真实只读 smoke
 npm run typecheck                                                   # TS 类型检查
 ```
 
 本次已验证（2026-12-19）：
-- 离线单测 **57 passed**；`npm run typecheck` 通过。
+- 离线单测 **73 passed**；`npm run typecheck` 通过；`_regress/119_回归_颜色模块门控` 覆盖 ColorModule.alphaSource 门控与 TwoColors mode=2 二选一。
 - 相关 `_regress`：`91_回归_事件文件`（53 PASS）、`89_回归_事件开关`（18 PASS）、
   `69_回归_事件族注册表`（62 PASS）、`76_回归_动作族`（81 PASS）、`83_回归_事件键与归一`
   （38 PASS）、`88_回归_事件校验`（31 PASS）均 0 FAIL。

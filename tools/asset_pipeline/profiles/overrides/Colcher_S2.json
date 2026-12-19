@@ -1,0 +1,8 @@
+{
+  "skin": "Colcher_S2",
+  "calibration": {
+    "_note": "No per-particle patches: glow/action particles use Unity scalingMode=Local, so the shared decoder applies the UI Canvas 30x design-px factor; action FX mount to entity Point_Root and TwoColors gradients/Shape m_Scale are decoded generically. respectColorModuleEnabled makes disabled ColorModule alpha constant (stair flowers do not flicker).",
+    "uiCanvasInverseScale": 30.0,
+    "respectColorModuleEnabled": true
+  }
+}

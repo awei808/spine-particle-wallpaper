@@ -89,6 +89,8 @@ def build_action_effects(
     material_cache: dict[str, Any] | None = None,
     noise_curve_extended: bool | None = None,
     uv_drift_from_material: bool | None = None,
+    ui_canvas_inverse_scale: float = 30.0,
+    respect_color_module_enabled: bool = False,
 ) -> dict[str, Any]:
     """Return ``{actionEffects, particles, bindings, warnings}`` for a controller."""
     warnings: list[str] = []
@@ -183,6 +185,8 @@ def build_action_effects(
                     renderer_style=renderer_style,
                     noise_curve_extended=noise_curve_extended,
                     uv_drift_from_material=uv_drift_from_material,
+                    ui_canvas_inverse_scale=ui_canvas_inverse_scale,
+                    respect_color_module_enabled=respect_color_module_enabled,
                 )
             except Exception as exc:
                 warnings.append(

@@ -21,7 +21,7 @@ from tools.asset_pipeline.adapters.events_builder import (
     write_events_jsonc,
 )
 from tools.asset_pipeline.adapters.jsonc import load_jsonc, strip_jsonc
-from tools.asset_pipeline.adapters.scene_model import build_scene_model
+from tools.asset_pipeline.adapters.scene_model import _mount_action_particles, build_scene_model
 from tools.asset_pipeline.adapters.we_projector import (
     _build_meshes,
     _clean_particle_model,
@@ -34,10 +34,16 @@ from tools.asset_pipeline.decode.etc2_clean import (
 )
 from tools.asset_pipeline.decode.particle import (
     _alpha_keys,
+    _color_module_cfg,
     _curve,
     _scalar_curve_value,
     _start_color_gradient,
     _trail_config,
+    build_particle_model,
+    describe_particle_renderer,
+    material_uv_drift_enabled,
+    resolve_local_scale,
+    shape_box_fields,
 )
 from tools.asset_pipeline.decode.pointer_textures import resolve_pointer_trail_textures
 from tools.asset_pipeline.decode.prefab_walk import qmul, qrot, z_deg_of
@@ -153,6 +159,41 @@ class ParticleMathTest(unittest.TestCase):
         empty = _curve(None, 2.0, 3.0)
         self.assertEqual(empty, {"mode": 0, "a": 2.0, "b": 3.0, "keysA": [], "keysB": []})
 
+    def test_renderer_stretch_fields(self):
+        psr = {
+            "m_RenderMode": 1,
+            "m_RenderAlignment": 2,
+            "m_Pivot": {"x": 0.0, "y": -0.2, "z": 0.0},
+            "m_VelocityScale": 0.0,
+            "m_LengthScale": -0.699999988079071,
+            "m_MinParticleSize": 0.0,
+            "m_MaxParticleSize": 10.0,
+            "m_SortingFudge": -1.0,
+            "m_Flip": {"x": 0.0, "y": 0.0, "z": 0.0},
+        }
+        rd = describe_particle_renderer(psr)
+        self.assertEqual(rd["renderMode"], 1)
+        self.assertEqual(rd["alignment"], 2)
+        self.assertAlmostEqual(rd["lengthScale"], -0.7, places=6)
+        self.assertEqual(rd["velocityScale"], 0.0)
+        self.assertEqual(describe_particle_renderer(psr, "alignment_only"), {"alignment": 2})
+        # non-numeric stretch values degrade to 0 instead of raising
+        bad = dict(psr, m_LengthScale="oops", m_VelocityScale=None)
+        rd_bad = describe_particle_renderer(bad)
+        self.assertEqual(rd_bad["lengthScale"], 0.0)
+        self.assertEqual(rd_bad["velocityScale"], 0.0)
+        # billboard configs stay byte-identical to golden (no stretch-only keys)
+        bill = describe_particle_renderer(dict(psr, m_RenderMode=0))
+        for key in ("velocityScale", "lengthScale"):
+            self.assertNotIn(key, bill)
+
+    def test_material_uv_drift_requires_shader_declaration(self):
+        self.assertTrue(material_uv_drift_enabled(True, {"uv_t_declared": True}))
+        self.assertFalse(material_uv_drift_enabled(True, {"uv_t_declared": False}))
+        self.assertFalse(material_uv_drift_enabled(True, {}))
+        self.assertFalse(material_uv_drift_enabled(True, None))
+        self.assertFalse(material_uv_drift_enabled(False, {"uv_t_declared": True}))
+
     def test_alpha_keys(self):
         grad = {
             "maxGradient": {
@@ -264,6 +305,7 @@ class SceneModelProjectionTest(unittest.TestCase):
             "calibration": {
                 "zBase": -1520.0,
                 "zStep": 10.0,
+                "zLayout": {"mode": "legacy"},
                 "designOffset": {"x": -14.731712, "y": 33.6086},
                 "origin": {"x": 0.0, "y": 0.0},
                 "includeSprites": ["Bg_B"],
@@ -627,6 +669,61 @@ class P2ProjectionScheduleTest(unittest.TestCase):
         self.assertEqual(p["position"], {"x": 9.0, "y": 8.0, "z": -1437.0})
         self.assertNotIn("_note", p)
 
+    def test_uncalibrated_defaults_to_draw_schedule(self):
+        from unittest import mock
+
+        raw = {
+            "images": [
+                self._img(1, "Front", 3, 1),
+                self._img(2, "Back", 1, 1),
+            ],
+            "spines": [],
+            "particles": [
+                {"node_name": "glow", "path": "Root/A/glow", "order": 1, "dfs": 2, "ui_x": 0.0, "ui_y": 0.0},
+                {"node_name": "glow", "path": "Root/B/glow", "order": 2, "dfs": 1, "ui_x": 0.0, "ui_y": 0.0},
+            ],
+            "animations": [],
+            "warnings": [],
+        }
+        profile = {
+            "canvas": {"width": 1700, "height": 750, "fov": 29.990158, "cameraX": 0.0},
+            "calibration": {},
+            "template": {},
+        }
+
+        def fake_particle(_store, raw_pt, *_args, **_kwargs):
+            return {
+                "model": {
+                    "type": "particle",
+                    "name": raw_pt["node_name"],
+                    "renderer": {"alignment": 2},
+                    "localScale": 1.0,
+                },
+                "meta": {},
+            }
+
+        with mock.patch(
+            "tools.asset_pipeline.adapters.scene_model.build_particle_model",
+            side_effect=fake_particle,
+        ):
+            scene = build_scene_model(
+                store=None,  # type: ignore[arg-type]
+                raw_prefab=raw,
+                selected={"skin_key": "T", "slug": "T", "runtime": "spine", "control_id": None},
+                catalog={},
+                repo=_Repo(),
+                profile=profile,
+                base_dir=Path("."),
+            )
+        by_tex = {t["sprite_name"]: t for t in scene["textures"]}
+        # draw_schedule sorts slots by (order, dfs):
+        # Back(1,1) -> -1520, glow/A(1,2) -> -1510, glow/B(2,1) -> -1500, Front(3,1) -> -1490
+        self.assertEqual(by_tex["Back"]["position"]["z"], -1520.0)
+        self.assertEqual(by_tex["Front"]["position"]["z"], -1490.0)
+        # duplicate particle node names must keep distinct z values by path
+        particle_z = sorted(p["model"]["position"]["z"] for p in scene["particles"])
+        self.assertEqual(particle_z, [-1510.0, -1500.0])
+
     def test_mesh_emission_new_fields(self):
         scene = {
             "textures": [
@@ -711,6 +808,41 @@ class P2ProjectionScheduleTest(unittest.TestCase):
             self.assertFalse(rep["ok"])
             self.assertFalse(rep["checks"]["uiSkin"]["exists"])
             self.assertTrue(any("missing UI skin image" in e for e in rep["errors"]))
+
+    def test_ui_theme_asset_falls_back_to_tracked_demo_copy(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td) / "repo"
+            assets = Path(td) / "out" / "assets"
+            assets.mkdir(parents=True)
+            demo_assets = root / "demo" / "S9_盛夏游乐场" / "assets"
+            demo_assets.mkdir(parents=True)
+            (demo_assets / "bubble_frame.png").write_bytes(b"png")
+            warnings: list[str] = []
+            copied = _copy_ui_theme_assets(
+                {"subtitle": {"skin": {"image": "bubble_frame.png"}}}, assets, root, warnings
+            )
+            self.assertEqual(copied, ["bubble_frame.png"])
+            self.assertTrue((assets / "bubble_frame.png").is_file())
+            self.assertEqual(warnings, [])
+
+    def test_validate_missing_subtitle_skin_image(self):
+        with tempfile.TemporaryDirectory() as td:
+            assets = Path(td) / "proj" / "assets"
+            assets.mkdir(parents=True)
+            (assets / "config.json").write_text(
+                json.dumps(
+                    {
+                        "subtitle": {"enabled": True, "skin": None},
+                        "touch": {"enabled": True},
+                        "meshes": [],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            write_events_jsonc(assets / "events.jsonc", [{"id": "custom:a", "on": ["touch"], "text": "x"}])
+            rep = validate_project(assets.parent)
+            self.assertFalse(rep["ok"])
+            self.assertIn("subtitle.skin.image is missing (subtitle bubble disabled)", rep["errors"])
 
 
 class SpineAtlasAlphaBleedTest(unittest.TestCase):
@@ -845,6 +977,245 @@ class Etc2CleanTest(unittest.TestCase):
         self.assertEqual(stats["new_rgb_gt_a"], 0)
         self.assertEqual(int((out[:, :, :3].max(axis=2) > out[:, :, 3]).sum()), 0)
         self.assertTrue(np.all(out[out[:, :, 3] == 0, :3] == 0))
+
+
+class ScalingModeAndActionMountTest(unittest.TestCase):
+    def _legacy_particle(self, **over):
+        ps = {
+            "scalingMode": 1,
+            "EmissionModule": {"enabled": True, "rateOverTime": {"minMaxState": 0, "scalar": 0.0}},
+            "InitialModule": {
+                "maxNumParticles": 4,
+                "startLifetime": {"minMaxState": 0, "scalar": 2.0},
+                "startSpeed": {"minMaxState": 0, "scalar": 0.0},
+                "startSize": {"minMaxState": 3, "scalar": 10.0, "minScalar": 10.0},
+                "startColor": {
+                    "minMaxState": 2,
+                    "minColor": {"r": 0.1, "g": 0.3, "b": 1.0, "a": 1.0},
+                    "maxColor": {"r": 1.0, "g": 1.0, "b": 1.0, "a": 1.0},
+                },
+            },
+            "ShapeModule": {
+                "enabled": True,
+                "type": 5,
+                "m_Scale": {"x": 42.0, "y": 15.0, "z": 1.0},
+            },
+        }
+        raw = {
+            "node_name": "glow1",
+            "path": "P/glow1",
+            "wsx": 0.95,
+            "local_scale": [1.0, 1.0, 1.0],
+            "ps": ps,
+            "psr": {},
+            "materials": [{"fid": 0, "pid": 1}],
+            "source_bundle": "x.ab",
+            "order": 1,
+            "dfs": 1,
+        }
+        raw.update(over)
+        return raw
+
+    def test_resolve_local_scale_modes(self):
+        raw = {"wsx": 0.95, "local_scale": [1.25, 1.0, 1.0]}
+        self.assertEqual(resolve_local_scale(raw, {"scalingMode": 0}), 0.95)
+        # Local ignores parent UI/Canvas scale: own scale x 30 design px/world unit
+        self.assertAlmostEqual(resolve_local_scale(raw, {"scalingMode": 1}), 37.5)
+        self.assertAlmostEqual(resolve_local_scale(raw, {"scalingMode": 1}, 10.0), 12.5)
+        # mode=1 without local_scale falls back to own scale 1; mode=2 falls back to wsx
+        self.assertEqual(resolve_local_scale({"wsx": 0.95}, {"scalingMode": 1}), 30.0)
+        self.assertEqual(resolve_local_scale(raw, {"scalingMode": 2}), 0.95)
+
+    def test_color_module_respect_disabled_flag(self):
+        grad = {
+            "maxGradient": {
+                "m_NumAlphaKeys": 2,
+                "atime0": 0,
+                "key0": {"a": 0.0},
+                "atime1": 65535,
+                "key1": {"a": 1.0},
+            }
+        }
+        disabled = {"enabled": False, "gradient": grad}
+        enabled = {"enabled": True, "gradient": grad}
+        self.assertEqual(_color_module_cfg(disabled, False)["alphaSource"], "constant")
+        self.assertEqual(
+            _color_module_cfg(disabled, False, respect_disabled=True)["alphaSource"],
+            "disabled",
+        )
+        self.assertEqual(
+            _color_module_cfg(enabled, False, respect_disabled=True)["alphaSource"],
+            "colorModule",
+        )
+
+    def test_shape_box_fields(self):
+        box = {"enabled": True, "type": 5, "m_Scale": {"x": 42.0, "y": 15.0, "z": 1.0}}
+        self.assertEqual(shape_box_fields(box), {"boxX": 42.0, "boxY": 15.0})
+        cone_scaled = {
+            "enabled": True,
+            "type": 4,
+            "m_Scale": {"x": 1.5, "y": 1.5, "z": 1.0},
+        }
+        self.assertEqual(shape_box_fields(cone_scaled), {"boxX": 1.5, "boxY": 1.5})
+        # default unit-scale non-box/cvn shapes stay untouched for S9 golden
+        self.assertEqual(
+            shape_box_fields({"enabled": True, "type": 10, "m_Scale": {"x": 1.0, "y": 1.0}}),
+            {},
+        )
+        # missing m_Scale must not emit a collapsed (1,0) box
+        self.assertEqual(shape_box_fields({"enabled": True, "type": 10}), {})
+        self.assertEqual(shape_box_fields({"enabled": True, "type": 10}, shape_box_fields_all=True), {})
+        self.assertEqual(
+            shape_box_fields({"enabled": True, "type": 5, "m_Scale": {"x": 3.0}}),
+            {"boxX": 3.0, "boxY": 1.0},
+        )
+        ext = shape_box_fields(
+            dict(cone_scaled, m_Position={"x": 2.0, "y": 3.0}, m_Rotation={"z": 45.0}),
+            extended=True,
+        )
+        self.assertEqual(
+            ext,
+            {"boxX": 1.5, "boxY": 1.5, "offsetX": 2.0, "offsetY": 3.0, "rotZ": 45.0},
+        )
+
+    def test_legacy_particle_emits_gradient_shape_and_local_scaling(self):
+        from unittest import mock
+
+        mat = {
+            "name": "m",
+            "main_tex": {"name": "FX_glow102_add"},
+            "mask_tex": None,
+            "additive": True,
+            "alphe": 1.5,
+            "drift_x": 0.0,
+            "drift_y": 0.0,
+            "uv_t_declared": False,
+        }
+        store = mock.Mock()
+        store.get.return_value = object()
+        with mock.patch(
+            "tools.asset_pipeline.decode.particle.describe_material",
+            return_value=mat,
+        ):
+            built = build_particle_model(store, self._legacy_particle(), [], extended=False)
+            built_resp = build_particle_model(
+                store,
+                self._legacy_particle(),
+                [],
+                extended=False,
+                respect_color_module_enabled=True,
+            )
+        self.assertIsNotNone(built)
+        model = built["model"]
+        self.assertEqual(model["localScale"], 30.0)
+        self.assertEqual(model["shape"]["boxX"], 42.0)
+        self.assertEqual(model["shape"]["boxY"], 15.0)
+        self.assertEqual(model["startColorGradient"]["mode"], 2)
+        self.assertEqual(model["startColorGradient"]["colorKeys"][0], [0.0, [0.1, 0.3, 1.0]])
+        self.assertEqual(model["startColorGradient"]["colorKeys"][1], [1.0, [1.0, 1.0, 1.0]])
+        self.assertEqual(built["meta"]["scaling_mode"], 1)
+        self.assertEqual(model["colorModule"]["alphaSource"], "constant")
+        self.assertEqual(built_resp["model"]["colorModule"]["alphaSource"], "disabled")
+
+    def test_mount_action_particles_point_root(self):
+        root = {
+            "x": 191.689,
+            "y": -720.942,
+            "sx": 0.0858727,
+            "sy": 0.0858727,
+            "wq": [0.0, 0.0, 0.0, 1.0],
+        }
+        particles = [
+            {
+                "model": {"localScale": 30.0},
+                "meta": {"ui_x": -541.0, "ui_y": 8367.0, "scaling_mode": 1},
+            },
+            {
+                "model": {"localScale": 1.0},
+                "meta": {"ui_x": -541.0, "ui_y": 8486.0, "scaling_mode": 0},
+            },
+        ]
+        self.assertTrue(_mount_action_particles(particles, root, 1700.0, 750.0))
+        self.assertAlmostEqual(particles[0]["meta"]["ui_x"], 145.232, places=2)
+        self.assertAlmostEqual(particles[0]["meta"]["ui_y"], -2.445, places=2)
+        self.assertAlmostEqual(particles[1]["meta"]["ui_y"], 7.773, places=2)
+        # Local scaling keeps its own 30x scale; Hierarchy inherits mount scale
+        self.assertEqual(particles[0]["model"]["localScale"], 30.0)
+        self.assertAlmostEqual(particles[1]["model"]["localScale"], 0.0858727, places=6)
+        # in-frame action prefabs (S6 golden) are not mounted
+        in_frame = [
+            {
+                "model": {"localScale": 30.0},
+                "meta": {"ui_x": 129.0, "ui_y": 428.0, "scaling_mode": 0},
+            }
+        ]
+        self.assertFalse(_mount_action_particles(in_frame, root, 1700.0, 750.0))
+        self.assertEqual(in_frame[0]["meta"]["ui_y"], 428.0)
+
+        # groups are decided per effect_prefab: mixed in-frame/out-of-frame lists
+        mixed = [
+            {
+                "model": {"localScale": 1.0},
+                "meta": {"ui_x": 10.0, "ui_y": 20.0, "effect_prefab": "InFrame", "scaling_mode": 0},
+            },
+            {
+                "model": {"localScale": 1.0},
+                "meta": {"ui_x": 0.0, "ui_y": 5000.0, "effect_prefab": "Local", "scaling_mode": 0},
+            },
+        ]
+        self.assertTrue(_mount_action_particles(mixed, root, 1700.0, 750.0))
+        self.assertEqual(mixed[0]["meta"]["ui_x"], 10.0)
+        self.assertEqual(mixed[0]["meta"]["ui_y"], 20.0)
+        self.assertNotIn("mounted_point_root", mixed[0]["meta"])
+        self.assertTrue(mixed[1]["meta"].get("mounted_point_root"))
+
+        # Point Z rotation rotates position and non-quat orientation
+        half = math.sin(math.radians(45.0))
+        rot_root = {
+            "x": 100.0,
+            "y": 50.0,
+            "sx": 2.0,
+            "sy": 1.0,
+            "wq": [0.0, 0.0, half, half],
+        }
+        rotated = [
+            {
+                "model": {"localScale": 1.0, "nodeRotZ": 15.0},
+                "meta": {"ui_x": 0.0, "ui_y": 1000.0, "effect_prefab": "R", "scaling_mode": 0},
+            },
+            {
+                "model": {
+                    "localScale": 30.0,
+                    "nodeRotZ": 0.0,
+                    "nodeQuat": [0.0, 0.0, 0.0, 1.0],
+                    "emitDir": [0.0, 1.0],
+                },
+                "meta": {"ui_x": 0.0, "ui_y": 1000.0, "effect_prefab": "R", "scaling_mode": 1},
+            },
+        ]
+        self.assertTrue(_mount_action_particles(rotated, rot_root, 1700.0, 750.0))
+        self.assertAlmostEqual(rotated[0]["meta"]["ui_x"], -900.0, places=4)
+        self.assertAlmostEqual(rotated[0]["meta"]["ui_y"], 50.0, places=4)
+        self.assertEqual(rotated[0]["model"]["nodeRotZ"], 105.0)
+        # hierarchy scale uses mean(|sx|,|sy|) = 1.5
+        self.assertAlmostEqual(rotated[0]["model"]["localScale"], 1.5, places=6)
+        self.assertEqual(rotated[1]["model"]["localScale"], 30.0)
+        self.assertAlmostEqual(rotated[1]["model"]["nodeQuat"][2], half, places=6)
+        self.assertAlmostEqual(rotated[1]["model"]["emitDir"][0], -1.0, places=5)
+        self.assertAlmostEqual(rotated[1]["model"]["emitDir"][1], 0.0, places=5)
+
+        # out-of-frame FX with no Point_Root warns instead of silently dropping
+        warn: list[str] = []
+        self.assertFalse(
+            _mount_action_particles(
+                [{"model": {"localScale": 1.0}, "meta": {"ui_x": 0.0, "ui_y": 9000.0, "effect_prefab": "X"}}],
+                None,
+                1700.0,
+                750.0,
+                warn,
+            )
+        )
+        self.assertTrue(any("Point_Root" in w for w in warn))
 
 
 class BatchTargetTest(unittest.TestCase):

@@ -135,6 +135,7 @@ class _WalkContext:
         self.ordered_objects: list[dict[str, Any]] = []
         self.point_root: dict[str, Any] | None = None
         self.spine_scale_local: tuple[float, float, float] | None = None
+        self.entity_point_root: dict[str, Any] | None = None
         self.warnings: list[str] = []
         self._node_seq = 0
         self._image_seq = 0
@@ -386,7 +387,7 @@ class _WalkContext:
             if ctn == "ParticleSystem":
                 self._record_particle_components(
                     name, cur_path, node_order, node_dfs, wx, wy, wz, wsx, wsy, wsz, wq, lr,
-                    comps, co, ctt, active,
+                    ls, comps, co, ctt, active,
                 )
                 continue
             if ctn == "Animation":
@@ -657,6 +658,7 @@ class _WalkContext:
         wsz: float,
         wq: tuple[float, float, float, float],
         lq: tuple[float, float, float, float],
+        local_scale: tuple[float, float, float],
         comps: list[tuple[str, Any, dict[str, Any], str]],
         ps_obj: Any,
         ps_tt: dict[str, Any],
@@ -697,6 +699,8 @@ class _WalkContext:
                 "wsz": wsz,
                 "wq": wq,
                 "lq": lq,
+                "local_scale": (float(local_scale[0]), float(local_scale[1]), float(local_scale[2])),
+                "scaling_mode": int(ps_tt.get("scalingMode", 0) or 0),
                 "local_zdeg": local_z,
                 "ps": ps_tt,
                 "psr": psr_tt,
@@ -781,6 +785,21 @@ def walk_prefab_scene(
             for pt in ent_ctx.particles:
                 pt["from_entity"] = True
                 ctx.particles.append(pt)
+            for o in ent_ctx.ordered_objects:
+                if (
+                    o.get("depth") == 1
+                    and o.get("name") == "Point_Root"
+                    and o.get("active")
+                ):
+                    ctx.entity_point_root = {
+                        "x": float(o.get("ui_x", 0.0)),
+                        "y": float(o.get("ui_y", 0.0)),
+                        "sx": float(o.get("wsx", 1.0)),
+                        "sy": float(o.get("wsy", 1.0)),
+                        "wq": tuple(float(v) for v in (o.get("wq") or (0.0, 0.0, 0.0, 1.0))),
+                        "order": int(o.get("order", 0) or 0),
+                    }
+                    break
             ctx.animations.extend(ent_ctx.animations)
             ctx.warnings.extend(ent_ctx.warnings)
         except Exception as exc:
@@ -796,6 +815,7 @@ def walk_prefab_scene(
         "animations": ctx.animations,
         "order_nodes": ctx.ordered_objects,
         "point_root": point_root,
+        "entity_point_root": ctx.entity_point_root,
         "spine_scale_local": list(spine_scale),
         "warnings": ctx.warnings,
     }

@@ -60,7 +60,27 @@
         "fallback": true,
         "default": true
       }
-    ]
+    ],
+    "skin": {
+      "mode": "css",
+      "image": "bubble_frame.png",
+      "border": {
+        "left": 65,
+        "bottom": 25,
+        "right": 65,
+        "top": 25
+      },
+      "alpha": 0.4,
+      "radius": 9,
+      "blur": {
+        "enabled": true,
+        "radiusPx": 8.04,
+        "inset": {
+          "x": 0,
+          "y": 0
+        }
+      }
+    }
   },
   "bgm": {
     "enabled": false,

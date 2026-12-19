@@ -202,9 +202,11 @@ type FitResult = {
    */
   letterbox: { u0: number; v0: number; u1: number; v1: number } | null;
   /**
-   * 四边**真实露黑**的 CSS px（0 = 该边铺满；`noCover` = 素材里一个覆盖层都没有）。
+   * 四边**真实露黑**的 CSS px（0 = 该边铺满；`noCover` = 没有 texture/video 覆盖层）。
    *
    * ★ 这是逐层投影到屏幕归一化坐标后算出来的**实际缺口**，不是拿去比某个配置数字。
+   * ★ Spine/粒子-only 场景（如 Akaset_S4）同样没有覆盖层，但并非空屏：
+   *   `noCover` 只在没有任何 spine/particle 可绘制层时才算露黑（见 `bad`）。
    */
   leak: {
     left: number;
@@ -213,7 +215,7 @@ type FitResult = {
     bottom: number;
     noCover: boolean;
   };
-  /** 是否真的露黑（任一边超过 `LEAK_EPS`，或压根没有覆盖层） */
+  /** 是否真的露黑（任一边超过 `LEAK_EPS`，或完全没有覆盖层且没有 spine/particle 可绘制层） */
   bad: boolean;
   /**
    * 是否**没有可用的 `texture` 底色层**（此时 `base.z` 回退到设计深度，
@@ -688,6 +690,12 @@ export const initScene = (configs: Configs) => {
       );
     }
 
+    /** Spine/粒子-only 场景没有 texture/video 覆盖层，但并非空屏（如 Akaset_S4） */
+    const hasNonCoverDrawable = (configs.meshes || []).some(
+      (m) => m && (m.type === 'spine' || m.type === 'particle')
+    );
+    let warnedNonCoverDrawable = false;
+
     const calc = (): FitResult => {
       let vw = window.innerWidth || w0;
       let vh = window.innerHeight || h0;
@@ -747,6 +755,13 @@ export const initScene = (configs: Configs) => {
         view.camX,
         leakTarget
       );
+      if (leak.noCover && hasNonCoverDrawable && !warnedNonCoverDrawable) {
+        warnedNonCoverDrawable = true;
+        console.warn(
+          '[fit] 场景没有 texture/video 覆盖层，但包含 spine/particle 图层；' +
+            '无法做像素级露黑检测，已跳过「无覆盖层」红条（仅提示一次）。'
+        );
+      }
 
       return {
         dpr: resolveDpr(configs.dpr),
@@ -771,7 +786,11 @@ export const initScene = (configs: Configs) => {
         letterbox,
         leak,
         bad:
-          leak.noCover ||
+          // Spine/particle-only scenes (e.g. Akaset_S4: background is two
+          // full-screen spine skeletons) have no texture/video coverage rects,
+          // but they are still drawable — noCover is only a real "blank
+          // screen" error when the scene has no other drawable meshes.
+          (leak.noCover && !hasNonCoverDrawable) ||
           leak.left > LEAK_EPS ||
           leak.right > LEAK_EPS ||
           leak.top > LEAK_EPS ||

@@ -2745,8 +2745,10 @@ export type ParticleMeshConfig = MeshConfig & {
     alphaKeysMin?: number[][];
     /** `true` ⇒ 逐粒子按出生抽签的 `vmix` 在 `alphaKeys` ↔ `alphaKeysMin` 之间 lerp */
     alphaMix?: boolean;
-    /** colorModule = 来自 ColorModule.gradient；shaderUnknown-approximated =
-     *  ColorModule 关闭、真实淡出在未公开的 shader 里，这里用残留渐变近似（存疑项） */
+    /** colorModule = 来自 ColorModule.gradient；constant = ColorModule 关闭，旧配置
+     *  仍按残留 alphaKeys 近似未公开 shader 淡出（既有 golden 的兼容路径，存疑项）；
+     *  disabled = 显式确认 ColorModule 关闭、alpha 恒定（profile 打开
+     *  `respectColorModuleEnabled` 时由解码器写入，如 Colcher_S2 楼梯花） */
     alphaSource: string;
   };
   uv: {

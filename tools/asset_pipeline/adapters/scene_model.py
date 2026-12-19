@@ -17,6 +17,7 @@ from .jsonc import load_jsonc
 from ..decode.bundle_store import BundleStore
 from ..decode.particle import animation_rotation_map, build_particle_model
 from ..decode.pointer_textures import resolve_pointer_trail_textures
+from ..decode.prefab_walk import qmul, qrot, z_deg_of
 from ..decode.spine_unit import (
     animation_exists,
     animation_names_with_suffix,
@@ -135,6 +136,95 @@ def _spine_is_main(sp_raw: dict[str, Any]) -> bool:
     return "person" in name
 
 
+def _mount_action_particles(
+    action_particles: list[dict[str, Any]],
+    entity_point_root: dict[str, Any] | None,
+    width: float,
+    height: float,
+    warnings: list[str] | None = None,
+) -> bool:
+    """Mount local-space action FX prefabs under the entity's ``Point_Root``.
+
+    Some FX prefabs (Colcher_S2 ``Colcher_Dress02_Greet`` y≈8367, S8 touch FX
+    y≈1829) are authored in their own local canvas and only make sense after
+    inheriting the entity mount transform; in-frame prefabs (S6) already use
+    scene coordinates and must be left untouched to preserve golden output.
+    Out-of-frame is decided per ``effect_prefab`` group, not once for the whole
+    merged particle list.
+
+    Hierarchy-scaling particles inherit the mount scale (mean of |sx|,|sy| as
+    the engine's localScale is scalar; non-uniform mounts are an approximation);
+    Unity scalingMode=Local particles keep their own-scale (already 30x)
+    localScale. Mount Z rotation is applied to nodeRotZ (or composed into
+    nodeQuat when present).
+    """
+    if not action_particles:
+        return False
+    groups: dict[str, list[dict[str, Any]]] = {}
+    for item in action_particles:
+        meta = item.get("meta") or {}
+        key = str(
+            meta.get("effect_prefab")
+            or meta.get("effect_id")
+            or meta.get("raw_node_name")
+            or ""
+        )
+        groups.setdefault(key, []).append(item)
+    mounted_any = False
+    for key, group in groups.items():
+        out_of_frame = any(
+            abs(float(item.get("meta", {}).get("ui_x", 0.0))) > width
+            or abs(float(item.get("meta", {}).get("ui_y", 0.0))) > height
+            for item in group
+        )
+        if not out_of_frame:
+            continue
+        if not isinstance(entity_point_root, dict):
+            if warnings is not None:
+                warnings.append(
+                    f"action FX prefab {key or '?'} is out of frame but entity "
+                    f"Point_Root is missing; left unmounted"
+                )
+            continue
+        mx = float(entity_point_root.get("x", 0.0))
+        my = float(entity_point_root.get("y", 0.0))
+        msx = float(entity_point_root.get("sx", 1.0))
+        msy = float(entity_point_root.get("sy", 1.0))
+        mq = tuple(
+            float(v) for v in (entity_point_root.get("wq") or (0.0, 0.0, 0.0, 1.0))
+        )
+        mount_z_deg = z_deg_of(mq)
+        mount_scale = 0.5 * (abs(msx) + abs(msy))
+        for item in group:
+            meta = item.get("meta") or {}
+            model = item.get("model") or {}
+            ux = float(meta.get("ui_x", 0.0))
+            uy = float(meta.get("ui_y", 0.0))
+            rx, ry, _ = qrot(mq, (ux * msx, uy * msy, 0.0))
+            meta["raw_ui_x"] = ux
+            meta["raw_ui_y"] = uy
+            meta["ui_x"] = mx + rx
+            meta["ui_y"] = my + ry
+            meta["mounted_point_root"] = True
+            if int(meta.get("scaling_mode", 0) or 0) != 1:
+                model["localScale"] = float(model.get("localScale", 1.0)) * mount_scale
+            if abs(mount_z_deg) > 1e-6:
+                nq = model.get("nodeQuat")
+                if isinstance(nq, (list, tuple)) and len(nq) == 4:
+                    qm = qmul(mq, tuple(float(v) for v in nq))
+                    model["nodeQuat"] = [qm[0], qm[1], qm[2], qm[3]]
+                    ed = model.get("emitDir")
+                    if isinstance(ed, (list, tuple)) and len(ed) >= 2:
+                        rr = qrot(mq, (float(ed[0]), float(ed[1]), 0.0))
+                        model["emitDir"] = [round(rr[0], 6), round(rr[1], 6)]
+                else:
+                    model["nodeRotZ"] = round(
+                        float(model.get("nodeRotZ", 0.0)) + mount_z_deg, 6
+                    )
+        mounted_any = True
+    return mounted_any
+
+
 def _slot_matches(mapping: dict[str, Any], keys: list[str]) -> Any:
     if not mapping:
         return None
@@ -195,6 +285,18 @@ def build_scene_model(
     emit_trail_field = bool(profile.get("particleTrailField", calib.get("particleTrailField", False)))
     shape_box_fields_all = bool(
         profile.get("shapeBoxFieldsAll", calib.get("shapeBoxFieldsAll", False))
+    )
+    ui_canvas_inverse_scale = float(
+        profile.get(
+            "uiCanvasInverseScale",
+            calib.get("uiCanvasInverseScale", 30.0),
+        )
+    )
+    respect_color_module_enabled = bool(
+        profile.get(
+            "respectColorModuleEnabled",
+            calib.get("respectColorModuleEnabled", False),
+        )
     )
 
     def project(ui_x: float, ui_y: float, z: float) -> tuple[float, float, float]:
@@ -379,10 +481,19 @@ def build_scene_model(
     raw_images = sorted(
         raw_prefab.get("images") or [], key=lambda im: (im.get("order", 0), im.get("dfs", 0))
     )
-    mode = str(z_layout.get("mode") or "legacy")
+    mode = z_layout.get("mode")
+    if not mode:
+        # Uncalibrated skins (empty zLayout) use the prefab's own SortedComponentOrder
+        # `order`/`dfs` draw sequence across textures/spines/particles. The legacy
+        # fallback below interleaves particles inside background texture z slots
+        # (hiding foreground flowers / butterfly glow); keep it only for explicit
+        # per-skin zLayout overrides such as S9's spine/particleGroups map.
+        mode = "legacy" if z_layout else "draw_schedule"
+    mode = str(mode)
     textures: list[dict[str, Any]] = []
     spine_z_by_node: dict[str, float] = {}
     particle_z_by_slot: dict[str, float] = {}
+    particle_z_by_path: dict[str, float] = {}
 
     if mode == "draw_schedule":
         slots: list[dict[str, Any]] = []
@@ -444,13 +555,16 @@ def build_scene_model(
                     "order": int(pt.get("order", 0) or 0),
                     "dfs": float(pt.get("dfs", 0) or 0),
                     "item": pt,
+                    "path": str(pt.get("path") or ""),
                     "id": f"particle:{node}",
                     "keys": [f"particle:{node}", node],
                 }
             )
         slots.sort(key=lambda x: (x["order"], x["dfs"]))
-        start = float(z_layout.get("start", -1520.0))
-        step = float(z_layout.get("step", 10.0))
+        # When draw_schedule is selected implicitly for an uncalibrated skin,
+        # honour legacy calibration.zBase/zStep if a profile customised them.
+        start = float(z_layout.get("start", calib.get("zBase", -1520.0)))
+        step = float(z_layout.get("step", calib.get("zStep", 10.0)))
         fixed_z = z_layout.get("fixedZ") if isinstance(z_layout.get("fixedZ"), dict) else {}
         fixed_ids = set(str(x) for x in (z_layout.get("fixedIds") or []))
         rank = 0
@@ -481,7 +595,14 @@ def build_scene_model(
             elif slot["kind"] == "spine":
                 spine_z_by_node[str(slot["item"].get("node_name") or "")] = z
             elif slot["kind"] == "particle":
-                particle_z_by_slot[str(slot["item"].get("node_name") or "")] = z
+                p_node = str(slot["item"].get("node_name") or "")
+                p_path = str(slot.get("path") or "")
+                # Duplicate node names exist (e.g. several `glow1/glow2` under
+                # different parents); keep a unique per-path z and only use the
+                # node-name map as a fallback.
+                if p_path:
+                    particle_z_by_path[p_path] = z
+                particle_z_by_slot.setdefault(p_node, z)
         last_seq_z = start + step * (rank - 1) if rank > 0 else start
     else:
         texture_z_base = float(calib.get("zBase", -1520.0))
@@ -625,6 +746,8 @@ def build_scene_model(
                 uv_drift_from_material=uv_drift_from_material,
                 emit_trail_field=emit_trail_field,
                 shape_box_fields_all=shape_box_fields_all,
+                ui_canvas_inverse_scale=ui_canvas_inverse_scale,
+                respect_color_module_enabled=respect_color_module_enabled,
             )
         except Exception as exc:
             warnings.append(
@@ -647,7 +770,10 @@ def build_scene_model(
                     tex["name"] = alias
                     model[fkey] = alias + ".png"
         name = str(model.get("name") or "")
-        z = particle_z_by_slot.get(name)
+        p_path_key = str(pt_raw.get("path") or "")
+        z = particle_z_by_path.get(p_path_key) if p_path_key else None
+        if z is None:
+            z = particle_z_by_slot.get(name)
         if z is None:
             order_key = str(pt_raw.get("order", 0))
             idx = group_counts.get(order_key, 0)
@@ -671,9 +797,18 @@ def build_scene_model(
         material_cache=mat_cache,
         noise_curve_extended=noise_curve_extended,
         uv_drift_from_material=uv_drift_from_material,
+        ui_canvas_inverse_scale=ui_canvas_inverse_scale,
+        respect_color_module_enabled=respect_color_module_enabled,
     )
     warnings.extend(action_info.get("warnings") or [])
     action_particles = action_info.get("particles") or []
+    _mount_action_particles(
+        action_particles,
+        raw_prefab.get("entity_point_root"),
+        width,
+        height,
+        warnings,
+    )
     for item in action_particles:
         if item["model"].get("maskFileName") is None:
             item["model"].pop("maskFileName", None)

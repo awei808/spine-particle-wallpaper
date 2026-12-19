@@ -139,8 +139,11 @@ def _copy_ui_theme_assets(
 ) -> list[str]:
     """Copy framework UI skin images (never game content, never pointerTrail).
 
-    The bubble skin is a local framework asset looked up in ``public/assets``
-    (no demo fallback copy).
+    The bubble skin is a local framework asset. Look in ``public/assets``
+    first (local-only, gitignored), then fall back to the tracked showcase
+    copy in ``demo/S9_盛夏游乐场/assets`` so a fresh clone can still build
+    uncalibrated skins. Only the small framework UI skin is eligible for this
+    fallback; game assets and pointerTrail textures never fall back to demo.
     """
     names: list[str] = []
     sub = cfg.get("subtitle")
@@ -151,7 +154,10 @@ def _copy_ui_theme_assets(
         if n not in names:
             names.append(n)
     root = Path(repo_root) if repo_root else Path(__file__).resolve().parents[3]
-    roots = [root / "public" / "assets"]
+    roots = [
+        root / "public" / "assets",
+        root / "demo" / "S9_盛夏游乐场" / "assets",
+    ]
     copied: list[str] = []
     for name in names:
         if not name:
