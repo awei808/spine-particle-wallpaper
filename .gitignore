@@ -13,6 +13,9 @@ docx/_archive
 _promo/
 *.mp4
 _tmp_abtest
+# ZCode local tooling state (session plans etc.)
+.zcode/
+
 # Python asset-pipeline: cache/output and bytecode (game assets never tracked)
 /work/
 /build/
