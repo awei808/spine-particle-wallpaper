@@ -36,7 +36,12 @@ from tools.asset_pipeline.decode.particle import (
 )
 from tools.asset_pipeline.decode.pointer_textures import resolve_pointer_trail_textures
 from tools.asset_pipeline.decode.prefab_walk import qmul, qrot, z_deg_of
-from tools.asset_pipeline.decode.spine_unit import _varint, animation_exists
+from tools.asset_pipeline.decode.spine_unit import (
+    _varint,
+    animation_exists,
+    bleed_rgb_into_transparent,
+    parse_atlas_pages,
+)
 from tools.asset_pipeline.validate.golden import compare_golden
 from tools.asset_pipeline.validate.skeleton import validate_project
 
@@ -701,6 +706,102 @@ class P2ProjectionScheduleTest(unittest.TestCase):
             self.assertFalse(rep["ok"])
             self.assertFalse(rep["checks"]["uiSkin"]["exists"])
             self.assertTrue(any("missing UI skin image" in e for e in rep["errors"]))
+
+
+class SpineAtlasAlphaBleedTest(unittest.TestCase):
+    ATLAS = (
+        "\nPage.png\n"
+        "size: 100,50\n"
+        "format: RGBA8888\n"
+        "filter: Linear,Linear\n"
+        "repeat: none\n"
+        "plain\n"
+        "  rotate: false\n"
+        "  xy: 10, 5\n"
+        "  size: 20, 8\n"
+        "  orig: 20, 8\n"
+        "  offset: 0, 0\n"
+        "  index: -1\n"
+        "rot90\n"
+        "  rotate: true\n"
+        "  xy: 40, 10\n"
+        "  size: 6, 12\n"
+        "  orig: 6, 12\n"
+        "  offset: 0, 0\n"
+        "  index: -1\n"
+        "rot270\n"
+        "  rotate: 270\n"
+        "  xy: 50, 20\n"
+        "  size: 4, 7\n"
+        "  orig: 4, 7\n"
+        "  offset: 0, 0\n"
+        "  index: -1\n"
+        "\nPage2.png\n"
+        "size: 64,64\n"
+        "format: RGBA8888\n"
+        "filter: Linear,Linear\n"
+        "repeat: none\n"
+        "other\n"
+        "  rotate: false\n"
+        "  xy: 0, 0\n"
+        "  size: 8, 8\n"
+        "  orig: 8, 8\n"
+        "  offset: 0, 0\n"
+        "  index: -1\n"
+    )
+
+    def test_parse_atlas_pages_rotation_rects(self):
+        pages = parse_atlas_pages(self.ATLAS)
+        self.assertEqual(len(pages), 2)
+        self.assertEqual((pages[0]["name"], pages[0]["width"], pages[0]["height"]), ("Page.png", 100, 50))
+        # rotate:true swaps w/h; 270 keeps stored size (Spine TextureAtlas.ts semantics)
+        self.assertEqual(pages[0]["regions"], [(10, 5, 20, 8), (40, 10, 12, 6), (50, 20, 4, 7)])
+        self.assertEqual(pages[1]["regions"], [(0, 0, 8, 8)])
+
+    def test_bleed_fills_only_transparent_rgb_inside_region(self):
+        import numpy as np
+
+        arr = np.zeros((6, 10, 4), dtype=np.uint8)
+        arr[1, 1] = (200, 100, 50, 128)
+        arr[1, 7] = (0, 0, 255, 255)
+        before = arr.copy()
+        n = bleed_rgb_into_transparent(arr, [(0, 0, 5, 4)], radius=1)
+        self.assertGreater(n, 0)
+        # transparent pixel right next to the semi-transparent edge receives its RGB, alpha stays 0
+        self.assertEqual(tuple(arr[1, 2, :3]), (200, 100, 50))
+        self.assertEqual(int(arr[1, 2, 3]), 0)
+        # alpha channel and visible pixels are byte-identical
+        self.assertTrue(np.array_equal(arr[:, :, 3], before[:, :, 3]))
+        visible = before[:, :, 3] > 0
+        self.assertTrue(np.array_equal(arr[:, :, :3][visible], before[:, :, :3][visible]))
+        # neighboring region is not touched
+        self.assertTrue(np.array_equal(arr[:, 5:], before[:, 5:]))
+        # deterministic
+        arr2 = before.copy()
+        bleed_rgb_into_transparent(arr2, [(0, 0, 5, 4)], radius=1)
+        self.assertTrue(np.array_equal(arr, arr2))
+
+    def test_bleed_weights_out_low_alpha_black_texels(self):
+        import numpy as np
+
+        arr = np.zeros((5, 5, 4), dtype=np.uint8)
+        arr[2, 2] = (240, 220, 200, 255)
+        arr[1, 2] = (0, 0, 0, 1)  # un-premultiplied A=1 pixel can quantize to black
+        bleed_rgb_into_transparent(arr, [(0, 0, 5, 5)], radius=1)
+        # target (2,3) sees both pixels; strong alpha must dominate the average
+        self.assertGreater(int(arr[2, 3, 0]), 200)
+        self.assertGreater(int(arr[2, 3, 1]), 180)
+        self.assertEqual(int(arr[2, 3, 3]), 0)
+
+    def test_bleed_radius_expands_two_pixels(self):
+        import numpy as np
+
+        arr = np.zeros((7, 7, 4), dtype=np.uint8)
+        arr[3, 3] = (10, 20, 30, 255)
+        bleed_rgb_into_transparent(arr, [(0, 0, 7, 7)], radius=2)
+        self.assertEqual(tuple(arr[3, 4, :3]), (10, 20, 30))
+        self.assertEqual(tuple(arr[3, 5, :3]), (10, 20, 30))
+        self.assertEqual(tuple(arr[3, 6, :3]), (0, 0, 0))
 
 
 class BatchTargetTest(unittest.TestCase):

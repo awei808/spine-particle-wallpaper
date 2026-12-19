@@ -13,6 +13,146 @@ from ..errors import PipelineError
 from .asset_refs import read_typetree, resolve_pptr
 from .bundle_store import BundleStore
 
+# Bilinear filtering only reads a 2x2 texel footprint (atlas filter is Linear,
+# no mipmaps), so 2 px of RGB bleed is enough to keep edge samples off the
+# transparent-black texels created by the PMA -> straight-alpha conversion.
+ATLAS_ALPHA_BLEED_RADIUS = 2
+
+
+def parse_atlas_pages(atlas_text: str) -> list[dict[str, Any]]:
+    """Parse Spine 3.8 atlas text into pages with their region rectangles.
+
+    Rectangles follow Spine's runtime interpretation: only ``rotate: true`` /
+    ``rotate: 90`` swaps width/height; ``180`` and ``270`` keep the stored
+    ``size`` as the on-page bounding box (matching ``TextureAtlas.ts``).
+    """
+    pages: list[dict[str, Any]] = []
+    page: dict[str, Any] | None = None
+    region: dict[str, Any] | None = None
+    for raw_line in atlas_text.lstrip("\ufeff").replace("\r\n", "\n").replace("\r", "\n").split("\n"):
+        line = raw_line.strip()
+        if not line:
+            page = None
+            region = None
+            continue
+        if page is None:
+            page = {"name": line, "width": 0, "height": 0, "regions": []}
+            pages.append(page)
+            region = None
+            continue
+        if ":" in line:
+            key, value = line.split(":", 1)
+            key = key.strip().lower()
+            value = value.strip()
+            if region is not None and raw_line[:1].isspace():
+                region[key] = value
+            elif region is None:
+                page[key] = value
+            else:
+                region[key] = value
+            continue
+        region = {"name": line}
+        page["regions"].append(region)
+
+    out: list[dict[str, Any]] = []
+    for p in pages:
+        try:
+            pw, ph = (int(v.strip()) for v in str(p.get("size", "")).split(",", 1))
+        except ValueError:
+            pw, ph = 0, 0
+        rects: list[tuple[int, int, int, int]] = []
+        for r in p.get("regions", []):
+            try:
+                x, y = (int(v.strip()) for v in str(r.get("xy", "")).split(",", 1))
+                w, h = (int(v.strip()) for v in str(r.get("size", "")).split(",", 1))
+            except ValueError:
+                continue
+            rotate = str(r.get("rotate", "false")).strip().lower()
+            if rotate in ("true", "90"):
+                w, h = h, w
+            rects.append((x, y, w, h))
+        out.append({"name": str(p.get("name") or ""), "width": pw, "height": ph, "regions": rects})
+    return out
+
+
+def _atlas_regions_for_texture(
+    pages: list[dict[str, Any]], filename: str
+) -> list[tuple[int, int, int, int]] | None:
+    key = Path(filename).name.lower()
+    stem = Path(filename).stem.lower()
+    for page in pages:
+        pname = Path(str(page.get("name") or "")).name.lower()
+        if pname == key or Path(pname).stem == stem:
+            return page.get("regions") or []
+    if len(pages) == 1:
+        return pages[0].get("regions") or []
+    return None
+
+
+def bleed_rgb_into_transparent(
+    rgba: np.ndarray,
+    regions: list[tuple[int, int, int, int]],
+    radius: int = ATLAS_ALPHA_BLEED_RADIUS,
+) -> int:
+    """Fill RGB of ``alpha == 0`` pixels from visible neighbors, per region.
+
+    Alpha is never modified and pixels that were already visible keep their
+    exact RGB.  Color propagation is weighted by the source alpha so the
+    near-zero-alpha black texels left by un-premultiplying (A=1 rounds to
+    RGB=0) do not bleed into the transparent fringe.  Returns the number of
+    transparent pixels filled.  Deterministic (fixed scan/mask order).
+    """
+    if rgba.ndim != 3 or rgba.shape[2] != 4:
+        raise ValueError("expected an HxWx4 RGBA array")
+    if radius <= 0:
+        return 0
+    height, width = rgba.shape[:2]
+    changed = 0
+    for rx, ry, rw, rh in regions:
+        x0 = max(0, int(rx))
+        y0 = max(0, int(ry))
+        x1 = min(width, int(rx) + int(rw))
+        y1 = min(height, int(ry) + int(rh))
+        if x1 <= x0 or y1 <= y0:
+            continue
+        sub = rgba[y0:y1, x0:x1]
+        alpha = sub[:, :, 3].astype(np.float32)
+        visible = alpha > 0
+        if not visible.any() or visible.all():
+            continue
+        work = sub[:, :, :3].astype(np.float32)
+        weights = np.where(visible, alpha, 0.0).astype(np.float32)
+        filled = visible.copy()
+        sub_h, sub_w = alpha.shape
+        for _ in range(radius):
+            pad_rgb = np.pad(work, ((1, 1), (1, 1), (0, 0)), mode="constant")
+            pad_filled = np.pad(filled, ((1, 1), (1, 1)), mode="constant")
+            pad_weights = np.pad(weights, ((1, 1), (1, 1)), mode="constant")
+            acc = np.zeros_like(work)
+            acc_w = np.zeros((sub_h, sub_w), dtype=np.float32)
+            max_w = np.zeros((sub_h, sub_w), dtype=np.float32)
+            for dy in range(3):
+                for dx in range(3):
+                    if dx == 1 and dy == 1:
+                        continue
+                    mask = pad_filled[dy : dy + sub_h, dx : dx + sub_w]
+                    ww = pad_weights[dy : dy + sub_h, dx : dx + sub_w] * mask
+                    acc += pad_rgb[dy : dy + sub_h, dx : dx + sub_w] * ww[:, :, None]
+                    acc_w += ww
+                    np.maximum(max_w, ww, out=max_w)
+            new = (~filled) & (acc_w > 0)
+            if not new.any():
+                break
+            work[new] = acc[new] / acc_w[new][:, None]
+            weights[new] = max_w[new]
+            filled |= new
+        targets = (sub[:, :, 3] == 0) & filled
+        if targets.any():
+            rgb_view = sub[:, :, :3]
+            rgb_view[targets] = np.clip(np.rint(work[targets]), 0, 255).astype(rgba.dtype)
+            changed += int(targets.sum())
+    return changed
+
 
 def _varint(value: int) -> bytes:
     out = bytearray()
@@ -196,8 +336,16 @@ def extract_spine_unit(
     out_dir: Path,
     *,
     pma_unpremultiply: bool = True,
+    alpha_bleed_px: int = ATLAS_ALPHA_BLEED_RADIUS,
 ) -> dict[str, Any]:
-    """Write .skel / .atlas / .png files into ``out_dir``."""
+    """Write .skel / .atlas / .png files into ``out_dir``.
+
+    When converting the source PMA atlas to straight alpha, RGB is also bled
+    into fully transparent texels inside each atlas region (see
+    ``bleed_rgb_into_transparent``).  This differs from the game's original
+    PMA pipeline; see tools/asset_pipeline/README.md §“Spine 图集直通 alpha
+    RGB 外扩（与游戏实现的差异）” for the rationale and bug-hunting caveats.
+    """
     out_dir.mkdir(parents=True, exist_ok=True)
     skel_raw = read_skel_bytes(store, info)
     skel_name = info["skeleton"]["name"] or "skeleton.skel"
@@ -206,6 +354,7 @@ def extract_spine_unit(
     (out_dir / skel_name).write_bytes(skel_raw)
 
     atlas_txt = read_atlas_text(store, info)
+    atlas_pages = parse_atlas_pages(atlas_txt)
     atlas_name = info["atlas"]["name"] or (Path(skel_name).stem + ".atlas")
     if not atlas_name.lower().endswith(".atlas"):
         atlas_name = Path(atlas_name).stem + ".atlas"
@@ -223,6 +372,8 @@ def extract_spine_unit(
         if img is None:
             continue
         img = img.convert("RGBA")
+        tname = tex["name"] or "texture"
+        fname = tname if tname.lower().endswith(".png") else tname + ".png"
         if pma_unpremultiply:
             arr = np.asarray(img, dtype=np.float32)
             rgb = arr[:, :, :3]
@@ -231,9 +382,13 @@ def extract_spine_unit(
             un = np.clip(rgb * 255.0 / safe, 0.0, 255.0)
             arr2 = arr.copy()
             arr2[:, :, :3] = np.where(alpha > 0.0, un, rgb)
-            img = Image.fromarray(np.rint(arr2).astype(np.uint8), "RGBA")
-        tname = tex["name"] or "texture"
-        fname = tname if tname.lower().endswith(".png") else tname + ".png"
+            arr_u8 = np.rint(arr2).astype(np.uint8)
+            if alpha_bleed_px > 0:
+                regions = _atlas_regions_for_texture(atlas_pages, fname)
+                if regions is None:
+                    regions = [(0, 0, arr_u8.shape[1], arr_u8.shape[0])]
+                bleed_rgb_into_transparent(arr_u8, regions, alpha_bleed_px)
+            img = Image.fromarray(arr_u8, "RGBA")
         img.save(out_dir / fname, "PNG")
         texture_files.append(fname)
     return {
