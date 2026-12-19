@@ -38,7 +38,7 @@ tools/asset_pipeline/
     asset_refs.py              # PPtr 跨 CAB 解析（外链 CAB→bundle 映射，带缓存）
     asset_index.py             # work/asset-cache/index.sqlite
     prefab_walk.py             # RectTransform/组件/排序/Sprite metadata/PS/Skeleton 节点遍历；P2 flipX/spin/limitEdge
-    spine_unit.py              # SDA → skel(atlas/texture) 三件套；PMA 反预乘；动画名/后缀候选检查
+    spine_unit.py              # SDA → skel(atlas/texture) 三件套；PMA 反预乘 + 透明区 RGB 外扩；动画名/后缀候选检查
     material.py                # Material/Shader 混合模式/Texture 参数
     particle.py                # ParticleSystem typetree → ParticleMeshConfig（legacy/extended；action particle）
     pointer_textures.py        # P2 pointerTrail 贴图从源资源解析（scene particle / FX_UI_CommonUI_Click / effect 扫描；无 demo 兜底）
@@ -238,6 +238,38 @@ S9 产物：`build/wallpapers/Asuna_S9/`（含 `assets/`、`project_manifest.jso
   `SoulDress_Asuna_09.skel` / `SoulDress_Asuna_09_BJ_01.skel` 位置/缩放差异（源 prefab 与
   golden 历史版本不同），未改通用公式。
 
+## 已知与游戏实现的差异：Spine 图集直通 alpha RGB 外扩（2026-12-19）
+
+> 完整分析见 [`docx/ISSUE_Spine图集灰线_2026-12-19.md`](../../docx/ISSUE_Spine图集灰线_2026-12-19.md)。
+
+游戏源 AB 的 Spine 图集是 **PMA（预乘 alpha）**，Unity 按 PMA 采样/混合；壁纸运行时统一走
+直通 alpha 混合（`SrcAlpha / OneMinusSrcAlpha`），因此导出时做了一次 PMA 反预乘
+（`RGB' = RGB * 255 / alpha`，`alpha=0` 保留原 RGB）。这会让透明区像素变成 `(0,0,0,0)`；
+Spine 图集是 `Linear,Linear` 过滤且无 mipmap，半透明轮廓像素与相邻透明黑做双线性插值时会被拉暗，
+叠在另一层角色附件上就显示为 S8 手部 / S9 肩部的**灰线**（2026-12-19 定位并修复）。
+
+修复采用**资产层 RGB alpha bleed**（方案 A，不改运行时混合/bundle）：
+
+- 反预乘之后，对每个 atlas region 内 `alpha == 0` 的像素，用邻近可见像素 RGB 做确定性外扩
+  （`ATLAS_ALPHA_BLEED_RADIUS = 2px`，覆盖 Linear 过滤的 2×2 texel 足迹）；
+- **不改 alpha 通道、不改任何 `alpha > 0` 像素**；传播按源 alpha 加权，避免 `alpha=1`
+  反预乘量化成的黑色像素主导外扩；
+- 按 region 独立处理（矩形按 Spine 运行时语义：`rotate: true/90` 交换宽高，`180/270` 不交换），
+  避免紧邻区域串色；多页图集按页面文件名匹配纹理；无法匹配时退化为整页外扩；
+- 只在 `pma_unpremultiply=True` 时执行；`pma_unpremultiply=False` 的原始 PMA 输出不执行。
+
+**与游戏的不同 / 未来 bug 排查注意事项**：
+
+- 壁纸的 Spine 图集不是源 PMA 像素，也不是纯反预乘直通像素，而是额外做过 RGB 外扩的直通 alpha 图集；
+  游戏是 PMA 采样/混合。遇到角色边缘暗线/亮边/半透明接缝、与原游戏颜色不一致时，**先考虑本次差异**。
+- 若未来调整 Spine 混合模式、纹理过滤（mipmap / anisotropic / 缩放）、改回 PMA、或修改
+  `alpha_bleed_px` / 图集打包 padding，必须重新评估并验证本步骤（切回 PMA 时应整体移除本步骤并同步
+  所有资产与 bundle）。
+- 现有 0 间距紧邻 region 的图集没有重排/padding；RGB 外扩只处理 region 内的透明像素，
+  若出现相邻 region 串色需另做 padding/repack，不归因于本次灰线修复。
+- 新导出 / `project` 产物自动生效；已有 WE 工程 / `demo` 旧图集需重新导出（或对现有 Spine 图集 PNG
+  执行同一 RGB 外扩后处理）。背景、粒子贴图本来就是直通 alpha，不参与外扩。
+
 ## 关键实现口径（与 PLAN §2 对齐）
 
 - 坐标：design 画布 1700×750；`s(z) = 2|z|·tan(fov/2)/H`；S9 override 的 `calibration.designOffset`
@@ -249,7 +281,8 @@ S9 产物：`build/wallpapers/Asuna_S9/`（含 `assets/`、`project_manifest.jso
   支持 `fixedZ` 钉死、`spineOrder` 给 entity 多层 Spine 排序、`actionParticles` 的 `append`（S6）
   或 `anchor`（S8，贴主 Spine z + offset + step）；S8 的 `includeLimitLayers:false` 跳过 limit 层。
 - Spine：`.skel` 原样拷贝（不转 JSON）；`.atlas` 行尾转 CRLF（与 golden 一致）；PMA 图集仅做一次
-  反预乘（`round(RGB*255/A)`，A=0 保留原值）；骨架动画名用长度前缀字节检查（不依赖外部 Spine 工具），
+  反预乘（`round(RGB*255/A)`，A=0 保留原值）**后再按 region 做 2px RGB alpha bleed**（与游戏 PMA
+  实现的差异见上节，未来排查务必注意）；骨架动画名用长度前缀字节检查（不依赖外部 Spine 工具），
   P2 用同一字节扫描查 `*_marry` 动画名；`flipX/flipY` 由 prefab 初始翻转/旋转导出，
   `isCharacter` 仅在 profile `emitIsCharacter` 打开时按主 Spine 写入。
 - 粒子：`obj.read_typetree()` 读取并尊重模块 `enabled`；曲线 `mode/a/b/keysA/keysB`；单位 =
@@ -280,7 +313,7 @@ S9 产物：`build/wallpapers/Asuna_S9/`（含 `assets/`、`project_manifest.jso
 ## 验证命令
 
 ```bash
-python -m unittest discover -s tools/asset_pipeline/tests -t . -v   # 离线单测（57 项，合成 fixture）
+python -m unittest discover -s tools/asset_pipeline/tests -t . -v   # 离线单测（61 项，合成 fixture）
 python tools/asset_pipeline/tests/smoke_real_sources.py --root "<Android>"  # P0 真实只读 smoke
 npm run typecheck                                                   # TS 类型检查
 ```
