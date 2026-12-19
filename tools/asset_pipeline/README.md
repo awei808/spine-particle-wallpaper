@@ -25,7 +25,7 @@ Web 壁纸工程（`config.json` + `events.jsonc` + assets）」整理成可重�
 tools/asset_pipeline/
   cli.py                       # 子命令解析 / 实现 / --help（不硬编码本机绝对路径）
   errors.py                    # PipelineError / DependencyError / SourceError
-  requirements.txt             # UnityPy + lupa
+  requirements.txt             # UnityPy + lupa + opencv-python-headless
   sources/
     resource_root.py           # version.json 清单 / 磁盘差集 / MD5 / APK 只读核对与安全补齐
     lua_source.py              # LuaJIT 字节码 TextAsset → lupa.luajit21 + I18N 桩 + route 分片
@@ -38,7 +38,8 @@ tools/asset_pipeline/
     asset_refs.py              # PPtr 跨 CAB 解析（外链 CAB→bundle 映射，带缓存）
     asset_index.py             # work/asset-cache/index.sqlite
     prefab_walk.py             # RectTransform/组件/排序/Sprite metadata/PS/Skeleton 节点遍历；P2 flipX/spin/limitEdge
-    spine_unit.py              # SDA → skel(atlas/texture) 三件套；PMA 反预乘 + 透明区 RGB 外扩；动画名/后缀候选检查
+    spine_unit.py              # SDA → skel(atlas/texture) 三件套；PMA ETC2 净化 → 反预乘 → 透明区 RGB 外扩；动画名/后缀候选检查
+    etc2_clean.py              # V4.4 Spine PMA ETC2 4x4 边缘去噪（从 soultide-live2d-spine-tools 移植；OpenCV）
     material.py                # Material/Shader 混合模式/Texture 参数
     particle.py                # ParticleSystem typetree → ParticleMeshConfig（legacy/extended；action particle）
     pointer_textures.py        # P2 pointerTrail 贴图从源资源解析（scene particle / FX_UI_CommonUI_Click / effect 扫描；无 demo 兜底）
@@ -70,7 +71,7 @@ tools/asset_pipeline/
 
 ## 环境与依赖
 
-- Python 3.12，已探测：`UnityPy 1.25.3`、`lupa 2.8 (luajit21)`、`Pillow 12.3.0`、`numpy`。
+- Python 3.12，已探测：`UnityPy 1.25.3`、`lupa 2.8 (luajit21)`、`Pillow 12.3.0`、`numpy`、`opencv-python-headless`（cv2）。
 - 依赖安装：`python -m pip install -r tools/asset_pipeline/requirements.txt`
 - ffmpeg 不在 PATH 也可用参数传入（不写死默认值）：
   `--ffmpeg <ffmpeg.exe>` 或环境变量 `SOULTIDE_FFMPEG`。缺失时 `project` 会记录
@@ -238,37 +239,44 @@ S9 产物：`build/wallpapers/Asuna_S9/`（含 `assets/`、`project_manifest.jso
   `SoulDress_Asuna_09.skel` / `SoulDress_Asuna_09_BJ_01.skel` 位置/缩放差异（源 prefab 与
   golden 历史版本不同），未改通用公式。
 
-## 已知与游戏实现的差异：Spine 图集直通 alpha RGB 外扩（2026-12-19）
+## 已知与游戏实现的差异：Spine 图集资产端两步预处理（2026-12-19）
 
 > 完整分析见 [`docx/ISSUE_Spine图集灰线_2026-12-19.md`](../../docx/ISSUE_Spine图集灰线_2026-12-19.md)。
 
-游戏源 AB 的 Spine 图集是 **PMA（预乘 alpha）**，Unity 按 PMA 采样/混合；壁纸运行时统一走
-直通 alpha 混合（`SrcAlpha / OneMinusSrcAlpha`），因此导出时做了一次 PMA 反预乘
-（`RGB' = RGB * 255 / alpha`，`alpha=0` 保留原 RGB）。这会让透明区像素变成 `(0,0,0,0)`；
-Spine 图集是 `Linear,Linear` 过滤且无 mipmap，半透明轮廓像素与相邻透明黑做双线性插值时会被拉暗，
-叠在另一层角色附件上就显示为 S8 手部 / S9 肩部的**灰线**（2026-12-19 定位并修复）。
+游戏源 AB 的 Spine 图集是 **Unity ETC2_RGBA8 压缩的 PMA（预乘 alpha）**，Unity 直接按 PMA 采样/混合；
+壁纸运行时统一走直通 alpha 混合（`SrcAlpha / OneMinusSrcAlpha`）。为了在不改运行时混合的前提下修掉
+两类灰线，`extract_spine_unit()` 在导出 Spine 图集时按固定顺序做两步离线预处理（**顺序不可交换**）：
 
-修复采用**资产层 RGB alpha bleed**（方案 A，不改运行时混合/bundle）：
-
-- 反预乘之后，对每个 atlas region 内 `alpha == 0` 的像素，用邻近可见像素 RGB 做确定性外扩
-  （`ATLAS_ALPHA_BLEED_RADIUS = 2px`，覆盖 Linear 过滤的 2×2 texel 足迹）；
-- **不改 alpha 通道、不改任何 `alpha > 0` 像素**；传播按源 alpha 加权，避免 `alpha=1`
-  反预乘量化成的黑色像素主导外扩；
-- 按 region 独立处理（矩形按 Spine 运行时语义：`rotate: true/90` 交换宽高，`180/270` 不交换），
-  避免紧邻区域串色；多页图集按页面文件名匹配纹理；无法匹配时退化为整页外扩；
-- 只在 `pma_unpremultiply=True` 时执行；`pma_unpremultiply=False` 的原始 PMA 输出不执行。
+1. **PMA 空间：ETC2 4×4 边缘净化（`decode/etc2_clean.py`，V4.4）**
+   - 从原 PMA 纹理解码后、反预乘**之前**运行；`detect_pma_etc2_atlas()` 自动跳过干净图集 /
+     Straight Alpha 静态层，只处理 PMA 违例（`RGB>A`）、`A=0 & RGB>0` 幽灵点、4×4 混合 alpha 边缘块、
+     EAC 拖尾与低 alpha 杂色。
+   - 核心保护：真 1px 深色轮廓线稿 / 高色度彩色镶边 / 薄纱水彩；输出严格 PMA（`RGB<=A`，`A=0 -> 0`）。
+   - 这一步专修 `alpha` 仍非 0 的半透明边缘 ETC2 伪影：S9 肩部极淡虚线就是 `YS11` 肩部高光叠加层的
+     alpha 边缘 4×4 ETC2 黑点/杂色（RGB 外扩只改 `alpha==0` 像素，修不到它）；V4.4 净化后灰线消失。
+   - 依赖 `opencv-python-headless`（`distanceTransformWithLabels` / `bilateralFilter` 等）。
+2. **PMA → 直通 alpha：反预乘 + 透明区 RGB alpha bleed**
+   - 反预乘：`RGB' = RGB * 255 / alpha`（`alpha=0` 保留原值）。
+   - 反预乘后 `alpha=0` 像素为透明黑 `(0,0,0)`；`Linear,Linear`（无 mipmap）双线性会把半透明边缘 RGB
+     拉黑，叠在另一层附件上形成 S8 手部那种灰线。于是对每个 atlas region 的 `alpha == 0` 像素做
+     **RGB alpha bleed**（`ATLAS_ALPHA_BLEED_RADIUS = 2px`；不改 alpha、不改任何 `alpha>0` 像素；
+     按源 alpha 加权；按 region 独立处理，矩形按 Spine 运行时语义解析 `rotate: true/90` 交换宽高、
+     `180/270` 不交换；多页按页面文件名匹配；确定性强）。
+   - 只在 `pma_unpremultiply=True` 时执行；`pma_unpremultiply=False`（原始 PMA 输出）不执行。
 
 **与游戏的不同 / 未来 bug 排查注意事项**：
 
-- 壁纸的 Spine 图集不是源 PMA 像素，也不是纯反预乘直通像素，而是额外做过 RGB 外扩的直通 alpha 图集；
-  游戏是 PMA 采样/混合。遇到角色边缘暗线/亮边/半透明接缝、与原游戏颜色不一致时，**先考虑本次差异**。
-- 若未来调整 Spine 混合模式、纹理过滤（mipmap / anisotropic / 缩放）、改回 PMA、或修改
-  `alpha_bleed_px` / 图集打包 padding，必须重新评估并验证本步骤（切回 PMA 时应整体移除本步骤并同步
-  所有资产与 bundle）。
-- 现有 0 间距紧邻 region 的图集没有重排/padding；RGB 外扩只处理 region 内的透明像素，
-  若出现相邻 region 串色需另做 padding/repack，不归因于本次灰线修复。
-- 新导出 / `project` 产物自动生效；已有 WE 工程 / `demo` 旧图集需重新导出（或对现有 Spine 图集 PNG
-  执行同一 RGB 外扩后处理）。背景、粒子贴图本来就是直通 alpha，不参与外扩。
+- 壁纸的 Spine 图集既不是源 PMA 像素，也不是纯反预乘直通像素，而是**V4.4 PMA 净化 → 反预乘 →
+  RGB 外扩**后的直通 alpha 图集；游戏是 ETC2_RGBA8 PMA 直接采样/混合。遇到角色边缘暗线/亮边/灰边/
+  半透明接缝、颜色与游戏不一致时，**先回看本次两步预处理**，不要假设逐像素等价。
+- 若未来调整 Spine 混合模式、纹理过滤（mipmap / anisotropic / 缩放）、图集重打包 / padding、
+  `etc2_clean` 或 `alpha_bleed_px`，必须重新验证这两步；切回 PMA 图集 + 预乘混合时要整体移除两步
+  并同步所有资产与 bundle。
+- V4.4 只覆盖透明/半透明混合块的 ETC2 伪影（`dist_trans <= 4.6px`）；纯不透明内部的 4×4 色块边界
+  伪影不在其范围（如后续真的出现，需要另行增加保护线稿的内部去块阶段）。当前图集仍有 0 间距紧邻
+  region 未重排/padding；若出现相邻 region 串色需另做 padding/repack。
+- 新导出 / `project` 产物自动生效；已有 WE 工程 / `demo` 旧图集需重新导出（或对 Spine 图集 PNG 执行
+  同两步后处理）。背景、粒子贴图本来就是直通 alpha，不参与这两步。
 
 ## 关键实现口径（与 PLAN §2 对齐）
 
@@ -280,9 +288,9 @@ Spine 图集是 `Linear,Linear` 过滤且无 mipmap，半透明轮廓像素与�
   `mode: draw_schedule`：images/spines/particles 按 `(order, dfs)` 排序从 `start` 起 `step` 递推，
   支持 `fixedZ` 钉死、`spineOrder` 给 entity 多层 Spine 排序、`actionParticles` 的 `append`（S6）
   或 `anchor`（S8，贴主 Spine z + offset + step）；S8 的 `includeLimitLayers:false` 跳过 limit 层。
-- Spine：`.skel` 原样拷贝（不转 JSON）；`.atlas` 行尾转 CRLF（与 golden 一致）；PMA 图集仅做一次
-  反预乘（`round(RGB*255/A)`，A=0 保留原值）**后再按 region 做 2px RGB alpha bleed**（与游戏 PMA
-  实现的差异见上节，未来排查务必注意）；骨架动画名用长度前缀字节检查（不依赖外部 Spine 工具），
+- Spine：`.skel` 原样拷贝（不转 JSON）；`.atlas` 行尾转 CRLF（与 golden 一致）；PMA 图集按顺序
+  **V4.4 ETC2 净化 → 一次反预乘（`round(RGB*255/A)`，A=0 保留原值）→ 按 region 2px RGB alpha bleed**
+  （与游戏 PMA 实现的差异见上节，未来排查务必注意）；骨架动画名用长度前缀字节检查（不依赖外部 Spine 工具），
   P2 用同一字节扫描查 `*_marry` 动画名；`flipX/flipY` 由 prefab 初始翻转/旋转导出，
   `isCharacter` 仅在 profile `emitIsCharacter` 打开时按主 Spine 写入。
 - 粒子：`obj.read_typetree()` 读取并尊重模块 `enabled`；曲线 `mode/a/b/keysA/keysB`；单位 =
@@ -313,7 +321,7 @@ Spine 图集是 `Linear,Linear` 过滤且无 mipmap，半透明轮廓像素与�
 ## 验证命令
 
 ```bash
-python -m unittest discover -s tools/asset_pipeline/tests -t . -v   # 离线单测（61 项，合成 fixture）
+python -m unittest discover -s tools/asset_pipeline/tests -t . -v   # 离线单测（63 项，合成 fixture）
 python tools/asset_pipeline/tests/smoke_real_sources.py --root "<Android>"  # P0 真实只读 smoke
 npm run typecheck                                                   # TS 类型检查
 ```
