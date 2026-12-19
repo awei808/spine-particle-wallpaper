@@ -8,3 +8,7 @@ UnityPy>=1.20
 # lupa: embeds LuaJIT 2.1 (`lupa.luajit21.LuaRuntime`) to execute the game's
 # LuaJIT bytecode config tables.  Windows wheels are available on PyPI.
 lupa>=2.0
+#
+# opencv-python-headless: distance transforms / bilateral filtering / median
+# helpers for the Spine PMA ETC2 4x4 edge cleanup (decode/etc2_clean.py).
+opencv-python-headless>=4.8

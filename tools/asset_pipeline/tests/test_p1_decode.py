@@ -27,6 +27,11 @@ from tools.asset_pipeline.adapters.we_projector import (
     _clean_particle_model,
     _copy_ui_theme_assets,
 )
+from tools.asset_pipeline.decode.etc2_clean import (
+    clean_etc2_spine_pma_v3,
+    cv2_status,
+    detect_pma_etc2_atlas,
+)
 from tools.asset_pipeline.decode.particle import (
     _alpha_keys,
     _curve,
@@ -802,6 +807,44 @@ class SpineAtlasAlphaBleedTest(unittest.TestCase):
         self.assertEqual(tuple(arr[3, 4, :3]), (10, 20, 30))
         self.assertEqual(tuple(arr[3, 5, :3]), (10, 20, 30))
         self.assertEqual(tuple(arr[3, 6, :3]), (0, 0, 0))
+
+
+class Etc2CleanTest(unittest.TestCase):
+    def test_detect_skips_straight_alpha_and_flags_pma_ghosts(self):
+        if not cv2_status()[0]:
+            self.skipTest("OpenCV (cv2) is not installed")
+        import numpy as np
+
+        straight = np.zeros((16, 16, 4), dtype=np.uint8)
+        straight[:, :, :3] = 200
+        straight[:, :, 3] = 100
+        det_straight = detect_pma_etc2_atlas(straight)
+        self.assertFalse(det_straight["needs_clean"])
+        self.assertTrue(det_straight["is_straight_or_glow"])
+
+        pma = np.zeros((32, 32, 4), dtype=np.uint8)
+        pma[0:8, 0:8, :3] = 120  # A=0 ghost texels
+        pma[4:24, 4:24, :3] = 255
+        pma[4:24, 4:24, 3] = 180  # RGB > A PMA violations
+        det_pma = detect_pma_etc2_atlas(pma)
+        self.assertTrue(det_pma["needs_clean"])
+        self.assertFalse(det_pma["is_straight_or_glow"])
+
+    def test_clean_repairs_pma_violations_and_ghosts(self):
+        if not cv2_status()[0]:
+            self.skipTest("OpenCV (cv2) is not installed")
+        import numpy as np
+
+        pma = np.zeros((32, 32, 4), dtype=np.uint8)
+        pma[0:8, 0:8, :3] = 120
+        pma[4:24, 4:24, :3] = 255
+        pma[4:24, 4:24, 3] = 180
+        out, stats = clean_etc2_spine_pma_v3(pma)
+        self.assertEqual(out.shape, pma.shape)
+        self.assertEqual(stats["new_a0_rgb"], 0)
+        self.assertEqual(stats["new_rgb_gt_a"], 0)
+        self.assertEqual(int((out[:, :, :3].max(axis=2) > out[:, :, 3]).sum()), 0)
+        self.assertTrue(np.all(out[out[:, :, 3] == 0, :3] == 0))
 
 
 class BatchTargetTest(unittest.TestCase):

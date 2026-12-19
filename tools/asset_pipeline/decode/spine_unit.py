@@ -12,6 +12,7 @@ from PIL import Image
 from ..errors import PipelineError
 from .asset_refs import read_typetree, resolve_pptr
 from .bundle_store import BundleStore
+from .etc2_clean import clean_etc2_spine_pma_v3, detect_pma_etc2_atlas
 
 # Bilinear filtering only reads a 2x2 texel footprint (atlas filter is Linear,
 # no mipmaps), so 2 px of RGB bleed is enough to keep edge samples off the
@@ -337,14 +338,23 @@ def extract_spine_unit(
     *,
     pma_unpremultiply: bool = True,
     alpha_bleed_px: int = ATLAS_ALPHA_BLEED_RADIUS,
+    etc2_clean: bool = True,
 ) -> dict[str, Any]:
     """Write .skel / .atlas / .png files into ``out_dir``.
 
-    When converting the source PMA atlas to straight alpha, RGB is also bled
-    into fully transparent texels inside each atlas region (see
-    ``bleed_rgb_into_transparent``).  This differs from the game's original
-    PMA pipeline; see tools/asset_pipeline/README.md §“Spine 图集直通 alpha
-    RGB 外扩（与游戏实现的差异）” for the rationale and bug-hunting caveats.
+    Order matters:
+
+    1. raw source image is PMA and may carry ETC2_RGBA8 4x4 block artifacts;
+       ``etc2_clean.py`` (V4.4) repairs them in PMA space first
+       (ghost texels / RGB>A / transparent-edge mixed blocks / EAC halo tails);
+    2. PMA -> straight alpha unpremultiply (runtime blends SrcAlpha/OneMinusSrcAlpha);
+    3. RGB alpha bleed into fully transparent texels inside each atlas region
+       (``bleed_rgb_into_transparent``) so bilinear filtering no longer mixes
+       straight-alpha edge color with transparent black.
+
+    Both asset-side steps are deliberate differences from the game's original
+    PMA pipeline; see tools/asset_pipeline/README.md §“Spine 图集直通 alpha RGB
+    外扩（与游戏实现的差异）” and docx/ISSUE_Spine图集灰线_2026-12-19.md.
     """
     out_dir.mkdir(parents=True, exist_ok=True)
     skel_raw = read_skel_bytes(store, info)
@@ -363,6 +373,7 @@ def extract_spine_unit(
     (out_dir / atlas_name).write_text(atlas_txt, encoding="utf-8", newline="")
 
     texture_files: list[str] = []
+    etc2_reports: list[dict[str, Any]] = []
     for tex in info.get("textures", []):
         be = store.get(tex["bundle"])
         obj = be.obj(tex["pid"])
@@ -374,6 +385,13 @@ def extract_spine_unit(
         img = img.convert("RGBA")
         tname = tex["name"] or "texture"
         fname = tname if tname.lower().endswith(".png") else tname + ".png"
+        if etc2_clean:
+            src_arr = np.asarray(img, dtype=np.uint8)
+            det = detect_pma_etc2_atlas(src_arr)
+            if det.get("needs_clean"):
+                cleaned, stats = clean_etc2_spine_pma_v3(src_arr)
+                img = Image.fromarray(cleaned, "RGBA")
+                etc2_reports.append({"file": fname, "detect": det, "stats": stats})
         if pma_unpremultiply:
             arr = np.asarray(img, dtype=np.float32)
             rgb = arr[:, :, :3]
@@ -396,4 +414,5 @@ def extract_spine_unit(
         "atlas": atlas_name,
         "textures": texture_files,
         "skel_bytes_len": len(skel_raw),
+        "etc2_clean": etc2_reports,
     }
