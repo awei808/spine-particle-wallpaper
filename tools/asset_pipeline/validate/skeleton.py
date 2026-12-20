@@ -1,4 +1,12 @@
-"""Structural + skeleton/animation validation for a generated WE project."""
+"""Structural + skeleton/animation validation for a generated WE project.
+
+Everything checked here is something the engine cannot recover from on its own:
+a mesh file that is not there, an animation name the skeleton does not have
+(the Spine runtime throws on unknown names — the idle track of a spine mesh
+takes the whole layer down, a touch action is silently dropped by `touch.ts`),
+a particle referenced by ``actionEffects`` but never projected, or a project
+whose only spine layers all deny being the character (touch would be dead).
+"""
 
 from __future__ import annotations
 
@@ -11,7 +19,28 @@ from ..adapters.jsonc import load_jsonc
 from ..decode.spine_unit import animation_exists
 
 
-def validate_project(project_dir: Path | str) -> dict[str, Any]:
+def _read_json(path: Path) -> dict[str, Any] | None:
+    if not path.is_file():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+    except Exception:
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _has(skel_raw: bytes, name: Any) -> bool:
+    return isinstance(name, str) and animation_exists(skel_raw, name)
+
+
+def _action_projection(anim: Any, suffix: str) -> str | None:
+    """``animation`` as the engine renames it for an action family with ``matchSuffix``."""
+    if not isinstance(anim, str) or not anim or not suffix:
+        return None
+    return anim if anim.endswith(suffix) else anim + suffix
+
+
+def validate_project(project_dir: Path | str, *, audio_resolved: bool | None = None) -> dict[str, Any]:
     project = Path(project_dir)
     assets = project / "assets" if (project / "assets").is_dir() else project
     errors: list[str] = []
@@ -44,10 +73,17 @@ def validate_project(project_dir: Path | str) -> dict[str, Any]:
             errors.append(f"events.jsonc parse error: {exc}")
             events = []
 
+    # ---- audio: only judge files the projector was asked to produce -------
+    manifest = _read_json(project / "project_manifest.json") or {}
+    if audio_resolved is None:
+        audio_resolved = bool(manifest.get("audio_resolved", True)) if manifest else True
+    report["audio_resolved"] = bool(audio_resolved)
+
     # mesh files
     missing_mesh_files: list[str] = []
     skels: dict[str, Path] = {}
     textures: set[str] = set()
+    particle_names: set[str] = set()
     for m in cfg.get("meshes") or []:
         t = m.get("type")
         if t == "texture":
@@ -63,6 +99,8 @@ def validate_project(project_dir: Path | str) -> dict[str, Any]:
                 if key == "skeletonFileName" and fname:
                     skels[fname] = assets / fname
         elif t == "particle":
+            if isinstance(m.get("name"), str) and m["name"]:
+                particle_names.add(m["name"])
             for key in ("textureFileName", "maskFileName"):
                 fname = m.get(key)
                 if fname:
@@ -73,21 +111,114 @@ def validate_project(project_dir: Path | str) -> dict[str, Any]:
         errors.append(f"missing mesh asset files: {sorted(set(missing_mesh_files))}")
     report["checks"]["mesh_files"] = {"missing": sorted(set(missing_mesh_files)), "skels": sorted(skels)}
 
-    # skeleton animation existence
-    required_anims = collect_animation_names(events)
-    anim_report: dict[str, Any] = {}
-    all_ok = True
-    skel_bytes = {}
+    skel_bytes: dict[str, bytes] = {}
     for name, path in skels.items():
         if path.is_file():
             skel_bytes[name] = path.read_bytes()
+
+    # ---- every spine mesh must start on an animation its own skeleton has --
+    # The idle track is set with `setAnimation` on the character skeleton: an
+    # unknown name throws inside the runtime instead of failing softly.
+    bad_idle: list[dict[str, str]] = []
+    character_skels: list[str] = []
+    declared_character = False
+    spine_meshes = [m for m in cfg.get("meshes") or [] if m.get("type") == "spine"]
+    for m in spine_meshes:
+        skel = m.get("skeletonFileName")
+        anim = m.get("animationName")
+        raw = skel_bytes.get(str(skel))
+        if raw is not None and not _has(raw, anim):
+            bad_idle.append({"skeleton": str(skel), "animationName": str(anim)})
+        if isinstance(m.get("isCharacter"), bool):
+            declared_character = True
+            if m["isCharacter"]:
+                character_skels.append(str(skel))
+    if bad_idle:
+        errors.append(
+            "spine animationName not found in its own skeleton: "
+            + ", ".join(f"{b['animationName']!r}@{b['skeleton']}" for b in bad_idle)
+        )
+    if not character_skels and skel_bytes:
+        # nothing declared (legacy configs): fall back to every skeleton
+        character_skels = list(skel_bytes)
+    if declared_character and spine_meshes and not any(m.get("isCharacter") for m in spine_meshes):
+        errors.append("no spine mesh is the character (isCharacter): touch/greet/standby would never trigger")
+    report["checks"]["spineMeshes"] = {
+        "count": len(spine_meshes),
+        "badAnimationName": bad_idle,
+        "isCharacterDeclared": declared_character,
+        "characterSkeletons": character_skels,
+    }
+
+    # ---- actionEffects must point at projected particles -------------------
+    fx_missing: dict[str, list[str]] = {}
+    for fx in cfg.get("actionEffects") or []:
+        if not isinstance(fx, dict):
+            continue
+        anim = str(fx.get("animation") or "")
+        for pname in fx.get("particles") or []:
+            if pname not in particle_names:
+                fx_missing.setdefault(anim, []).append(str(pname))
+    if fx_missing:
+        errors.append(
+            "actionEffects reference unknown particles: "
+            + "; ".join(f"{a}: {p}" for a, p in sorted(fx_missing.items()))
+        )
+    report["checks"]["actionEffects"] = {"missing": fx_missing, "particles": sorted(particle_names)}
+
+    # ---- event animations (base names, and as the action family renames them)
+    sub = cfg.get("subtitle") if isinstance(cfg.get("subtitle"), dict) else {}
+    families = [f for f in sub.get("eventFamilies") or [] if isinstance(f, dict)]
+    action_family = next((f for f in families if f.get("matchSuffix")), None)
+    action_phase = sub.get("actionPhase")
+    # engine default: the first declared action family; "" = explicit "no rename"
+    if action_phase is None and action_family is not None:
+        action_phase = action_family.get("id")
+    suffix = ""
+    if action_family is not None and action_phase == action_family.get("id"):
+        suffix = str(action_family.get("matchSuffix") or "")
+    required_anims = collect_animation_names(events)
+    found_in: dict[str, list[str]] = {}
+    missing_base: list[str] = []
     for anim in required_anims:
-        found_in = [name for name, raw in skel_bytes.items() if animation_exists(raw, anim)]
-        anim_report[anim] = found_in
-        if not found_in:
-            all_ok = False
-            errors.append(f"skeleton animation not found in any .skel: {anim}")
-    report["checks"]["animations"] = {"required": required_anims, "found_in": anim_report, "ok": all_ok}
+        hits = [name for name, raw in skel_bytes.items() if _has(raw, anim)]
+        found_in[anim] = hits
+        if not hits:
+            missing_base.append(anim)
+    if missing_base:
+        errors.append(f"skeleton animation not found in any .skel: {sorted(set(missing_base))}")
+    projected_missing: list[str] = []
+    for ev in events:
+        if not isinstance(ev, dict):
+            continue
+        base = ev.get("animation")
+        if not isinstance(base, str) or not base:
+            continue
+        pa = ev.get("phaseAnimations")
+        override = pa.get(action_phase) if isinstance(pa, dict) else None
+        want = override if isinstance(override, str) and override else _action_projection(base, suffix)
+        if not want:
+            continue
+        hits = [name for name, raw in skel_bytes.items() if _has(raw, want)]
+        if not hits:
+            projected_missing.append(f"{want!r} ({ev.get('id')}: {base!r})")
+        elif character_skels and not any(h in character_skels for h in hits):
+            warnings.append(
+                f"event {ev.get('id')}: {want!r} exists only in non-character skeletons {hits}"
+            )
+    if projected_missing:
+        errors.append(
+            f"action family {action_phase!r} projects animations the skeletons do not have: "
+            + ", ".join(projected_missing)
+        )
+    report["checks"]["animations"] = {
+        "required": required_anims,
+        "found_in": found_in,
+        "missing": sorted(set(missing_base)),
+        "actionFamily": action_phase if suffix else None,
+        "projectedMissing": projected_missing,
+        "ok": not missing_base and not projected_missing,
+    }
 
     # pointerTrail textures
     pt = cfg.get("pointerTrail")
@@ -111,8 +242,7 @@ def validate_project(project_dir: Path | str) -> dict[str, Any]:
 
     # framework UI skin image (e.g. bubble_frame.png) referenced by subtitle.skin
     # (legacy top-level subtitle.image is still accepted by voiceBubble.ts)
-    sub = cfg.get("subtitle") if isinstance(cfg.get("subtitle"), dict) else {}
-    skin = sub.get("skin") if isinstance(sub, dict) else None
+    skin = sub.get("skin") if sub else None
     skin_image = skin.get("image") if isinstance(skin, dict) else None
     if not skin_image and isinstance(sub, dict):
         legacy_image = sub.get("image")
@@ -130,23 +260,40 @@ def validate_project(project_dir: Path | str) -> dict[str, Any]:
         errors.append("subtitle.skin.image is missing (subtitle bubble disabled)")
     report["checks"]["uiSkin"] = {"image": skin_image, "exists": not skin_missing}
 
-    # voice / bgm existence
+    # voice / bgm existence — only when audio was actually produced for this
+    # project (`--no-audio` runs skip the transcode on purpose)
     voices = collect_voice_files(events)
     missing_voices = []
     for v in voices:
         base = Path(v.replace("\\", "/")).name
         if not (assets / "voice" / base).is_file() and not (assets / v).is_file():
             missing_voices.append(v)
-    if missing_voices:
-        errors.append(f"missing voice files: {sorted(set(missing_voices))}")
-    report["checks"]["voices"] = {"count": len(voices), "missing": sorted(set(missing_voices))}
     bgm_cfg = cfg.get("bgm") or {}
     bgm = bgm_cfg.get("file")
     bgm_enabled = bool(bgm_cfg.get("enabled", False))
     bgm_ok = bool(bgm and (assets / "bgm" / bgm).is_file())
-    if bgm_enabled and not bgm_ok:
-        errors.append(f"missing bgm file: {bgm}")
-    report["checks"]["bgm"] = {"file": bgm, "enabled": bgm_enabled, "exists": bgm_ok}
+    if not audio_resolved:
+        if missing_voices or (bgm_enabled and not bgm_ok):
+            warnings.append(
+                "audio was not resolved for this project (--no-audio / assetMap unavailable): "
+                f"{len(missing_voices)} voice and {1 if (bgm_enabled and not bgm_ok) else 0} bgm file(s) absent, not counted as errors"
+            )
+    else:
+        if missing_voices:
+            errors.append(f"missing voice files: {sorted(set(missing_voices))}")
+        if bgm_enabled and not bgm_ok:
+            errors.append(f"missing bgm file: {bgm}")
+    report["checks"]["voices"] = {
+        "count": len(voices),
+        "missing": sorted(set(missing_voices)),
+        "checked": bool(audio_resolved),
+    }
+    report["checks"]["bgm"] = {
+        "file": bgm,
+        "enabled": bgm_enabled,
+        "exists": bgm_ok,
+        "checked": bool(audio_resolved),
+    }
 
     # event sanity
     if not events:

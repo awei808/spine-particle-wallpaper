@@ -1,4 +1,8 @@
 {
+  "_note_flags": "emitIsCharacter/materialTint/particleNodeRotation(local) off: the demo golden (tracked showcase) predates these fields and is the byte-identity reference for the generator; its particles were hand-calibrated with the material tint already folded in, and its ride particles sit under rotating parents (local vs world Z are snapshots at different ride angles).",
+  "emitIsCharacter": false,
+  "materialTint": false,
+  "particleNodeRotation": "local",
   "skin": "Asuna_S9",
   "canvas": {
     "width": 1700,

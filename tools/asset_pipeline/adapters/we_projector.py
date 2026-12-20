@@ -64,6 +64,12 @@ PARTICLE_CONFIG_KEYS = [
     "autoplay",
     "looping",
     "fadeBelowDesignFrame",
+    # added 2026-12-19 (engine fields that existed but were never projected)
+    "tint",
+    "force",
+    "colorBySpeed",
+    "sizeBySpeed",
+    "rotationBySpeed",
 ]
 
 
@@ -105,10 +111,31 @@ def _export_texture(
     return fname
 
 
-def _export_sprite(store: BundleStore, bundle_rel: str | None, pid: int | None, name: str, out_dir: Path) -> str | None:
+def cropped_file_name(name: str, crop: list[float] | None) -> str:
+    """File name of a texture exported cut to ``crop`` (``[x, y, w, h]`` texels, top-left).
+
+    A RawImage shows a sub-rect of its texture (``m_UVRect``); two nodes may
+    address different sub-rects of the same texture, so every crop gets its own
+    file instead of overwriting the shared ``<name>.png``.
+    """
+    if not crop:
+        return name if name.lower().endswith(".png") else name + ".png"
+    stem = name[:-4] if name.lower().endswith(".png") else name
+    x, y, w, h = (int(round(float(v))) for v in crop[:4])
+    return f"{stem}__c{x}_{y}_{w}_{h}.png"
+
+
+def _export_sprite(
+    store: BundleStore,
+    bundle_rel: str | None,
+    pid: int | None,
+    name: str,
+    out_dir: Path,
+    crop: list[float] | None = None,
+) -> str | None:
     if not bundle_rel or not pid:
         return None
-    fname = name if name.lower().endswith(".png") else name + ".png"
+    fname = cropped_file_name(name, crop)
     dest = out_dir / fname
     if dest.is_file():
         return fname
@@ -123,6 +150,12 @@ def _export_sprite(store: BundleStore, bundle_rel: str | None, pid: int | None, 
     if img is None:
         return None
     img = img.convert("RGBA")
+    if crop:
+        x, y, w, h = (int(round(float(v))) for v in crop[:4])
+        x, y = max(0, x), max(0, y)
+        box = (x, y, min(img.width, x + max(1, w)), min(img.height, y + max(1, h)))
+        if box[2] > box[0] and box[3] > box[1]:
+            img = img.crop(box)
     dest.parent.mkdir(parents=True, exist_ok=True)
     img.save(dest, "PNG")
     return fname
@@ -190,7 +223,7 @@ def _build_meshes(scene: dict[str, Any], profile: dict[str, Any] | None = None) 
     for t in sorted(scene.get("textures") or [], key=lambda x: x["position"]["z"]):
         m: dict[str, Any] = {
             "type": "texture",
-            "textureFileName": t["texture_name"],
+            "textureFileName": cropped_file_name(t["texture_name"], t.get("crop")),
             "width": t["width"],
             "height": t["height"],
             "tilesHorizontal": 1,
@@ -226,12 +259,61 @@ def _build_meshes(scene: dict[str, Any], profile: dict[str, Any] | None = None) 
         if sp.get("flip_y"):
             m["flipY"] = True
         calib = profile.get("calibration") or {}
-        if bool(profile.get("emitIsCharacter", calib.get("emitIsCharacter", False))):
+        # The engine's fallback heuristic ("a skeleton with more than the idle
+        # animation is the character") is fooled by accessory skeletons that
+        # carry two animations (SoulDress_Freesia_06_BJ_04: idle + idle2) — the
+        # accessory then steals the touch controller and every interaction
+        # silently dies.  Declare it instead: main spine = character, the rest
+        # explicitly not.  Calibrated goldens that predate the field (S9 demo)
+        # pin `emitIsCharacter: false` to stay byte-identical.
+        if bool(profile.get("emitIsCharacter", calib.get("emitIsCharacter", True))):
             m["isCharacter"] = bool(sp.get("is_main"))
         meshes.append(m)
     for pt in scene.get("particles") or []:
         meshes.append(_clean_particle_model(pt["model"]))
     return meshes
+
+
+# Label of the action family the events builder synthesizes for skins with
+# `MarryAction` rows when the profile declares no family with a `matchSuffix`.
+SYNTHESIZED_FAMILY_LABELS = {
+    "postMarry": ("誓约后事件", "誓约后"),
+}
+
+
+def declare_synthesized_family(cfg: dict[str, Any], events_doc: dict[str, Any]) -> dict[str, Any] | None:
+    """Add the events builder's synthesized action family to ``subtitle.eventFamilies``.
+
+    ``events_builder`` tags marry rows with ``phase: "postMarry"`` even when the
+    profile declares no such family.  Without the declaration the engine's
+    registry-driven lookup drops them into the fallback family (pre- and
+    post-oath entries end up in one pool, no `_marry` rename) and
+    ``validateEvents --strict`` reports ``E_FAMILY_UNKNOWN``.
+    """
+    fam = events_doc.get("synthesizedFamily")
+    if not isinstance(fam, dict) or not fam.get("id") or not fam.get("matchSuffix"):
+        return None
+    sub = cfg.setdefault("subtitle", {})
+    families = sub.setdefault("eventFamilies", [])
+    if not isinstance(families, list):
+        return None
+    for f in families:
+        if isinstance(f, dict) and (f.get("id") == fam["id"] or f.get("matchSuffix")):
+            return None
+    label, action_label = SYNTHESIZED_FAMILY_LABELS.get(str(fam["id"]), (str(fam["id"]), str(fam["id"])))
+    entry: dict[str, Any] = {
+        "id": str(fam["id"]),
+        "label": label,
+        "actionLabel": action_label,
+        "default": True,
+        "matchSuffix": str(fam["matchSuffix"]),
+    }
+    if isinstance(fam.get("label"), str):
+        entry["label"] = fam["label"]
+    if isinstance(fam.get("actionLabel"), str):
+        entry["actionLabel"] = fam["actionLabel"]
+    families.append(entry)
+    return entry
 
 
 def project_scene(
@@ -271,6 +353,14 @@ def project_scene(
     # remove deprecated aspect gates (PLAN §2.1/§2.4)
     cfg.pop("minAspect", None)
     cfg.pop("maxAspect", None)
+    events_doc = scene.get("events") or {"schema": 1, "events": []}
+    events = events_doc.get("events") or []
+    synthesized = declare_synthesized_family(cfg, events_doc)
+    if synthesized:
+        warnings.append(
+            "subtitle.eventFamilies: declared synthesized action family "
+            f"'{synthesized['id']}' (matchSuffix {synthesized['matchSuffix']!r})"
+        )
     if scene.get("actionEffects"):
         cfg["actionEffects"] = scene["actionEffects"]
     cfg["meshes"] = _build_meshes(scene, profile)
@@ -307,7 +397,9 @@ def project_scene(
 
     # ---------------- assets: textures --------------------------------
     for t in scene.get("textures") or []:
-        name = _export_sprite(store, t.get("bundle"), t.get("pid"), t["texture_name"], assets_dir)
+        name = _export_sprite(
+            store, t.get("bundle"), t.get("pid"), t["texture_name"], assets_dir, crop=t.get("crop")
+        )
         if name:
             exported["textures"].append(name)
         else:
@@ -370,8 +462,7 @@ def project_scene(
     exported["theme_assets"] = _copy_ui_theme_assets(cfg, assets_dir, repo_root, warnings)
 
     # ---------------- assets: audio ----------------------------------
-    events_doc = scene.get("events") or {"schema": 1, "events": []}
-    events = events_doc.get("events") or []
+    audio_resolved = bool(resolve_audio)
     if resolve_audio:
         audio_map = None
         if asset_map_path and Path(asset_map_path).is_file():
@@ -380,6 +471,7 @@ def project_scene(
             except Exception as exc:
                 warnings.append(f"audio map build failed: {type(exc).__name__}: {exc}")
         if audio_map is None:
+            audio_resolved = False
             warnings.append("audio assetMap unavailable; voice/bgm extraction skipped")
         else:
             voice_dir = assets_dir / "voice"
@@ -454,6 +546,9 @@ def project_scene(
         "assets_dir": str(assets_dir),
         "config": str(config_path),
         "events": str(events_path),
+        # False = voices/bgm were never transcoded (--no-audio, or the assetMap
+        # was unavailable): validate must not report the missing files as errors.
+        "audio_resolved": audio_resolved,
         "mesh_counts": {
             "texture": len(scene.get("textures") or []),
             "spine": len(scene.get("spines") or []),
@@ -473,6 +568,7 @@ def project_scene(
         "audio": len(exported["audio"]),
         "skipped_audio": exported["skipped_audio"],
     }
+    manifest["audio_resolved"] = result["audio_resolved"]
     (out_dir / "project_manifest.json").write_text(
         json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
     )

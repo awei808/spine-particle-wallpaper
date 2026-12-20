@@ -1142,17 +1142,34 @@ class ScalingModeAndActionMountTest(unittest.TestCase):
         # Local scaling keeps its own 30x scale; Hierarchy inherits mount scale
         self.assertEqual(particles[0]["model"]["localScale"], 30.0)
         self.assertAlmostEqual(particles[1]["model"]["localScale"], 0.0858727, places=6)
-        # in-frame action prefabs (S6 golden) are not mounted
+        # Since 2026-12-19 in-frame action prefabs are mounted as well: the game
+        # parents every action FX to the entity's Point_Root (Benten_S2: effect
+        # root scale 9.879 x Point_Root 0.10122 == 1.0), so "already in frame"
+        # was never a reason to skip the mount.  The legacy heuristic stays
+        # selectable (S6's calibrated golden pins actionEffectMount).
         in_frame = [
             {
                 "model": {"localScale": 30.0},
                 "meta": {"ui_x": 129.0, "ui_y": 428.0, "scaling_mode": 0},
             }
         ]
-        self.assertFalse(_mount_action_particles(in_frame, root, 1700.0, 750.0))
-        self.assertEqual(in_frame[0]["meta"]["ui_y"], 428.0)
+        legacy = [
+            {
+                "model": {"localScale": 30.0},
+                "meta": {"ui_x": 129.0, "ui_y": 428.0, "scaling_mode": 0},
+            }
+        ]
+        self.assertFalse(
+            _mount_action_particles(legacy, root, 1700.0, 750.0, mode="outOfFrameOnly")
+        )
+        self.assertEqual(legacy[0]["meta"]["ui_y"], 428.0)
+        self.assertTrue(_mount_action_particles(in_frame, root, 1700.0, 750.0))
+        self.assertAlmostEqual(in_frame[0]["meta"]["ui_x"], 191.689 + 129.0 * 0.0858727, places=2)
+        self.assertAlmostEqual(in_frame[0]["meta"]["ui_y"], -720.942 + 428.0 * 0.0858727, places=2)
+        self.assertAlmostEqual(in_frame[0]["model"]["localScale"], 30.0 * 0.0858727, places=6)
 
-        # groups are decided per effect_prefab: mixed in-frame/out-of-frame lists
+        # outOfFrameOnly keeps the legacy per-effect_prefab group decision: a
+        # prefab is mounted only when its root sits outside the design frame
         mixed = [
             {
                 "model": {"localScale": 1.0},
@@ -1163,11 +1180,23 @@ class ScalingModeAndActionMountTest(unittest.TestCase):
                 "meta": {"ui_x": 0.0, "ui_y": 5000.0, "effect_prefab": "Local", "scaling_mode": 0},
             },
         ]
-        self.assertTrue(_mount_action_particles(mixed, root, 1700.0, 750.0))
+        self.assertTrue(
+            _mount_action_particles(mixed, root, 1700.0, 750.0, mode="outOfFrameOnly")
+        )
         self.assertEqual(mixed[0]["meta"]["ui_x"], 10.0)
         self.assertEqual(mixed[0]["meta"]["ui_y"], 20.0)
         self.assertNotIn("mounted_point_root", mixed[0]["meta"])
         self.assertTrue(mixed[1]["meta"].get("mounted_point_root"))
+        # default: both prefabs follow the entity's Point_Root
+        always = [
+            {
+                "model": {"localScale": 1.0},
+                "meta": {"ui_x": 10.0, "ui_y": 20.0, "effect_prefab": "InFrame", "scaling_mode": 0},
+            }
+        ]
+        self.assertTrue(_mount_action_particles(always, root, 1700.0, 750.0))
+        self.assertAlmostEqual(always[0]["meta"]["ui_x"], 191.689 + 10.0 * 0.0858727, places=4)
+        self.assertAlmostEqual(always[0]["meta"]["ui_y"], -720.942 + 20.0 * 0.0858727, places=4)
 
         # Point Z rotation rotates position and non-quat orientation
         half = math.sin(math.radians(45.0))

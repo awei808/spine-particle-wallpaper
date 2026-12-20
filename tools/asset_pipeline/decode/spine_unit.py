@@ -172,14 +172,33 @@ def animation_exists(skel_raw: bytes, name: str) -> bool:
 
     Animation names are stored as length-prefixed UTF-8 strings.  We search for
     the exact length-prefixed encoding anywhere in the skeleton payload.
+
+    Only the length-prefixed form counts.  The bare-substring fallback that used
+    to run afterwards turned ``"idle"`` into a hit on a skeleton that only has
+    ``idle_marry`` (and ``"touch1"`` into a hit on ``touch10``): an animation the
+    skeleton does not have then reached ``config.json``, and the runtime's
+    ``addAnimation`` throws on unknown names.  Every animation the skeleton
+    really has is in its string table with exactly this encoding, so the strict
+    form has no false negatives (checked against all generated projects).
     """
     if not name:
         return False
     raw = name.encode("utf-8")
-    pat = _varint(len(raw) + 1) + raw
-    if pat in skel_raw:
-        return True
-    return raw in skel_raw
+    return (_varint(len(raw) + 1) + raw) in skel_raw
+
+
+def pick_animation(skel_raw: bytes, preferred: str | None) -> str | None:
+    """First animation that exists in the skeleton, ``preferred`` first.
+
+    Falls back through the names the game's spines use for their loop animation
+    (``idle`` for characters, ``animation`` for accessory skeletons such as
+    ``*_BJ_01``); ``None`` when nothing is found, so the caller can report it
+    instead of writing a name the runtime would reject.
+    """
+    for cand in [preferred, "idle", "animation"]:
+        if cand and animation_exists(skel_raw, cand):
+            return cand
+    return None
 
 
 def animation_names_with_suffix(skel_raw: bytes, suffix: str) -> set[str]:

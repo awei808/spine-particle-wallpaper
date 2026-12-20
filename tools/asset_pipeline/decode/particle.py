@@ -9,7 +9,7 @@ from typing import Any
 from .asset_refs import read_typetree, resolve_pptr
 from .bundle_store import BundleStore
 from .material import describe_material
-from .prefab_walk import qrot
+from .prefab_walk import qrot, z_deg_of
 
 
 def _curve(
@@ -332,6 +332,11 @@ def _safe_float(value: Any, default: float = 0.0, *, digits: int | None = None) 
     return round(out, digits) if digits is not None else out
 
 
+def _warn(warnings: list[str] | None, message: str) -> None:
+    if warnings is not None:
+        warnings.append(message)
+
+
 def describe_particle_renderer(
     psr: dict[str, Any], renderer_style: str = "full"
 ) -> dict[str, Any]:
@@ -392,18 +397,46 @@ def resolve_local_scale(
       values are 30x larger in design-px terms (e.g. Colcher_S2's butterfly
       glows/action FX: startSize 10 -> ~300 design px halo; startSize 4
       butterfly action sprite -> ~120 design px).
+      Guard (same as the reference exporter): when the node's own scale is
+      already authored in UI pixels (``max(|sx|,|sy|) > LOCAL_SCALE_UI_PX_HINT``,
+      e.g. Benten_S4's 37.5) the canvas factor must NOT be applied again — it
+      would inflate such particles another 30x.
     """
     scaling_mode = int(ps.get("scalingMode", raw.get("scaling_mode", 0)) or 0)
     if scaling_mode == 1:
         own_scale = raw.get("local_scale")
         if isinstance(own_scale, (list, tuple)) and own_scale:
             own = float(own_scale[0])
+            own_y = float(own_scale[1]) if len(own_scale) > 1 else own
         elif isinstance(own_scale, (int, float)):
             own = float(own_scale)
+            own_y = own
         else:
-            own = 1.0
+            own = own_y = 1.0
+        if max(abs(own), abs(own_y)) > LOCAL_SCALE_UI_PX_HINT:
+            return 0.5 * (abs(own) + abs(own_y))
         return own * float(ui_canvas_inverse_scale)
     return float(raw.get("wsx", 1.0))
+
+
+# A Local-scaled node whose own scale already exceeds this is authored in UI
+# pixels (not world units): applying the canvas factor again would explode it.
+LOCAL_SCALE_UI_PX_HINT = 5.0
+
+# ShapeModule types the engine knows how to sample. Everything else falls back
+# to the cone sampler, so the generator reports it instead of staying silent.
+# (Unity ShapeType: 0 Sphere 1 SphereShell 2 Hemisphere 3 HemisphereShell 4 Cone
+#  5 Box 6 Mesh 7 ConeShell 8 ConeVolume 9 ConeVolumeShell 10 Circle 11 CircleEdge
+#  12 SingleSidedEdge 13 MeshRenderer 14 SkinnedMeshRenderer 15 BoxShell 16 BoxEdge
+#  17 Donut 18 Rectangle 19 Sprite 20 SpriteRenderer)
+SUPPORTED_SHAPE_TYPES = {0, 2, 4, 5, 8, 10}
+_SHAPE_NAMES = {
+    0: "Sphere", 1: "SphereShell", 2: "Hemisphere", 3: "HemisphereShell", 4: "Cone",
+    5: "Box", 6: "Mesh", 7: "ConeShell", 8: "ConeVolume", 9: "ConeVolumeShell",
+    10: "Circle", 11: "CircleEdge", 12: "SingleSidedEdge", 13: "MeshRenderer",
+    14: "SkinnedMeshRenderer", 15: "BoxShell", 16: "BoxEdge", 17: "Donut",
+    18: "Rectangle", 19: "Sprite", 20: "SpriteRenderer",
+}
 
 
 def shape_box_fields(
@@ -447,6 +480,28 @@ def shape_box_fields(
     return {}
 
 
+def _curve_is_zero(cfg: dict[str, Any]) -> bool:
+    """True when a decoded curve is 0 everywhere.
+
+    A constant is zero when both scalars are 0; a curve is zero when every key
+    of every curve is 0 (Unity multiplies the curve by its scalar, so an all-zero
+    curve stays zero whatever the scalar is).
+    """
+    a = float(cfg.get("a", 0.0) or 0.0)
+    b = float(cfg.get("b", 0.0) or 0.0)
+    if int(cfg.get("mode", 0) or 0) == 0:
+        return abs(a) < 1e-9 and abs(b) < 1e-9
+    values = [
+        abs(float(k[1]))
+        for key in ("keysA", "keysB")
+        for k in (cfg.get(key) or [])
+        if isinstance(k, (list, tuple)) and len(k) >= 2
+    ]
+    if not values:
+        return abs(a) < 1e-9 and abs(b) < 1e-9
+    return max(values) < 1e-9
+
+
 def build_particle_model(
     store: BundleStore,
     raw: dict[str, Any],
@@ -462,23 +517,39 @@ def build_particle_model(
     shape_box_fields_all: bool = False,
     ui_canvas_inverse_scale: float = UI_CANVAS_INVERSE_SCALE_DEFAULT,
     respect_color_module_enabled: bool = False,
+    material_tint: bool = True,
+    node_rotation: str = "world",
+    warnings: list[str] | None = None,
 ) -> dict[str, Any] | None:
-    """Normalise one raw particle node; returns ``None`` when it is not drawable."""
+    """Normalise one raw particle node; returns ``None`` when it is not drawable.
+
+    ``node_rotation``: ``"world"`` (default) orients the emitter by the node's
+    world rotation, the way Unity simulates it (a system under a rotated parent
+    emits rotated); ``"local"`` keeps the pre-2026-12-19 local Z angle, which the
+    calibrated S9 demo golden was generated with (its ride particles sit under
+    rotating parents, so the two are just snapshots at different ride angles).
+
+    ``warnings`` (optional) receives a human readable reason whenever a node is
+    skipped or decoded approximately, so the batch report never loses a particle
+    silently.
+    """
     if noise_curve_extended is None:
         noise_curve_extended = extended
     if uv_drift_from_material is None:
         uv_drift_from_material = not extended
     ps = raw.get("ps") or {}
     psr = raw.get("psr") or {}
+    node_label = f"{raw.get('path') or raw.get('node_name') or 'particle'}"
     if not ps.get("EmissionModule", {}).get("enabled", False):
         return None
     source_bundle = raw.get("source_bundle", "03_prefabs/art_prefabs.ab")
     source_env = store.get(source_bundle)
     mats = raw.get("materials") or []
     if not mats:
+        _warn(warnings, f"particle {node_label}: ParticleSystemRenderer has no material; skipped")
         return None
     m0 = mats[0]
-    cache_key = f"{source_bundle}:{m0.get('fid')}:{m0.get('pid')}"
+    cache_key = f"{source_bundle}:{m0.get('fid')}:{m0.get('pid')}:{int(bool(material_tint))}"
     if material_cache is not None and cache_key in material_cache:
         mat = material_cache[cache_key]
     else:
@@ -488,10 +559,22 @@ def build_particle_model(
             source_env,
             {"m_FileID": m0.get("fid", 0), "m_PathID": m0.get("pid", 0)},
             candidates,
+            material_tint=material_tint,
         )
         if material_cache is not None:
             material_cache[cache_key] = mat
     if mat is None or not mat.get("main_tex"):
+        _warn(
+            warnings,
+            f"particle {node_label}: material has no resolvable colour texture; skipped",
+        )
+        return None
+    if mat.get("distortion"):
+        _warn(
+            warnings,
+            f"particle {node_label}: screen-space distortion shader "
+            f"{(mat.get('shader') or {}).get('name')!r} cannot be reproduced; skipped",
+        )
         return None
     # `_UV_t` is only a live UV-scroll speed when the shader declares it. Legacy
     # particle shaders can retain a stale `_UV_t` value that Unity ignores.
@@ -628,6 +711,151 @@ def build_particle_model(
         "y": _curve(vel_m.get("y") or {}, 0.0, 0.0, extended=extended),
         "speedModifier": float((vel_m.get("speedModifier") or {}).get("scalar", 1.0)),
     }
+    unsupported: list[str] = []
+    if vel_cfg["enabled"]:
+        # z / world space / orbital / radial were decoded nowhere before, although
+        # the engine implements them (P2). Only emitted when the module is on and
+        # the value is non-default, so calibrated golden configs stay identical.
+        if vel_m.get("inWorldSpace"):
+            vel_cfg["space"] = 1
+        z_c = vel_m.get("z")
+        if isinstance(z_c, dict) and (
+            abs(float(z_c.get("scalar", 0.0) or 0.0)) > 1e-12
+            or abs(float(z_c.get("minScalar", 0.0) or 0.0)) > 1e-12
+        ):
+            z_cfg = _curve(z_c, 0.0, 0.0, extended=extended)
+            # S8 trail01 carries a two-curve z whose keys are all 0: nothing moves in z
+            if not _curve_is_zero(z_cfg):
+                vel_cfg["z"] = z_cfg
+        for src_key, dst_key in (
+            ("orbitalX", "orbitalX"),
+            ("orbitalY", "orbitalY"),
+            ("orbitalZ", "orbitalZ"),
+            ("radial", "radial"),
+        ):
+            c = vel_m.get(src_key)
+            if isinstance(c, dict) and (
+                abs(float(c.get("scalar", 0.0) or 0.0)) > 1e-12
+                or abs(float(c.get("minScalar", 0.0) or 0.0)) > 1e-12
+                or (c.get("maxCurve") or {}).get("m_Curve")
+            ):
+                o_cfg = _curve(c, 0.0, 0.0, extended=extended)
+                if not _curve_is_zero(o_cfg):
+                    vel_cfg[dst_key] = o_cfg
+        for src_key, dst_key in (
+            ("orbitalOffsetX", "orbitalOffsetX"),
+            ("orbitalOffsetY", "orbitalOffsetY"),
+            ("orbitalOffsetZ", "orbitalOffsetZ"),
+        ):
+            v = (vel_m.get(src_key) or {}).get("scalar", 0.0) if isinstance(vel_m.get(src_key), dict) else 0.0
+            if abs(float(v or 0.0)) > 1e-12:
+                vel_cfg[dst_key] = float(v)
+    extras: dict[str, Any] = {}
+    force_m = ps.get("ForceModule") or {}
+    if force_m.get("enabled"):
+        f_cfg: dict[str, Any] = {
+            "enabled": True,
+            "x": _curve(force_m.get("x") or {}, 0.0, 0.0, extended=extended),
+            "y": _curve(force_m.get("y") or {}, 0.0, 0.0, extended=extended),
+            "space": 1 if force_m.get("inWorldSpace") else 0,
+        }
+        if force_m.get("randomizePerFrame"):
+            f_cfg["randomized"] = True
+        extras["force"] = f_cfg
+    cbs = ps.get("ColorBySpeedModule") or {}
+    if cbs.get("enabled"):
+        g = cbs.get("color") or {}
+        mode = int(g.get("minMaxState", 0) or 0)
+        rng = cbs.get("range") or {}
+        grad = _start_color_gradient(g, mode)
+        entry: dict[str, Any] = {
+            "enabled": True,
+            "range": [float(rng.get("x", 0.0)), float(rng.get("y", 1.0))],
+        }
+        if mode:
+            entry["mode"] = mode
+        entry["colorKeys"] = grad["colorKeys"]
+        entry["alphaKeys"] = grad["alphaKeys"]
+        if "minColorKeys" in grad:
+            entry["minColorKeys"] = grad["minColorKeys"]
+        if "minAlphaKeys" in grad:
+            entry["minAlphaKeys"] = grad["minAlphaKeys"]
+        extras["colorBySpeed"] = entry
+    for src_key, dst_key in (("SizeBySpeedModule", "sizeBySpeed"), ("RotationBySpeedModule", "rotationBySpeed")):
+        mod = ps.get(src_key) or {}
+        if not mod.get("enabled"):
+            continue
+        rng = mod.get("range") or {}
+        e: dict[str, Any] = {
+            "enabled": True,
+            "curve": _curve(mod.get("curve") or {}, 1.0, 1.0, extended=extended),
+            "range": [float(rng.get("x", 0.0)), float(rng.get("y", 1.0))],
+        }
+        if mod.get("separateAxes"):
+            e["separateAxes"] = True
+            for axis in ("y", "z"):
+                e[axis] = _curve(mod.get(axis) or {}, 1.0, 1.0, extended=extended)
+        extras[dst_key] = e
+    if int(ps.get("moveWithTransform", 0) or 0) == 1:
+        unsupported.append("world-space simulation (particles stay at the emitter in this engine)")
+    if bool(init.get("rotation3D", False)):
+        unsupported.append("3D start rotation (only the Z component is visible)")
+    if bool(size_m.get("separateAxes", False)) and size_m.get("enabled"):
+        unsupported.append("size over lifetime on separate axes (engine uses the X curve)")
+    if bool(rot_m.get("separateAxes", False)) and rot_m.get("enabled"):
+        unsupported.append("rotation over lifetime on separate axes (engine uses the Z curve)")
+    sub_m = ps.get("SubModule") or {}
+    if sub_m.get("enabled") and sub_m.get("subEmitters"):
+        unsupported.append("sub emitters (not wired in the engine)")
+    if int(ps.get("ringBufferMode", 0) or 0) != 0:
+        unsupported.append(f"ringBufferMode={int(ps.get('ringBufferMode', 0) or 0)}")
+    shape_type_i = int(shape.get("type", 0) or 0)
+    if shape.get("enabled") and shape_type_i not in SUPPORTED_SHAPE_TYPES:
+        unsupported.append(f"shape type {_SHAPE_NAMES.get(shape_type_i, shape_type_i)} (falls back to the cone sampler)")
+    if noise_enabled:
+        for src_key, dst_key in (("scrollSpeed", "scrollSpeed"), ("rotationAmount", "rotationAmount"), ("sizeAmount", "sizeAmount")):
+            if src_key in noise_cfg:
+                continue
+            c = noise_m.get(src_key)
+            if isinstance(c, dict) and (
+                abs(float(c.get("scalar", 0.0) or 0.0)) > 1e-12
+                or abs(float(c.get("minScalar", 0.0) or 0.0)) > 1e-12
+                or (c.get("maxCurve") or {}).get("m_Curve")
+            ):
+                noise_cfg[dst_key] = _curve(c, 0.0, 0.0, extended=bool(noise_curve_extended))
+        octaves = int(noise_m.get("octaves", 1) or 1)
+        if octaves != 1:
+            noise_cfg["octaves"] = octaves
+            if abs(float(noise_m.get("octaveMultiplier", 0.5)) - 0.5) > 1e-9:
+                noise_cfg["octaveMultiplier"] = float(noise_m.get("octaveMultiplier", 0.5))
+            if abs(float(noise_m.get("octaveScale", 2.0)) - 2.0) > 1e-9:
+                noise_cfg["octaveScale"] = float(noise_m.get("octaveScale", 2.0))
+        if noise_m.get("separateAxes"):
+            noise_cfg["separateAxes"] = True
+    if uv_cfg["enabled"]:
+        uv_mode = int(uv_m.get("mode", 0) or 0)
+        if uv_mode:
+            uv_cfg["timeMode"] = uv_mode
+            fps = float(uv_m.get("fps", 30.0) or 30.0)
+            if abs(fps - 30.0) > 1e-9:
+                uv_cfg["fps"] = fps
+        sr = uv_m.get("speedRange") or {}
+        sr0, sr1 = float(sr.get("x", 0.0) or 0.0), float(sr.get("y", 1.0) if sr.get("y") is not None else 1.0)
+        if abs(sr0) > 1e-12 or abs(sr1 - 1.0) > 1e-12:
+            uv_cfg["speedRange"] = [sr0, sr1]
+        sf = uv_m.get("startFrame")
+        if isinstance(sf, dict) and (
+            abs(float(sf.get("scalar", 0.0) or 0.0)) > 1e-12
+            or abs(float(sf.get("minScalar", 0.0) or 0.0)) > 1e-12
+            or (sf.get("maxCurve") or {}).get("m_Curve")
+        ):
+            uv_cfg["startFrame"] = _curve(sf, 0.0, 0.0, extended=extended)
+        if int(uv_m.get("animationType", 0) or 0) == 1:
+            rm = int(uv_m.get("rowMode", 0) or 0)
+            if rm:
+                uv_cfg["rowMode"] = rm
+                if rm == 2:
+                    uv_cfg["rowIndex"] = int(uv_m.get("rowIndex", 0) or 0)
     render_mode = int(psr.get("m_RenderMode", 0) or 0)
     renderer = describe_particle_renderer(psr, renderer_style)
     if renderer_style != "alignment_only" and render_mode == 4:
@@ -635,15 +863,23 @@ def build_particle_model(
         if mesh is not None:
             renderer["mesh"] = mesh
 
+    # Node orientation. The engine field is the node's **world** quaternion
+    # (Unity `Transform.rotation`): shape sampling and local-space velocities use
+    # the full hierarchy rotation, so a tilted parent container must be included.
+    # A pure Z rotation carries no x/y component -> `nodeRotZ` (world Z angle) is
+    # enough and `nodeQuat` is omitted (keeps calibrated golden configs unchanged).
     lq = tuple(float(v) for v in (raw.get("lq") or (0.0, 0.0, 0.0, 1.0)))
+    wq_raw = raw.get("wq") if node_rotation != "local" else None
+    wq = tuple(float(v) for v in wq_raw) if isinstance(wq_raw, (list, tuple)) and len(wq_raw) == 4 else lq
+    world_zdeg = z_deg_of(wq)
     node_quat = None
-    if abs(lq[0]) + abs(lq[1]) > 1e-4:
-        node_quat = [round(lq[0], 9), round(lq[1], 9), round(lq[2], 9), round(lq[3], 9)]
-    if node_quat is not None:
-        rad = math.radians(float(raw.get("local_zdeg", 0.0)))
+    if abs(wq[0]) + abs(wq[1]) > 1e-4:
+        node_quat = [round(wq[0], 9), round(wq[1], 9), round(wq[2], 9), round(wq[3], 9)]
+        rad = math.radians(world_zdeg)
         emit_dir = [round(-math.sin(rad), 6), round(math.cos(rad), 6)]
     else:
         emit_dir = [0.0, 1.0]
+    node_rot_z = round(world_zdeg, 6)
 
     model: dict[str, Any] = {
         "type": "particle",
@@ -656,7 +892,7 @@ def build_particle_model(
         "localScale": local_scale,
         "sizeScale": 1.0,
         "startDelay": float((ps.get("startDelay") or {}).get("scalar", 0.0)),
-        "nodeRotZ": round(float(raw.get("local_zdeg", 0.0)), 6),
+        "nodeRotZ": node_rot_z,
         "emitDir": emit_dir,
         "cycleSec": float(ps.get("lengthInSec", 1.0)),
         "maxNumParticles": int(init.get("maxNumParticles", 50) or 50),
@@ -699,17 +935,38 @@ def build_particle_model(
     }
     if start_color_gradient is not None:
         model["startColorGradient"] = start_color_gradient
-    if extended:
+    if extended or abs(gravity_modifier) > 1e-9:
+        # Unity gravityModifier: zero is the engine default, so legacy configs
+        # only gain the field when the system really has gravity.
         model["gravityModifier"] = gravity_modifier
-    if extended or emit_trail_field:
-        model["trail"] = _trail_config(ps)
+    trail_cfg = _trail_config(ps)
+    if trail_cfg is not None or extended or emit_trail_field:
+        # TrailModule on ⇒ emit for every schema (the engine renders ribbons from
+        # this block alone); previously legacy skins dropped trails silently.
+        # Extended/golden skins keep emitting the key even when it is null.
+        model["trail"] = trail_cfg
     if is_action_effect:
         model["autoplay"] = False
         model["looping"] = False
+        if ps.get("looping", False):
+            _warn(
+                warnings,
+                f"action particle {node_label}: prefab loops; emitted as one-shot "
+                f"(the engine has no auto-stop for looping action FX)",
+            )
     if node_quat is not None:
         model["nodeQuat"] = node_quat
     if render_mode == 4:
         model["clipToDesignFrame"] = True
+    if mat.get("tint_note"):
+        _warn(warnings, f"particle {node_label}: {mat['tint_note']}")
+    if mat.get("tint"):
+        model["tint"] = list(mat["tint"])
+    for key in ("force", "colorBySpeed", "sizeBySpeed", "rotationBySpeed"):
+        if key in extras:
+            model[key] = extras[key]
+    for item in unsupported:
+        _warn(warnings, f"particle {node_label}: {item}")
     # source metadata (stripped from config.json by projector)
     meta = {
         "unit_texture_file": str(main_tex["name"]) + ".png",
@@ -717,6 +974,11 @@ def build_particle_model(
         "mask_texture": mask_tex,
         "source_bundle": source_bundle,
         "material_name": mat.get("name"),
+        "material_bundle": mat.get("bundle"),
+        "material_pid": mat.get("pid"),
+        "shader_name": (mat.get("shader") or {}).get("name"),
+        "material_color_key": mat.get("color_key"),
+        "material_color": mat.get("color_value"),
         "render_mode": render_mode,
         "scaling_mode": scaling_mode,
         "order": raw.get("order", 0),
@@ -724,7 +986,9 @@ def build_particle_model(
         "ui_x": raw.get("ui_x", 0.0),
         "ui_y": raw.get("ui_y", 0.0),
         "local_zdeg": raw.get("local_zdeg", 0.0),
+        "world_zdeg": world_zdeg,
         "path": raw.get("path", ""),
+        "unsupported": unsupported,
     }
     return {"model": model, "meta": meta}
 

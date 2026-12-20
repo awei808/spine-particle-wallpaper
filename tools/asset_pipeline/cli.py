@@ -671,7 +671,46 @@ def _resolve_catalog_path(args: argparse.Namespace, plan: Optional[dict] = None)
     return DEFAULT_CATALOG_OUT
 
 
-def _select_prefab_paths(selected: dict) -> tuple[Optional[str], Optional[str]]:
+def _entity_prefab_from_table(
+    selected: dict,
+    catalog: Optional[dict],
+    repo: Any,
+) -> Optional[str]:
+    """Entity prefab named by ``CfgElementEntityTable[SoulAction].PrefabName``.
+
+    The controller's ``SoulAction`` row is the authoritative source for which
+    prefab the skin plays (6058 -> ``DressSpine/Asuna_S9/SoulDress_Asuna``); the
+    name heuristic in :func:`_select_prefab_paths` is only a fallback for it.
+    """
+    if not catalog or repo is None:
+        return None
+    ctrl = (catalog.get("controllers") or {}).get(str(selected.get("control_id")))
+    if not isinstance(ctrl, dict):
+        return None
+    soul_action = ctrl.get("fields", {}).get("SoulAction") if isinstance(ctrl.get("fields"), dict) else None
+    if isinstance(soul_action, bool) or not isinstance(soul_action, (int, float, str)):
+        return None
+    try:
+        table = repo.get_single("CfgElementEntityTable.lua")
+        row = table.get(int(soul_action)) if isinstance(table, dict) else None
+    except Exception:
+        return None
+    prefab_name = row.get("PrefabName") if isinstance(row, dict) else None
+    if not prefab_name:
+        return None
+    wanted = "/" + str(prefab_name).replace("\\", "/").lower() + ".prefab"
+    for p in selected.get("prefabs") or []:
+        asset = str(p.get("asset") or "")
+        if asset.replace("\\", "/").lower().endswith(wanted):
+            return asset
+    return None
+
+
+def _select_prefab_paths(
+    selected: dict,
+    catalog: Optional[dict] = None,
+    repo: Any = None,
+) -> tuple[Optional[str], Optional[str]]:
     prefabs = selected.get("prefabs") or []
     bg_asset = None
     for p in prefabs:
@@ -685,7 +724,9 @@ def _select_prefab_paths(selected: dict) -> tuple[Optional[str], Optional[str]]:
             if "maincity_dress_bg" in a.lower() and a.lower().endswith(".prefab"):
                 bg_asset = a
                 break
-    ent_asset = None
+    ent_asset = _entity_prefab_from_table(selected, catalog, repo)
+    if ent_asset:
+        return bg_asset, ent_asset
     for p in prefabs:
         a = str(p.get("asset") or "")
         low = a.lower()
@@ -736,7 +777,7 @@ def cmd_extract(args: argparse.Namespace) -> int:
     repo = _make_repo(root, args)
     slug = _skin_slug(selected)
     profile = load_profile(slug, profiles_dir=_profiles_dir(args), override_path=getattr(args, "override", None))
-    bg_asset, ent_asset = _select_prefab_paths(selected)
+    bg_asset, ent_asset = _select_prefab_paths(selected, catalog, repo)
     if not bg_asset:
         raise PipelineError(f"catalog selected 缺少 MainCity_Dress_BG prefab: {slug}")
     store = _make_store(root)
@@ -978,8 +1019,39 @@ def _batch_targets(catalog: dict, only: Optional[str]) -> list[dict]:
     return targets
 
 
+def _duplicate_slugs(catalog: dict) -> dict[str, list[str]]:
+    """Skins that share one slug (e.g. Asuna_S9 604/605, Freesia_S5 402/403).
+
+    ``batch`` builds one wallpaper per slug, so the extra entries are skipped;
+    say so in the summary instead of dropping them silently.
+    """
+    by_slug: dict[str, list[str]] = {}
+    for sk in catalog.get("skins") or []:
+        if sk.get("runtime") != "spine":
+            continue
+        if not sk.get("has_spine_control") or not sk.get("control_id"):
+            continue
+        slug = str(sk.get("slug") or sk.get("skin_key") or sk.get("dress_id"))
+        by_slug.setdefault(slug, []).append(str(sk.get("control_id")))
+    return {k: v for k, v in by_slug.items() if len(v) > 1}
+
+
 def _write_state(state_dir: Path, slug: str, state: dict) -> None:
     write_json_atomic(state_dir / f"{slug}.json", state)
+
+
+def _validate_errors(stdout: str) -> list[str]:
+    """``structural.errors`` from a ``validate --json`` document, if it parses."""
+    start = stdout.find("{")
+    if start < 0:
+        return []
+    try:
+        doc = json.loads(stdout[start:])
+        structural = doc.get("structural") or {}
+        errs = structural.get("errors") or []
+        return [str(e) for e in errs]
+    except Exception:
+        return []
 
 
 def _run_batch_target(
@@ -1045,14 +1117,24 @@ def _run_batch_target(
         env = os.environ.copy()
         env[ENV_ROOT] = str(root)
         proc = subprocess.run(cmd, cwd=str(REPO_ROOT), env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        stdout = proc.stdout.decode("utf-8", "replace")
+        stderr = proc.stderr.decode("utf-8", "replace")
         rec = {
             "returncode": proc.returncode,
-            "stdout_tail": proc.stdout.decode("utf-8", "replace")[-1200:],
-            "stderr_tail": proc.stderr.decode("utf-8", "replace")[-1200:],
+            "stdout_tail": stdout[-1200:],
+            "stderr_tail": stderr[-1200:],
         }
         state["stages"][name] = rec
         if proc.returncode != 0:
-            state["error"] = f"{name} failed (rc={proc.returncode}): {rec['stderr_tail'] or rec['stdout_tail']}"
+            state["error"] = f"{name} failed (rc={proc.returncode}): {stderr.strip() or stdout.strip()[-400:]}"
+            if name == "validate":
+                # `validate --json` prints one JSON document; the structural
+                # errors are the actionable part (a tail of pretty-printed JSON
+                # is not).
+                errs = _validate_errors(stdout)
+                if errs:
+                    state["errors"] = errs
+                    state["error"] = f"validate failed: " + " | ".join(e[:300] for e in errs[:5])
             return False
         return True
 
@@ -1159,11 +1241,14 @@ def cmd_batch(args: argparse.Namespace) -> int:
             for fut in as_completed(futs):
                 results.append(fut.result())
     results.sort(key=lambda s: str(s.get("slug")))
+    duplicates = _duplicate_slugs(catalog)
     summary = {
         "catalog": str(catalog_path),
         "out": str(out_root),
         "state_dir": str(state_dir),
         "targets": len(targets),
+        "duplicate_slugs": duplicates,
+        "audio": "skipped (--skip-audio)" if getattr(args, "skip_audio", False) else "resolved",
         "ok": sum(1 for r in results if r.get("status") == "ok"),
         "partial": sum(1 for r in results if r.get("status") == "partial"),
         "failed": sum(1 for r in results if r.get("status") == "failed"),
@@ -1175,6 +1260,8 @@ def cmd_batch(args: argparse.Namespace) -> int:
                 "control_id": r.get("control_id"),
                 "out": r.get("out"),
                 "error": r.get("error"),
+                "errors": r.get("errors"),
+                "unsupported": r.get("unsupported"),
             }
             for r in results
         ],
@@ -1186,8 +1273,10 @@ def cmd_batch(args: argparse.Namespace) -> int:
             f"batch 完成: targets={summary['targets']} ok={summary['ok']} "
             f"partial={summary['partial']} failed={summary['failed']} skipped={summary['skipped']} out={out_root}"
         )
+        for slug, controls in duplicates.items():
+            print(f"  ! duplicate slug {slug}: control_ids {controls} share one wallpaper (first one wins)")
         for r in summary["results"]:
-            print(f"  - {r['slug']}: {r['status']}" + (f" ({r['error'][:120]})" if r.get("error") else ""))
+            print(f"  - {r['slug']}: {r['status']}" + (f" ({r['error'][:160]})" if r.get("error") else ""))
     if summary["failed"]:
         return 1
     return 0

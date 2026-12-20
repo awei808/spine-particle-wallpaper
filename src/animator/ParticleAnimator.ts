@@ -2154,6 +2154,21 @@ export class ParticleAnimator {
       }
     }
 
+    /**
+     * 材质着色 uniform（`ParticleMeshConfig.tint`）。四元组逐项校验：非有限 / 负值
+     * 一律回落到 1 —— 配置写坏时宁可"不着色"，也不能把 NaN 带进片元（整片黑）。
+     * 未配置 ⇒ `(1,1,1,1)`，着色器里乘的是精确的 1.0 ⇒ 旧工程逐位不变。
+     */
+    const tintUniform = new THREE.Vector4(1, 1, 1, 1);
+    if (meshConfig.tint && meshConfig.tint.length === 4) {
+      for (let i = 0; i < 4; i++) {
+        const tv = Number(meshConfig.tint[i]);
+        if (Number.isFinite(tv) && tv >= 0) {
+          tintUniform.setComponent(i, tv);
+        }
+      }
+    }
+
     const material = new THREE.ShaderMaterial({
       uniforms: {
         uMap: { value: texture },
@@ -2164,6 +2179,11 @@ export class ParticleAnimator {
         uAlphe: {
           value: Number.isFinite(meshConfig.alphe) ? meshConfig.alphe : 1,
         },
+        /**
+         * 材质着色（见 `ParticleMeshConfig.tint`）：逐通道乘 rgb 与 alpha。
+         * 缺省 `(1,1,1,1)` ⇒ 乘的是精确的 1.0，片元结果与没有这个 uniform 时逐位相同。
+         */
+        uTint: { value: tintUniform },
         /** 1 = 走 `UVliudong`（加色、alpha 恒 1）；0 = 走 `UVliudong_Blended`（真实 alpha） */
         uAdditive: { value: add ? 1 : 0 },
         /** 画幅裁剪：0 = 关闭（缺省）；1 = 按 uClipRect（mesh 本地 xy 矩形）discard */
@@ -2206,6 +2226,7 @@ export class ParticleAnimator {
         'uniform sampler2D uMask;',
         'uniform float uHasMask;',
         'uniform float uAlphe;',
+        'uniform vec4 uTint;',
         'uniform float uAdditive;',
         'uniform float uClipOn;',
         'uniform vec4 uClipRect;',
@@ -2233,16 +2254,21 @@ export class ParticleAnimator {
         '    vec3 maskRgb = uHasMask > 0.5',
         '      ? texture2D(uMask, vMaskUv).rgb : vec3(1.0);',
         '    vec3 c = maskRgb * tex.rgb;',
-        '    float a = tex.a * vStartCol.a;',
-        '    c *= vStartCol.rgb;',
+        // uTint（材质 `_TintColor` 等）先乘进 rgb 与 alpha，再预乘 —— 与 Unity 片元
+        // `(2 × vertexColor) × tex × _TintColor` 的乘法顺序无关，但缺省 (1,1,1,1) 时逐位不变。
+        '    float a = tex.a * vStartCol.a * uTint.a;',
+        // Unity Legacy 粒子 shader 把加色 alpha 截断到 1（`SV_Target0.w = clamp(w, 0, 1)`）：
+        // 只有 tint 的 alpha 超过 1（材质 `_TintColor.a > 0.5`）时才可能触发。
+        '    if (uTint.a > 1.0) { a = min(a, 1.0); }',
+        '    c *= vStartCol.rgb * uTint.rgb;',
         '    c *= a;',
         '    c *= uAlphe;',
         '    gl_FragColor = vec4(c * vAlpha * fade, 1.0);',
         '  } else {',
         // ── UVliudong_Blended：mask 的 x 塑形 + 真实 alpha ──
         '    float m = uHasMask > 0.5 ? texture2D(uMask, vMaskUv).x : 1.0;',
-        '    vec3 c = tex.rgb * m * vStartCol.rgb * uAlphe;',
-        '    float a = m * tex.a * vStartCol.a * uAlphe;',
+        '    vec3 c = tex.rgb * m * vStartCol.rgb * uTint.rgb * uAlphe;',
+        '    float a = m * tex.a * vStartCol.a * uTint.a * uAlphe;',
         '    gl_FragColor = vec4(c, a * vAlpha * fade);',
         '  }',
         '}',

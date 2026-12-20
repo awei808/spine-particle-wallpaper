@@ -22,6 +22,7 @@ from ..decode.spine_unit import (
     animation_exists,
     animation_names_with_suffix,
     describe_sda,
+    pick_animation,
     read_skel_bytes,
 )
 from ..sources.lua_source import LuaTableRepository
@@ -136,21 +137,63 @@ def _spine_is_main(sp_raw: dict[str, Any]) -> bool:
     return "person" in name
 
 
+ACTION_FX_MOUNT_ALWAYS = "always"
+ACTION_FX_MOUNT_OUT_OF_FRAME_ONLY = "outOfFrameOnly"
+
+
+def _unresolvable_projections(
+    events: list[Any],
+    skel_raw: bytes,
+    suffix: str,
+    family_id: str,
+) -> list[str]:
+    """``"<animation> (<event id>)"`` for entries whose renamed animation is not in the skeleton.
+
+    Mirrors the engine's ``resolveEntryAnimation``: ``phaseAnimations[family]``
+    first, otherwise ``<animation><suffix>``.
+    """
+    missing: list[str] = []
+    for ev in events:
+        if not isinstance(ev, dict):
+            continue
+        base = ev.get("animation")
+        if not isinstance(base, str) or not base:
+            continue
+        pa = ev.get("phaseAnimations")
+        override = pa.get(family_id) if isinstance(pa, dict) else None
+        want = (
+            override
+            if isinstance(override, str) and override
+            else (base if base.endswith(suffix) else base + suffix)
+        )
+        if not animation_exists(skel_raw, want):
+            missing.append(f"{want!r} ({ev.get('id')})")
+    return missing
+
+
 def _mount_action_particles(
     action_particles: list[dict[str, Any]],
     entity_point_root: dict[str, Any] | None,
     width: float,
     height: float,
     warnings: list[str] | None = None,
+    *,
+    mode: str = ACTION_FX_MOUNT_ALWAYS,
 ) -> bool:
-    """Mount local-space action FX prefabs under the entity's ``Point_Root``.
+    """Mount action-FX prefabs under the entity's ``Point_Root``.
 
-    Some FX prefabs (Colcher_S2 ``Colcher_Dress02_Greet`` y≈8367, S8 touch FX
-    y≈1829) are authored in their own local canvas and only make sense after
-    inheriting the entity mount transform; in-frame prefabs (S6) already use
-    scene coordinates and must be left untouched to preserve golden output.
-    Out-of-frame is decided per ``effect_prefab`` group, not once for the whole
-    merged particle list.
+    The game instantiates the action-effect prefab (``CfgEffectTable`` →
+    ``CfgEffectEntityTable.PrefabName``) as a child of the SoulAction entity's
+    ``Point_Root`` — the node may be inactive until the effect spawns, but its
+    transform is what the prefab's local coordinates refer to (Colcher_S2
+    ``Colcher_Dress02_Greet`` y≈8367, S8 touch FX y≈1829, Benten_S2 y≈5394 with an
+    internal 9.879x container that exactly cancels the Point_Root scale 0.1012).
+    So every group is mounted by default; ``outOfFrameOnly`` keeps the older
+    heuristic (in-frame prefabs left untouched) for golden-pinned profiles.
+
+    The anchor is the entity ``Point_Root`` (active or not). Entities without one
+    fall back to the character spine transform, as the reference toolchain does
+    (position + ``ui_per_spine`` scale).
 
     Hierarchy-scaling particles inherit the mount scale (mean of |sx|,|sy| as
     the engine's localScale is scalar; non-uniform mounts are an approximation);
@@ -159,6 +202,13 @@ def _mount_action_particles(
     nodeQuat when present).
     """
     if not action_particles:
+        return False
+    if not isinstance(entity_point_root, dict):
+        if warnings is not None:
+            warnings.append(
+                "action FX: entity Point_Root is missing and no character spine "
+                "transform is available; left unmounted"
+            )
         return False
     groups: dict[str, list[dict[str, Any]]] = {}
     for item in action_particles:
@@ -172,20 +222,14 @@ def _mount_action_particles(
         groups.setdefault(key, []).append(item)
     mounted_any = False
     for key, group in groups.items():
-        out_of_frame = any(
-            abs(float(item.get("meta", {}).get("ui_x", 0.0))) > width
-            or abs(float(item.get("meta", {}).get("ui_y", 0.0))) > height
-            for item in group
-        )
-        if not out_of_frame:
-            continue
-        if not isinstance(entity_point_root, dict):
-            if warnings is not None:
-                warnings.append(
-                    f"action FX prefab {key or '?'} is out of frame but entity "
-                    f"Point_Root is missing; left unmounted"
-                )
-            continue
+        if mode == ACTION_FX_MOUNT_OUT_OF_FRAME_ONLY:
+            out_of_frame = any(
+                abs(float(item.get("meta", {}).get("ui_x", 0.0))) > width
+                or abs(float(item.get("meta", {}).get("ui_y", 0.0))) > height
+                for item in group
+            )
+            if not out_of_frame:
+                continue
         mx = float(entity_point_root.get("x", 0.0))
         my = float(entity_point_root.get("y", 0.0))
         msx = float(entity_point_root.get("sx", 1.0))
@@ -195,6 +239,8 @@ def _mount_action_particles(
         )
         mount_z_deg = z_deg_of(mq)
         mount_scale = 0.5 * (abs(msx) + abs(msy))
+        if mount_scale <= 1e-9:
+            mount_scale = 1.0
         for item in group:
             meta = item.get("meta") or {}
             model = item.get("model") or {}
@@ -207,7 +253,7 @@ def _mount_action_particles(
             meta["ui_y"] = my + ry
             meta["mounted_point_root"] = True
             if int(meta.get("scaling_mode", 0) or 0) != 1:
-                model["localScale"] = float(model.get("localScale", 1.0)) * mount_scale
+                model["localScale"] = round(float(model.get("localScale", 1.0)) * mount_scale, 6)
             if abs(mount_z_deg) > 1e-6:
                 nq = model.get("nodeQuat")
                 if isinstance(nq, (list, tuple)) and len(nq) == 4:
@@ -298,6 +344,17 @@ def build_scene_model(
             calib.get("respectColorModuleEnabled", False),
         )
     )
+    # Material colour multiplier (Unity `_TintColor` etc.) -> engine `tint`.
+    # On by default (Unity semantics); golden-pinned profiles turn it off.
+    material_tint = bool(profile.get("materialTint", calib.get("materialTint", True)))
+    # Where action FX prefabs are parented: "always" (game behaviour) or the older
+    # "outOfFrameOnly" heuristic kept for the S6 golden.
+    action_fx_mount = str(
+        profile.get("actionEffectMount", calib.get("actionEffectMount", ACTION_FX_MOUNT_ALWAYS))
+    )
+    # Emitter orientation: the node's world rotation (Unity semantics) or the
+    # older local Z angle (pinned by the S9 demo golden).
+    node_rotation = str(profile.get("particleNodeRotation", calib.get("particleNodeRotation", "world")))
 
     def project(ui_x: float, ui_y: float, z: float) -> tuple[float, float, float]:
         s = _s_at(z, fov, height)
@@ -388,11 +445,25 @@ def build_scene_model(
         atlas_name = unit_info["atlas"]["name"]
         if not atlas_name.lower().endswith(".atlas"):
             atlas_name = Path(atlas_name).stem + ".atlas"
+        # Only emit an animation the skeleton really has: the runtime throws on
+        # unknown names.  Accessory skeletons (`*_BJ_01/02/03`) ship a single
+        # `animation` while their prefab still says `startingAnimation: idle`.
         animation = sp_raw.get("starting_animation")
+        if animation and not animation_exists(skel_bytes, animation):
+            warnings.append(
+                f"spine {skel_name}: prefab animation {animation!r} is not in the skeleton; using a fallback"
+            )
+            animation = None
         if not animation:
-            animation = "idle" if animation_exists(skel_bytes, "idle") else "animation"
-            if not animation_exists(skel_bytes, animation):
-                animation = "idle"
+            animation = pick_animation(skel_bytes, None)
+        if not animation:
+            animation = str(sp_raw.get("starting_animation") or "idle")
+            unsupported.append(
+                {
+                    "feature": "skeleton_without_known_animation",
+                    "detail": f"{skel_name}: none of idle/animation exists; config keeps {animation!r}",
+                }
+            )
         skel_bytes_by_name[skel_name] = skel_bytes
         sp_raw["_skel_name"] = skel_name
         spine_entries.append(
@@ -409,12 +480,39 @@ def build_scene_model(
         cand = next((s for s in spine_entries if s["raw"].get("from_entity")), spine_entries[0])
         cand["is_main"] = True
 
+    # A synthesized action family is only real when the main skeleton ships the
+    # corresponding animation set: with no `<suffix>` animation at all the
+    # engine would rename every entry to names the skeleton does not have
+    # (`addAnimation` throws on unknown names), so keep the rows as plain
+    # fallback-family events instead.
+    synth = events_doc.get("synthesizedFamily")
+    if isinstance(synth, dict) and events_doc.get("events"):
+        _suffix = str(synth.get("matchSuffix") or "")
+        _main = next((s["skeleton_name"] for s in spine_entries if s["is_main"]), None)
+        _raw = skel_bytes_by_name.get(_main or "", b"")
+        _variants = animation_names_with_suffix(_raw, _suffix) if (_raw and _suffix) else set()
+        if not _variants:
+            for ev in events_doc["events"]:
+                if isinstance(ev, dict) and ev.get("phase") == synth.get("id"):
+                    ev.pop("phase", None)
+                    ev.pop("phaseAnimations", None)
+            events_doc.pop("synthesizedFamily", None)
+            events_doc.setdefault("warnings", []).append(
+                f"controller has MarryAction rows but the main skeleton "
+                f"{_main or '(none)'} has no animation ending with {_suffix!r}; "
+                "they stay ordinary events and no action family is declared"
+            )
+
     # phaseAnimations for action families (e.g. S8 chat -> chat2_marry)
     subtitle = profile.get("config", {}).get("subtitle") if isinstance(profile.get("config"), dict) else None
     if not isinstance(subtitle, dict):
         subtitle = profile.get("subtitle") if isinstance(profile.get("subtitle"), dict) else {}
     families = subtitle.get("eventFamilies") if isinstance(subtitle.get("eventFamilies"), list) else []
     action_family = next((f for f in families if isinstance(f, dict) and f.get("matchSuffix")), None)
+    if action_family is None and isinstance(events_doc.get("synthesizedFamily"), dict):
+        # marry skin without a profile family: same rename pass for the family
+        # the events builder synthesized (the projector declares it in config)
+        action_family = events_doc["synthesizedFamily"]
     if action_family and events_doc.get("events"):
         suffix = str(action_family.get("matchSuffix") or "")
         fam_id = str(action_family.get("id") or "")
@@ -429,6 +527,32 @@ def build_scene_model(
             suffix,
             warnings,
         )
+        # The engine renames EVERY entry for the selected action family and
+        # silently drops an action whose animation the skeleton lacks.  A
+        # synthesized family therefore only survives when the whole table still
+        # resolves (Colcher_S3 ships `idle_marry` etc. but no `touch1_marry`).
+        synth_doc = events_doc.get("synthesizedFamily")
+        if (
+            action_family is synth_doc
+            and isinstance(synth_doc, dict)
+            and skel_raw
+        ):
+            unresolvable = _unresolvable_projections(
+                events_doc["events"], skel_raw, suffix, fam_id
+            )
+            if unresolvable:
+                for ev in events_doc["events"]:
+                    if not isinstance(ev, dict):
+                        continue
+                    ev.pop("phaseAnimations", None)
+                    if ev.get("phase") == fam_id:
+                        ev.pop("phase", None)
+                events_doc.pop("synthesizedFamily", None)
+                warnings.append(
+                    f"synthesized action family {fam_id!r} dropped: the main skeleton lacks "
+                    + ", ".join(unresolvable[:6])
+                    + "; the marry rows stay ordinary events"
+                )
 
     # ---------------- z scheduling / textures --------------------------
     def _is_limit_image(im: dict[str, Any]) -> bool:
@@ -469,6 +593,10 @@ def build_scene_model(
             "border": im.get("border"),
             "source_path": im.get("path"),
         }
+        # RawImage nodes address a sub-rect of their texture (m_UVRect, top-left
+        # texels); the projector crops the exported PNG to it.
+        if sp.get("crop"):
+            model["crop"] = [int(round(float(v))) for v in sp["crop"]]
         if im.get("limit_edge") and include_limit:
             model["limitEdge"] = im["limit_edge"]
         spin = float(im.get("spin_deg_per_sec", 0.0) or 0.0)
@@ -604,9 +732,15 @@ def build_scene_model(
                     particle_z_by_path[p_path] = z
                 particle_z_by_slot.setdefault(p_node, z)
         last_seq_z = start + step * (rank - 1) if rank > 0 else start
+        # (order, z) of every scheduled layer, bottom first — action FX are
+        # interleaved into this sequence by their `EffectOrder` (see below).
+        draw_schedule_slots = sorted(
+            ((int(s["order"]), float(s["z"])) for s in final_seq), key=lambda t: t[1]
+        )
     else:
         texture_z_base = float(calib.get("zBase", -1520.0))
         texture_z_step = float(calib.get("zStep", 10.0))
+        draw_schedule_slots = []
         for im in raw_images:
             sp_name = str((im.get("sprite") or {}).get("name") or "")
             if not sp_name:
@@ -624,7 +758,10 @@ def build_scene_model(
             tm = _texture_model(im, z)
             if tm:
                 textures.append(tm)
-        last_seq_z = min((t["position"]["z"] for t in textures), default=texture_z_base)
+        # Legacy layouts have no shared draw sequence: action FX (if any) go on
+        # top of the last texture. Previously this name was left unbound here and
+        # any legacy-mode skin with action effects crashed with UnboundLocalError.
+        last_seq_z = max((t["position"]["z"] for t in textures), default=texture_z_base) + texture_z_step
     if not textures:
         warnings.append("no texture layers were extracted")
     last_texture_z = min(
@@ -748,6 +885,9 @@ def build_scene_model(
                 shape_box_fields_all=shape_box_fields_all,
                 ui_canvas_inverse_scale=ui_canvas_inverse_scale,
                 respect_color_module_enabled=respect_color_module_enabled,
+                material_tint=material_tint,
+                node_rotation=node_rotation,
+                warnings=warnings,
             )
         except Exception as exc:
             warnings.append(
@@ -799,15 +939,38 @@ def build_scene_model(
         uv_drift_from_material=uv_drift_from_material,
         ui_canvas_inverse_scale=ui_canvas_inverse_scale,
         respect_color_module_enabled=respect_color_module_enabled,
+        material_tint=material_tint,
+        node_rotation=node_rotation,
     )
     warnings.extend(action_info.get("warnings") or [])
     action_particles = action_info.get("particles") or []
+    # Anchor: the entity's Point_Root (active or not). Entities without one use
+    # the character spine transform (position + ui-per-spine-unit scale), which
+    # is the only other node the game could parent the FX to.
+    fx_anchor = raw_prefab.get("entity_point_root")
+    if action_particles and not isinstance(fx_anchor, dict):
+        main_sp = next((sp for sp in spines if sp.get("is_main")), spines[0] if spines else None)
+        if main_sp is not None:
+            ups = abs(float(main_sp.get("ui_per_spine") or 1.0))
+            fx_anchor = {
+                "x": float(main_sp.get("ui_x", 0.0)),
+                "y": float(main_sp.get("ui_y", 0.0)),
+                "sx": ups,
+                "sy": ups,
+                "wq": (0.0, 0.0, 0.0, 1.0),
+                "fallback": "character_spine",
+            }
+            warnings.append(
+                "action FX: entity prefab has no Point_Root; anchored to the character "
+                f"spine transform ({main_sp.get('node_name')} @ scale {ups:.5f})"
+            )
     _mount_action_particles(
         action_particles,
-        raw_prefab.get("entity_point_root"),
+        fx_anchor,
         width,
         height,
         warnings,
+        mode=action_fx_mount,
     )
     for item in action_particles:
         if item["model"].get("maskFileName") is None:
@@ -827,6 +990,16 @@ def build_scene_model(
             )
         else:
             ordered = list(action_particles)
+
+        def _raw_pt_of(item: dict[str, Any]) -> dict[str, Any]:
+            return {
+                "ui_x": float(item["meta"].get("ui_x", 0.0)),
+                "ui_y": float(item["meta"].get("ui_y", 0.0)),
+                "path": str(item["meta"].get("path") or ""),
+                "node_name": item["model"].get("name"),
+                "local_zdeg": item["meta"].get("local_zdeg", 0.0),
+            }
+
         if ap_mode == "anchor":
             anchor = str(ap_cfg.get("anchor") or "")
             base_z = None
@@ -844,27 +1017,44 @@ def build_scene_model(
             step = float(ap_cfg.get("step", 0.1))
             for idx, item in enumerate(ordered):
                 z = float(base_z) + off + step * idx
-                raw_pt = {
-                    "ui_x": float(item["meta"].get("ui_x", 0.0)),
-                    "ui_y": float(item["meta"].get("ui_y", 0.0)),
-                    "path": str(item["meta"].get("path") or ""),
-                    "node_name": item["model"].get("name"),
-                    "local_zdeg": item["meta"].get("local_zdeg", 0.0),
-                }
-                particle_models.append(_finalize_particle(item["model"], item["meta"], z, raw_pt))
+                particle_models.append(_finalize_particle(item["model"], item["meta"], z, _raw_pt_of(item)))
+        elif not ap_cfg and mode == "draw_schedule" and draw_schedule_slots:
+            # No profile pin ⇒ follow the game's sort order. Each effect carries
+            # `EffectOrder` (the SortedComponentOrder it is spawned with): it is
+            # drawn above every layer with `order <= EffectOrder` and below every
+            # layer with a higher order — so an FX of order 2 sits BEHIND the
+            # character (order 3) instead of on top of the whole scene, and an
+            # FX of order 4 stays under order-5 foreground layers. 0 ⇒ front.
+            fx_step = float(z_layout.get("step", calib.get("zStep", 10.0)))
+            by_order: dict[int, list[dict[str, Any]]] = {}
+            for item in ordered:
+                by_order.setdefault(int(item["meta"].get("effect_order", 0) or 0), []).append(item)
+            for eo in sorted(by_order):
+                items = by_order[eo]
+                if eo <= 0:
+                    top = draw_schedule_slots[-1][1]
+                    for i, item in enumerate(items):
+                        particle_models.append(
+                            _finalize_particle(item["model"], item["meta"], top + 0.5 * (i + 1), _raw_pt_of(item))
+                        )
+                    continue
+                below = [z for o, z in draw_schedule_slots if o <= eo]
+                above = [z for o, z in draw_schedule_slots if o > eo]
+                z_lo = max(below) if below else draw_schedule_slots[0][1] - fx_step
+                z_hi = min(above) if above else z_lo + fx_step
+                dz = (z_hi - z_lo) / (len(items) + 1)
+                for i, item in enumerate(items):
+                    particle_models.append(
+                        _finalize_particle(item["model"], item["meta"], z_lo + dz * (i + 1), _raw_pt_of(item))
+                    )
         else:
+            # Profile-pinned `append` (S6 golden) or a legacy zLayout: above every
+            # scheduled layer. `last_seq_z` is defined for both layout modes.
             start_z = last_seq_z
             step = float(ap_cfg.get("step", z_layout.get("step", 10.0)))
             for idx, item in enumerate(ordered):
                 z = start_z + step * (idx + 1)
-                raw_pt = {
-                    "ui_x": float(item["meta"].get("ui_x", 0.0)),
-                    "ui_y": float(item["meta"].get("ui_y", 0.0)),
-                    "path": str(item["meta"].get("path") or ""),
-                    "node_name": item["model"].get("name"),
-                    "local_zdeg": item["meta"].get("local_zdeg", 0.0),
-                }
-                particle_models.append(_finalize_particle(item["model"], item["meta"], z, raw_pt))
+                particle_models.append(_finalize_particle(item["model"], item["meta"], z, _raw_pt_of(item)))
         if order_list:
             order_idx = {n: i for i, n in enumerate(order_list)}
             for ae in action_info.get("actionEffects") or []:

@@ -337,6 +337,13 @@ class _WalkContext:
                         rect_w, rect_h, piv, cdxw, cdyw, img_cx, img_cy, co, ctt, sn, active,
                         spin_deg_per_sec,
                     )
+                elif sn == "RawImage" and ctt.get("m_Enabled", 1):
+                    # RawImage binds a Texture2D directly (no Sprite asset).
+                    self._record_image(
+                        name, cur_path, node_order, node_dfs, wx, wy, wsx, wsy, wq, is_rect,
+                        rect_w, rect_h, piv, cdxw, cdyw, img_cx, img_cy, co, ctt, sn, active,
+                        spin_deg_per_sec,
+                    )
                 elif "skeletonDataAsset" in ctt and ctt.get("m_Enabled", 1):
                     node_has_spine = True
                     sref = ctt.get("skeletonDataAsset")
@@ -375,8 +382,10 @@ class _WalkContext:
                                 else None
                             ),
                             "flip_x": bool(ctt.get("initialFlipX", 0))
+                            or wsx < 0.0
                             or qrot(wq, (1.0, 0.0, 0.0))[0] < -0.5,
                             "flip_y": bool(ctt.get("initialFlipY", 0))
+                            or wsy < 0.0
                             or qrot(wq, (0.0, 1.0, 0.0))[1] < -0.5,
                             "starting_animation": ctt.get("startingAnimation") or ctt.get("_animationName"),
                             "node_scale": (wsx, wsy),
@@ -499,6 +508,46 @@ class _WalkContext:
             ],
         }
 
+    def _raw_image_sprite(self, ctt: dict[str, Any]) -> dict[str, Any] | None:
+        """Describe a ``RawImage`` (``m_Texture`` + ``m_UVRect``) like a Sprite.
+
+        Unity UV origin is bottom-left; ``crop`` is the sub-rectangle of the
+        texture the RawImage displays, in texels with a top-left origin, so the
+        projector can cut the exported PNG to exactly what is on screen.
+        """
+        tref = ctt.get("m_Texture") or {}
+        if not tref or int(tref.get("m_PathID", 0) or 0) == 0:
+            return None
+        tobj, trel, _env = resolve_pptr(self.store, self.bundle_rel, self.bundle_env, tref, self.candidates)
+        if tobj is None or tobj.type.name != "Texture2D":
+            return None
+        ttt = read_typetree(tobj)
+        w = float(ttt.get("m_Width", 0) or 0)
+        h = float(ttt.get("m_Height", 0) or 0)
+        if w <= 0.0 or h <= 0.0:
+            return None
+        name = str(ttt.get("m_Name") or tobj.peek_name() or f"raw_{tobj.path_id}")
+        uv = ctt.get("m_UVRect") or {}
+        ux, uy = float(uv.get("x", 0.0) or 0.0), float(uv.get("y", 0.0) or 0.0)
+        uw, uh = float(uv.get("width", 1.0) or 0.0), float(uv.get("height", 1.0) or 0.0)
+        if uw <= 0.0 or uh <= 0.0:
+            ux, uy, uw, uh = 0.0, 0.0, 1.0, 1.0
+        crop = None
+        if abs(ux) > 1e-6 or abs(uy) > 1e-6 or abs(uw - 1.0) > 1e-6 or abs(uh - 1.0) > 1e-6:
+            crop = [round(ux * w, 3), round((1.0 - uy - uh) * h, 3), round(uw * w, 3), round(uh * h, 3)]
+        return {
+            "name": name,
+            "bundle": trel,
+            "pid": int(tobj.path_id),
+            "m_rect": {"width": uw * w, "height": uh * h},
+            "texture_rect": {"x": 0.0, "y": 0.0, "width": uw * w, "height": uh * h},
+            "texture_rect_offset": {"x": 0.0, "y": 0.0},
+            "pivot": {"x": 0.5, "y": 0.5},
+            "pixels_to_units": 100.0,
+            "border": [0.0, 0.0, 0.0, 0.0],
+            "crop": crop,
+        }
+
     def _record_image(
         self,
         name: str,
@@ -524,7 +573,7 @@ class _WalkContext:
         active: bool,
         spin_deg_per_sec: float | None = None,
     ) -> None:
-        sp = self._resolve_sprite(co, ctt)
+        sp = self._raw_image_sprite(ctt) if sn == "RawImage" else self._resolve_sprite(co, ctt)
         if sp is None:
             return
         self._image_seq += 1
@@ -573,6 +622,7 @@ class _WalkContext:
                 ],
                 "image_type": int(ctt.get("m_Type", 0) or 0),
                 "border": sp["border"],
+                "crop": sp.get("crop"),
                 "spin_deg_per_sec": float(spin_deg_per_sec) if spin_deg_per_sec is not None else 0.0,
                 "limit_edge": _limit_edge_of(name),
             }
@@ -785,12 +835,13 @@ def walk_prefab_scene(
             for pt in ent_ctx.particles:
                 pt["from_entity"] = True
                 ctx.particles.append(pt)
+            # Action-FX spawn anchor ("Point_Root" inside the SoulAction entity).
+            # Captured even when the node is INACTIVE: the game only activates it
+            # while an effect is instantiated, but its transform is what the FX
+            # prefab is parented to — requiring `active` left every such skin
+            # unmounted (FX stayed at their local y of several thousand).
             for o in ent_ctx.ordered_objects:
-                if (
-                    o.get("depth") == 1
-                    and o.get("name") == "Point_Root"
-                    and o.get("active")
-                ):
+                if str(o.get("name") or "") == "Point_Root":
                     ctx.entity_point_root = {
                         "x": float(o.get("ui_x", 0.0)),
                         "y": float(o.get("ui_y", 0.0)),
@@ -798,6 +849,8 @@ def walk_prefab_scene(
                         "sy": float(o.get("wsy", 1.0)),
                         "wq": tuple(float(v) for v in (o.get("wq") or (0.0, 0.0, 0.0, 1.0))),
                         "order": int(o.get("order", 0) or 0),
+                        "active": bool(o.get("active", True)),
+                        "path": str(o.get("path") or ""),
                     }
                     break
             ctx.animations.extend(ent_ctx.animations)

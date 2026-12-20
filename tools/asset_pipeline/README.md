@@ -150,6 +150,64 @@ python tools/asset_pipeline/tests/report_golden.py --project build/wallpapers/Fr
   `--only` 支持 slug/角色名；`--workers` 多线程启动独立子进程；失败/跳过/partial 都落 state；
   `--continue-on-error` 控制失败后继续；`--ts` 每项跑 TS 校验。
 
+## 批量审查修复（2026-12-19，全量 110 套）
+
+对 HEAD `7c7dda6` 的纯净副本跑全量 `batch --skip-audio`：110/110 `failed`（语音未转码被算成错误，
+且 state 里的 `error` 是一段被截断的 JSON）。逐项排查后修了下面这些；默认行为对**所有**未校准皮肤生效，
+三个已校准皮肤靠 profile 开关保持与 golden 逐字节一致（见文末表格）。
+
+粒子 / 着色器（`decode/material.py`、`decode/particle.py`、引擎 `ParticleMeshConfig.tint`）
+
+- 颜色乘子按**游戏包里反编译出的片元程序**来（`SHADER_COLOR_SEMANTICS`）：Unity Legacy 的
+  `Additive` 与 `Alpha Blended` **都是** `(2 × 顶点色) × _TintColor × 贴图`（缺省 0.5 灰 = 中性）；
+  `FX_qqc/UVliudong*` 的 `_Color` 是 1 倍，`FX_qqc/Particle_Add` 的 `_Color` 是 2 倍、alpha 恒 1，
+  `raodong*` 的 `_color` 1 倍且 rgb 再乘 `_qiangdu`。折算后的乘子写进新的 `tint` 字段
+  （缺省不写 ⇒ 旧工程逐位不变）。全部 110 套皮肤用到的 19 种 shader / 593 个材质都核对过；
+  表外的 shader 退回 Unity 约定，并在 warnings 里标注 `not verified`。
+- `_Alphe` / `_offon` 只在 shader **声明**时才生效：Legacy 着色器材质上的 `_Alphe` 是残留值
+  （游戏忽略它），此前被乘上去，粒子最亮到 1.8 倍。
+- 只有真正读 `_GrabTexture` 的 shader 才按「屏幕扭曲」跳过；`FX_qqc/distort_additive` 只扰动自身 UV，恢复绘制。
+- `scalingMode=Local` 且节点自身缩放 > 5（已是 UI 像素）时不再乘 30；发射器朝向改用节点**世界**旋转；
+  补出引擎早已支持但从未投影的 `velocity.z/orbital*/radial/space`、`force`、`colorBySpeed`、
+  `sizeBySpeed`、`rotationBySpeed` 与噪声/UV 细节（全为零的曲线不写）；世界空间模拟、3D 旋转、
+  子发射器等不支持的特性逐条进 warnings，不再静默丢弃。
+
+场景 / 骨架 / 事件
+
+- `RawImage` 节点进入场景（按 `m_UVRect` 裁切导出）；负缩放的 spine 写出 `flipX/flipY`。
+- 动作特效：按 `CfgSoulSpineActionTable.EffectOrder` 插到角色前后正确的层；挂到实体 `Point_Root`
+  （含未激活的），缺失时回退到角色骨架；同后缀 prefab 重名时自动改名。
+- `isCharacter` 默认显式写出（主骨架 `true`、其余 `false`）—— 引擎的回退判据会被「带两个动画的挂件骨架」
+  骗过，触摸/问候/待机会整体失效。
+- 贴图层的 `rotation`（prefab 节点的世界 Z 旋转）引擎开始支持；17 层旋转过的背景此前被画成正的。
+- 骨架动画名只输出骨架里真实存在的（4 个挂件骨架只有 `animation` 却被写成 `idle`，运行时会抛异常）；
+  动画名匹配改为严格长度前缀（`idle` 不再命中 `idle_marry`）。
+- 誓约皮肤：`MarryAction` 行所在的 `postMarry` 事件族自动声明进 `subtitle.eventFamilies`（引擎的缺省
+  动作族随之变为誓约后，面板里可切回）；主骨架缺 `_marry` 动画、或缺任一条事件换名后的动画时，
+  整族回退为普通事件并告警。
+
+批处理 / 校验
+
+- `--skip-audio`（`project --no-audio`）时语音/bgm 缺失只告警；`project_manifest.json` 记录 `audio_resolved`。
+- `validate` 新增：每个 spine 层的 `animationName` 必须在自己的骨架里、至少一层是角色、`actionEffects`
+  引用的粒子必须存在、动作族换名后的动画必须存在。
+- `batch`：state 的 `error` 改为可读的校验错误摘要（取自 `validate --json` 的 `structural.errors`）；
+  同 slug 的多个 controlId 在摘要里通告；实体 prefab 优先取
+  `CfgElementEntityTable[SoulAction].PrefabName`（当前 110 套与原来的名字启发式结果一致，启发式仅作回退）。
+
+profile 开关（`profiles/overrides/<slug>.json` 顶层，或 `calibration` 下）：
+
+| 开关 | 默认 | 作用 | 谁钉了别的值 |
+| --- | --- | --- | --- |
+| `materialTint` | `true` | 解析并写出材质颜色乘子 `tint` | S6 / S8 / S9：`false`（golden 把 `2×_TintColor` 手工折进了 `startColor`） |
+| `emitIsCharacter` | `true` | 写出 `isCharacter` | S9：`false`（demo golden 早于该字段） |
+| `actionEffectMount` | `"always"` | 动作特效挂到 `Point_Root` | S6：`"outOfFrameOnly"`（保留其帧内特效的校准位置） |
+| `particleNodeRotation` | `"world"` | 发射器朝向用世界旋转 | S9：`"local"`（demo 的游乐设施粒子挂在旋转父节点下，两者只是不同时刻的快照） |
+
+验证：`python -m unittest discover -s tools/asset_pipeline/tests -t .`（84 个）；golden：S6 / S8 PASS，
+S9 仅剩下文「P1 验证结果」列出的两处已知 spine 差异。修复明细与前后对比见
+`docx/REPORT_批量管线审查修复_2026-12-19.md`。
+
 ## P1 验证结果（2026-12-19，源 0.49.11 / 5407）
 
 S9 产物：`build/wallpapers/Asuna_S9/`（含 `assets/`、`project_manifest.json`、

@@ -91,13 +91,16 @@ def build_action_effects(
     uv_drift_from_material: bool | None = None,
     ui_canvas_inverse_scale: float = 30.0,
     respect_color_module_enabled: bool = False,
+    material_tint: bool = True,
+    node_rotation: str = "world",
 ) -> dict[str, Any]:
-    """Return ``{actionEffects, particles, bindings, warnings}`` for a controller."""
+    """Return ``{actionEffects, particles, bindings, effectOrders, warnings}`` for a controller."""
     warnings: list[str] = []
     result: dict[str, Any] = {
         "actionEffects": [],
         "particles": [],
         "bindings": {},
+        "effectOrders": {},
         "warnings": warnings,
     }
     if not control_id:
@@ -119,16 +122,27 @@ def build_action_effects(
 
     effect_anims: dict[int, set[str]] = {}
     effect_actions: dict[int, list[int]] = {}
+    # CfgSoulSpineActionTable.EffectOrder / MarryEffectOrder: where the FX is
+    # sorted relative to the character (the game's SortedComponentOrder space,
+    # same numbers as the prefab `Order` components).  The first action that
+    # references an effect decides — an effect shared by several actions is
+    # authored once, and in the data they always agree.
+    effect_orders: dict[int, int] = {}
     for aid in action_ids:
         row = action_table.get(aid)
         if not isinstance(row, dict):
             continue
-        for eid_key, state_key in (("EffectId", "SoulActionState"), ("MarryEffectId", "MarryActionState")):
+        for eid_key, state_key, ord_key in (
+            ("EffectId", "SoulActionState", "EffectOrder"),
+            ("MarryEffectId", "MarryActionState", "MarryEffectOrder"),
+        ):
             eid = _as_int(row.get(eid_key))
             state = row.get(state_key)
             if eid and isinstance(state, str) and state:
                 effect_anims.setdefault(eid, set()).add(state)
                 effect_actions.setdefault(eid, []).append(aid)
+                if eid not in effect_orders:
+                    effect_orders[eid] = _as_int(row.get(ord_key)) or 0
     if not effect_anims:
         return result
 
@@ -151,6 +165,7 @@ def build_action_effects(
             all_cands.append(extra)
 
     effect_groups: dict[int, list[str]] = {}
+    used_names: set[str] = set()
     for eid in sorted(effect_anims):
         pname = prefab_names.get(eid)
         if not pname:
@@ -187,6 +202,9 @@ def build_action_effects(
                     uv_drift_from_material=uv_drift_from_material,
                     ui_canvas_inverse_scale=ui_canvas_inverse_scale,
                     respect_color_module_enabled=respect_color_module_enabled,
+                    material_tint=material_tint,
+                    node_rotation=node_rotation,
+                    warnings=warnings,
                 )
             except Exception as exc:
                 warnings.append(
@@ -195,17 +213,24 @@ def build_action_effects(
                 )
                 continue
             if not built:
-                warnings.append(
-                    f"action effect {eid} particle {pt_raw.get('node_name')} skipped (no material)"
-                )
+                # build_particle_model already appended the reason (no material /
+                # distortion shader) to the shared warnings list.
                 continue
             model = built["model"]
             meta = built["meta"]
             pname2 = prefix + sanitize_particle_name(str(pt_raw.get("node_name") or "particle"))
+            # `config.actionEffects[].particles` and the engine's particleByName
+            # index are keyed by name: two prefabs with the same suffix (e.g.
+            # `..._Touch1` from two families) would otherwise collide and one
+            # group would silently replace the other.
+            if pname2 in used_names:
+                pname2 = f"{pname2}_e{eid}"
+            used_names.add(pname2)
             model["name"] = pname2
             meta["action_effect"] = True
             meta["effect_id"] = eid
             meta["effect_prefab"] = pname
+            meta["effect_order"] = int(effect_orders.get(eid, 0))
             meta["effect_animations"] = sorted(effect_anims.get(eid) or [])
             meta["raw_node_name"] = pt_raw.get("node_name")
             result["particles"].append({"model": model, "meta": meta, "effect_id": eid})
@@ -223,6 +248,7 @@ def build_action_effects(
                 if n not in bindings[anim]:
                     bindings[anim].append(n)
     result["bindings"] = bindings
+    result["effectOrders"] = {str(eid): int(order) for eid, order in sorted(effect_orders.items())}
     result["actionEffects"] = [
         {"animation": anim, "particles": bindings[anim]} for anim in sorted(bindings)
     ]

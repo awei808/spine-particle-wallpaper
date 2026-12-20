@@ -1,4 +1,7 @@
 {
+  "_note_flags": "materialTint off (golden folded the tint into startColor by hand); actionEffectMount outOfFrameOnly keeps the calibrated placement of S6's in-frame action prefabs.",
+  "materialTint": false,
+  "actionEffectMount": "outOfFrameOnly",
   "skin": "Freesia_S6",
   "canvas": {
     "width": 1700,

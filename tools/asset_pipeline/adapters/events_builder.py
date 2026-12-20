@@ -113,9 +113,15 @@ def build_builtin_events(
     *,
     profile: dict[str, Any] | None = None,
     action_table: dict[str, Any] | None = None,
+    out_meta: dict[str, Any] | None = None,
 ) -> tuple[list[dict[str, Any]], list[str]]:
+    """``out_meta`` (optional) receives ``synthesizedFamily`` when the profile
+    declares no action family although the controller has ``MarryAction`` rows:
+    the rows are still tagged ``phase: "postMarry"``, and the projector has to
+    declare that family in ``subtitle.eventFamilies`` for the engine to see it."""
     profile = profile or {}
     warnings: list[str] = []
+    meta = out_meta if out_meta is not None else {}
     ctrl = (catalog.get("controllers") or {}).get(str(control_id))
     if not isinstance(ctrl, dict):
         raise PipelineError(f"controlId {control_id} not present in catalog")
@@ -150,6 +156,7 @@ def build_builtin_events(
     if not has_action_family and marry_ids:
         action_family = {"id": "postMarry", "matchSuffix": "_marry"}
         has_action_family = True
+        meta["synthesizedFamily"] = dict(action_family)
 
     def emit(aid: int, kind: str, channel: str, when_key: str | None, *, is_marry: bool = False) -> None:
         if aid in seen:
@@ -307,15 +314,19 @@ def build_events(
     override = override or {}
     subtitle = _profile_subtitle(override)
     ranges = subtitle.get("greetingRanges")
+    meta: dict[str, Any] = {}
     builtin, warnings = build_builtin_events(
-        repo, catalog, control_id, ranges, profile=override, action_table=action_table
+        repo, catalog, control_id, ranges, profile=override, action_table=action_table, out_meta=meta
     )
     custom = load_custom_events(override, base_dir or Path.cwd(), warnings)
     events = builtin + custom
     apply_manual_event_overrides(
         events, load_event_manual_overrides(override, base_dir or Path.cwd(), warnings)
     )
-    return {"schema": 1, "events": events, "warnings": warnings}
+    doc: dict[str, Any] = {"schema": 1, "events": events, "warnings": warnings}
+    if meta.get("synthesizedFamily"):
+        doc["synthesizedFamily"] = meta["synthesizedFamily"]
+    return doc
 
 
 def apply_phase_animations(

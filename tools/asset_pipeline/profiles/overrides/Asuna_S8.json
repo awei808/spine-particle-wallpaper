@@ -1,4 +1,6 @@
 {
+  "_note_flags": "materialTint off: the deployed golden folded 2 x _TintColor into startColor by hand (1.358491 = 2 x 0.6792456); applying the decoded tint again would double it.",
+  "materialTint": false,
   "skin": "Asuna_S8",
   "canvas": {
     "width": 1700,

@@ -2242,6 +2242,18 @@ export type TextureMeshConfig = MeshConfig & {
    * 缺省 `0` / 未给 ⇒ 完全维持旧行为（静态），不影响任何现存工程。
    */
   spinDegPerSec?: number;
+  /**
+   * ★ 静态初始角（度，带符号；正 = 屏幕逆时针，与 Unity UI 的 +Z 同向），绕贴图中心转。
+   *
+   * 来源：prefab 节点的**世界** Z 旋转（`RectTransform` 自身 + 所有祖先的累乘）。
+   * 批量管线一直在写这个字段，但引擎此前不认 —— 旋转过的分层背景被画成正的
+   * （Asuna_S6 有 10 层转了 7.2°、Lavira_S2 转了 −10°/30.8°），层与层之间错位。
+   * `PlaneGeometry` 以中心为原点，所以直接设 `rotation.z` 即可，无需偏移；
+   * `spinDegPerSec` 的自转在本初值上累加。
+   *
+   * 缺省 / 未给 ⇒ 行为完全不变。
+   */
+  rotation?: number;
 };
 
 export type VideoMeshConfig = MeshConfig & {
@@ -2352,6 +2364,33 @@ export type ParticleMeshConfig = MeshConfig & {
    * 两支 shader 的片元**都**乘它 ⇒ 漏抄会让 star 差 1.5 倍、其余差 0~5%。
    */
   alphe: number;
+  /**
+   * **可选**：材质着色（整系统一个常量乘子），逐通道乘在片元的 rgb 与 alpha 上
+   * （加色组在「预乘 alpha」之前乘，常规组同时乘 rgb 与 alpha）。缺省 `undefined`
+   * ⇒ 视为 `(1,1,1,1)`，着色器里乘的是精确的 1.0 ⇒ **旧工程逐位不变**。
+   *
+   * 为什么要有它（2026-12-19，批量管线配套）：`alphe` 只对应 `FX_qqc/UVliudong*`
+   * 家族的 `_Alphe`；游戏里大量粒子走 Unity 标准 shader，它们的片元是
+   *   · `Legacy Shaders/Particles/Additive`：`(2 × vertexColor) × tex × _TintColor`，alpha 截断到 1
+   *   · `Legacy Shaders/Particles/Alpha Blended`：`(2 × vertexColor) × tex × _TintColor`
+   * 这是**从游戏包里反编译出的片元程序**读出来的（GLES 版 GLSL，两支都是
+   * `u_xlat0 = vs_COLOR0 + vs_COLOR0; u_xlat0 = u_xlat0 * _TintColor; … × tex`），
+   * 不是查文档：加色与常规的系数**相同**，都是 2。`_TintColor` 的 shader 缺省值是
+   * `(0.5,0.5,0.5,0.5)`，`2×0.5=1` 恰好中性；美术把 tint 调离 0.5 时，不乘它，
+   * 加色粒子（如 `_TintColor.r=0.679` ⇒ 应为 1.358）整体偏暗、Alpha Blended 粒子
+   * 亮度和不透明度整体跑偏。
+   * 生成器把「按 shader 语义折算后的乘子」写在这里：`tint = k × <shader 的颜色属性>`，
+   * k 取自 `decode/material.py` 的 `SHADER_COLOR_SEMANTICS`（Legacy 系 `_TintColor`
+   * k=2；`FX_qqc/UVliudong*` 的 `_Color` k=1；`FX_qqc/Particle_Add` 的 `_Color`
+   * rgb k=2、alpha 恒 1）。
+   *
+   * 与 `startColor` 的分工：`startColor` / `startColorGradient` 是**逐粒子**的
+   * `vs_COLOR0`（ParticleSystem 的 startColor），`tint` 是**材质常量**；两者相乘
+   * 才是 Unity 的片元输入色。S8/S6 golden 曾把 `2×_TintColor` 手工折进 `startColor`
+   * （`1.358491 = 2 × 0.6792456`，`fx_touch1_glow` 正是 blend=normal）—— 那是本字段
+   * 出现前的等价做法，所以这两个 skin 的 profile 钉了 `materialTint:false`，避免乘两遍。
+   */
+  tint?: [number, number, number, number];
   /**
    * 粒子 startColor（InitialModule.startColor 的 maxColor；mode=Color ⇒ 出生时在
    * minColor~maxColor 间随机，本套数据 minColor 恒为白 ⇒ 取 maxColor 即上界）。

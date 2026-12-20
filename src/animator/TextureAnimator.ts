@@ -88,6 +88,11 @@ export class TextureAnimator {
     //   就是绕贴图中心转，与 Unity UI 的 pivot=(0.5,0.5) 一致，无需额外偏移。
     this.textureMesh = textureMesh;
     this.spinDegPerSec = meshConfig?.spinDegPerSec ?? 0;
+    // ★ 静态初始角：prefab 节点的世界 Z 旋转（度）。`PlaneGeometry` 以贴图中心为原点，
+    //   与 Unity UI 的 pivot=(0.5,0.5) 一致，直接设 `rotation.z`；未给则保持 0（旧行为）。
+    if (meshConfig?.rotation) {
+      textureMesh.rotation.z = (meshConfig.rotation * Math.PI) / 180;
+    }
 
     /**
      * ★★ 边缘寻址必须是 **`ClampToEdgeWrapping`**，不能是 `RepeatWrapping`（2026-10-11 修）。
