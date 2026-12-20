@@ -572,6 +572,8 @@ const main = async () => {
   const particleAnimators: ParticleAnimator[] = [];
   /** 骨架动画器实例（2026-12-18：用于页面卸载/dispose 时摘除 document 监听） */
   const spineAnimators: SpineAnimator[] = [];
+  /** 需要镜像角色动作的非主角骨架（`syncWithCharacter: true`，2026-12-20） */
+  const syncedSpineAnimators: SpineAnimator[] = [];
   /**
    * **粒子组名 → 实例** 的索引（2026-10-14 新增，`config.actionEffects` 用）。
    *
@@ -981,6 +983,12 @@ const main = async () => {
    *   ⇒ 只在重建索引时算一次，随 `actionEffectIndex` 一起重建、一起清空。
    */
   const actionEffectNames: { [animation: string]: string[] } = {};
+  /**
+   * 上一次 `playActionEffects` 拉起来的粒子组（含事件级 `entry.particles`）。
+   * 动作切换时要把不属于新动作的旧组 `clear()`，否则旧动作的延迟爆发
+   * （`startDelay`）会在新动作/idle 里继续出现。
+   */
+  const activeActionEffectNames = new Set<string>();
   /** 已经因为"名字写错"报过 warn 的组名 —— 避免同一处每播一次刷一条日志 */
   const warnedEffectNames: { [name: string]: boolean } = {};
 
@@ -1025,6 +1033,23 @@ const main = async () => {
      */
     entry?: DialogueEntry | null
   ): number => {
+    /**
+     * 先停掉**不属于本次动作**的旧特效组（2026-12-20）：动作切换时游戏里的
+     * effect prefab 会随旧实例销毁，而这里的粒子组常驻；不 `clear()` 的话
+     * 旧组的延迟爆发（如 Colcher 的 11.3s 第二波）会在新动作/idle 里继续触发。
+     */
+    const targetNames =
+      entry && Array.isArray(entry.particles)
+        ? entry.particles
+        : actionEffectNames[animationName] ?? [];
+    const targetSet = new Set(targetNames);
+    activeActionEffectNames.forEach((name) => {
+      if (!targetSet.has(name)) {
+        particleByName[name]?.clear();
+      }
+    });
+    activeActionEffectNames.clear();
+    targetNames.forEach((n) => activeActionEffectNames.add(n));
     /**
      * ★ 事件级 `particles` 优先：空数组也**算显式**（= 这条不要特效），
      *   不能退化成 `?? 回落`（那样"显式关掉"会被 `actionEffects` 又拉起来）。
@@ -2551,6 +2576,8 @@ const main = async () => {
                 );
                 registerProbeTouch(skeletonFile, touchController.snapshot);
               }
+            } else if (meshConfig.syncWithCharacter) {
+              syncedSpineAnimators.push(spineAnimator);
             }
 
             meshUpdateCallbacks.push(function (delta: number) {
@@ -3466,6 +3493,17 @@ const main = async () => {
     const step = delta > 0 ? Math.min(delta, 0.1) : 0;
     // 冻结时传 0：只重画、不推进（探针测速时用）
     const d = fxFrozen ? 0 : step;
+    /**
+     * 让 `syncWithCharacter` 的辅助骨架镜像角色当前动作（2026-12-20）。
+     * 放在 update **之前**：动作开始那一帧主/辅骨架接受同一个 delta，
+     * trackTime 保持同步（放在 update 之后会稳定落后一帧）。
+     */
+    if (syncedSpineAnimators.length) {
+      const currentAction = touchController ? touchController.playingAnimation() : '';
+      for (const a of syncedSpineAnimators) {
+        a.mirrorCharacterAnimation(currentAction || null);
+      }
+    }
     meshUpdateCallbacks.forEach((callback) => callback(d));
     if (Scene.renderer && Scene.scene && Scene.camera) {
       Scene.renderer.render(Scene.scene, Scene.camera);

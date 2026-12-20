@@ -175,12 +175,22 @@ function main() {
 
   const NORMAL_RD = makeGlow03();
   NORMAL_RD.blend = 'normal';
+  NORMAL_RD.raodong = Object.assign({}, NORMAL_RD.raodong, {
+    quse: -1,
+    power: 1,
+  });
   const normalRd = new ParticleAnimator(NORMAL_RD, new THREE.Texture());
   normalRd.update(0.05);
+  const normalFs = normalRd.mesh.material.fragmentShader as string;
   chk(
-    'raodong 配在 non-add（raodong_alphablended）上：不启用 raodong_add 路径',
-    normalRd.geometry.getAttribute('aRd') === undefined &&
-      normalRd.mesh.material.uniforms.uRdMap === undefined
+    'raodong 配在 non-add（raodong_alphablended）：启用 alphablended raodong 分支（非 add 路径）',
+    !!normalRd.geometry.getAttribute('aRd') &&
+      normalRd.mesh.material.uniforms.uRdMap !== undefined &&
+      normalRd.mesh.material.uniforms.uRdQuse.value === -1 &&
+      normalRd.mesh.material.uniforms.uRdPower.value === 1 &&
+      /rdColor\s*\+\s*uRdQuse/.test(normalFs) &&
+      /rdAlpha/.test(normalFs) &&
+      !/uAdditive\s*>\s*0\.5/.test(normalFs)
   );
 
   /* ── ② 顶点流 aRd：baseUv + customData.x ── */

@@ -18,8 +18,85 @@
  */
 
 import * as THREE from 'three';
-import { TextureMeshConfig } from '@src/config.type';
+import { TextureMeshConfig, TextureSliceConfig } from '@src/config.type';
 import * as Scene from '@src/initScene';
+
+/**
+ * Unity UI `Image.Type = Sliced` 的九宫格几何（2026-12-20）。
+ *
+ * `width/height` 是最终平面尺寸；`slice.left/right/bottom/top` 是固定边框的
+ * **同一世界单位**尺寸，`uLeft/uRight/vBottom/vTop` 是纹理 UV 分界（缺省按
+ * 边框/尺寸比例回退）。4×4 顶点 / 3×3 网格：四角与四边按原比例贴图，中间格
+ * 拉伸——与 Unity `Image` Sliced 语义一致（替换旧版把整张图非等比拉伸）。
+ */
+function buildSlicedGeometry(
+  width: number,
+  height: number,
+  slice: TextureSliceConfig
+): THREE.BufferGeometry {
+  const w = Number.isFinite(width) && width > 0 ? width : 1;
+  const h = Number.isFinite(height) && height > 0 ? height : 1;
+  const clampSide = (v: unknown, total: number) =>
+    Number.isFinite(v as number)
+      ? Math.max(0, Math.min(total, v as number))
+      : 0;
+  let L = clampSide(slice.left, w);
+  let R = clampSide(slice.right, w);
+  if (L + R > w) {
+    const k = w / (L + R);
+    L *= k;
+    R *= k;
+  }
+  let B = clampSide(slice.bottom, h);
+  let T = clampSide(slice.top, h);
+  if (B + T > h) {
+    const k = h / (B + T);
+    B *= k;
+    T *= k;
+  }
+  const uFrac = (v: unknown, world: number, total: number, fallbackEdge: boolean) => {
+    if (Number.isFinite(v as number)) {
+      return Math.max(0, Math.min(1, v as number));
+    }
+    // 缺省：用世界边框/整幅宽度的比例（对未拉伸的图与 UV 分界一致）
+    return fallbackEdge ? Math.max(0, Math.min(1, world / total)) : 1 - Math.max(0, Math.min(1, world / total));
+  };
+  let uL = uFrac(slice.uLeft, L, w, true);
+  let uR = uFrac(slice.uRight, R, w, false);
+  let vB = uFrac(slice.vBottom, B, h, true);
+  let vT = uFrac(slice.vTop, T, h, false);
+  // 分界必须单调
+  if (uR < uL) uR = uL;
+  if (vT < vB) vT = vB;
+
+  const xs = [-w / 2, -w / 2 + L, w / 2 - R, w / 2];
+  const ys = [-h / 2, -h / 2 + B, h / 2 - T, h / 2];
+  const us = [0, uL, uR, 1];
+  const vs = [0, vB, vT, 1];
+  const pos: number[] = [];
+  const uv: number[] = [];
+  const idx: number[] = [];
+  for (let yi = 0; yi < 4; yi++) {
+    for (let xi = 0; xi < 4; xi++) {
+      pos.push(xs[xi], ys[yi], 0);
+      uv.push(us[xi], vs[yi]);
+    }
+  }
+  for (let yi = 0; yi < 3; yi++) {
+    for (let xi = 0; xi < 3; xi++) {
+      const a = yi * 4 + xi;
+      const b = a + 1;
+      const c = a + 4;
+      const d = c + 1;
+      idx.push(a, b, d, a, d, c);
+    }
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  g.setIndex(idx);
+  return g;
+}
 
 /**
  * from example: https://stemkoski.github.io/Three.js/Texture-Animation.html
@@ -60,12 +137,18 @@ export class TextureAnimator {
       depthWrite: false,
       alphaTest: 0,
     });
-    var geometry = new THREE.PlaneGeometry(
-      meshConfig?.width,
-      meshConfig?.height,
-      1,
-      1
-    );
+    var geometry = meshConfig?.slice
+      ? buildSlicedGeometry(
+          meshConfig.width,
+          meshConfig.height,
+          meshConfig.slice
+        )
+      : new THREE.PlaneGeometry(
+          meshConfig?.width,
+          meshConfig?.height,
+          1,
+          1
+        );
     geometry.scale(
       meshConfig.scale ?? 1,
       meshConfig.scale ?? 1,

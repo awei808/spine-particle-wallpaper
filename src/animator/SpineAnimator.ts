@@ -40,6 +40,11 @@ export class SpineAnimator {
    * （誓约后是 `idle_marry`，不能笼统写死 `"idle"`）。
    */
   private idleAnimationName: string;
+  /**
+   * 当前正在镜像播放的角色动作名（`syncWithCharacter` 骨架用；null = 常驻）。
+   * 见 `mirrorCharacterAnimation`。
+   */
+  private mirroredAnimationName: string | null = null;
 
   /**
    * document 级 mousedown / mouseup 监听（审查 P2：每实例挂 2 个、此前没有 dispose）。
@@ -262,6 +267,47 @@ export class SpineAnimator {
     state.clearTracks();
     mesh.skeleton?.setToSetupPose();
     state.setAnimation(0, this.idleAnimationName, true);
+    this.mirroredAnimationName = null;
+    return true;
+  };
+
+  /**
+   * **镜像角色骨架当前动作**（`meshConfig.syncWithCharacter`，2026-12-20）。
+   *
+   * 用于自带同名动作动画的前景/挂件骨架（如 Colcher_S2 的 `SoulDress_Colcher_Grass`）。
+   * 主骨架动作开始/结束时由渲染循环调用：`name` 为角色当前动作名时在 track 0 播放
+   * 同名动画（一次性，骨架没有该动画则忽略）；`name` 为 null 时切回本骨架的常驻动画。
+   * 幂等：同一个名字重复调用不重启动画（避免每帧重置）。
+   *
+   * @returns 是否已处于请求的状态（找不到动画时返回 false 并保持原状）
+   */
+  public mirrorCharacterAnimation = (name: string | null): boolean => {
+    const state = this.skeletonMesh?.state;
+    const data = state?.data?.skeletonData;
+    if (!state || !data) {
+      return false;
+    }
+    if (name) {
+      if (!data.findAnimation(name)) {
+        return false;
+      }
+      if (this.mirroredAnimationName === name) {
+        return true;
+      }
+      this.mirroredAnimationName = name;
+      const entry = state.setAnimation(0, name, false);
+      if (entry) {
+        entry.mixDuration = 0.25;
+      }
+      return true;
+    }
+    if (this.mirroredAnimationName !== null) {
+      this.mirroredAnimationName = null;
+      const entry = state.setAnimation(0, this.idleAnimationName, true);
+      if (entry) {
+        entry.mixDuration = 0.25;
+      }
+    }
     return true;
   };
 

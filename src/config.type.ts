@@ -2214,6 +2214,34 @@ export type SpineMeshConfig = MeshConfig & {
    *   属于未支持用法。
    */
   isCharacter?: boolean;
+  /**
+   * **动作动画跟随角色骨架**（缺省 false，2026-12-20）。
+   *
+   * 有些皮肤的前景/挂件骨架（如 Colcher_S2 的 `SoulDress_Colcher_Grass`）自带与
+   * 角色同名、同时长的动作动画（`greet`/`chat`/`touch1`/`touch2`），游戏里它们会
+   * 随角色动作一起切换；引擎此前只给 `isCharacter` 骨架挂控制器，这类骨架永远
+   * 只播 idle。置 `true` 后主骨架每次开始/结束动作时，本骨架会同步播放同名动画
+   * （骨架里没有该名则忽略）并回到自己的常驻动画。
+   */
+  syncWithCharacter?: boolean;
+};
+
+/**
+ * Unity UI `Image.Type = Sliced`（九宫格）的切片几何。
+ *
+ * `left/right/bottom/top` 是与 `width/height` 同一世界单位的固定边框尺寸
+ * （已乘 Image 节点世界缩放）；`uLeft/uRight/vBottom/vTop` 是纹理 UV 分界
+ * （Sprite border px / m_Rect 尺寸，0..1）。四边固定、中间拉伸。
+ */
+export type TextureSliceConfig = {
+  left: number;
+  right: number;
+  bottom: number;
+  top: number;
+  uLeft?: number;
+  uRight?: number;
+  vBottom?: number;
+  vTop?: number;
 };
 
 export type TextureMeshConfig = MeshConfig & {
@@ -2271,6 +2299,11 @@ export type TextureMeshConfig = MeshConfig & {
    * 缺省 / 未给 ⇒ 行为完全不变。
    */
   rotation?: number;
+  /**
+   * **九宫格切片**（Unity `Image.m_Type = 1 (Sliced)`，2026-12-20）。
+   * 缺省省略 ⇒ 整张 Plane 拉伸（旧行为）。见 `TextureSliceConfig`。
+   */
+  slice?: TextureSliceConfig;
 };
 
 export type VideoMeshConfig = MeshConfig & {
@@ -3012,6 +3045,10 @@ export type ParticleMeshConfig = MeshConfig & {
      * 否则 `_qiangdu ≠ 1` 的皮肤会平白平方。
      */
     maskStrength?: number;
+    /** `_quse`：`raodong_alphablended` 的去饱和系数（`rgb += quse*(gray-rgb)`；缺省 1） */
+    quse?: number;
+    /** `_Power_i`：`raodong_alphablended` 的 Gamma 幂（`pow(rgb, power)`；缺省 1） */
+    power?: number;
     /**
      * 独立噪声贴图文件名（`_Raodong_tex` 与主贴图不是同一张时才有；
      * 缺省 = 与主贴图共用 `uMap`）。

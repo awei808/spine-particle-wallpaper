@@ -1600,14 +1600,16 @@ export class ParticleAnimator {
   private maskOffX = 0;
   private maskOffY = 0;
   /**
-   * `FX_qqc/raodong_add` / `Sprites/raodong_add` 的噪声扰动层（2026-12-20）。
+   * `FX_qqc/raodong_add` / `Sprites/raodong_add` / `FX_qqc/raodong_alphablended`
+   * 的噪声扰动层（2026-12-20；2026-12-20 扩展 alphablended）。
    *
-   * 仅 `meshConfig.raodong` 存在且 `blend === 'add'` 时开启；缺省 false ⇒ 旧工程
-   * 走原 `UVliudong` 分支、顶点属性与着色器源码都不变（逐位兼容）。
+   * `meshConfig.raodong` 存在时开启（add 走 add 分支，normal 走 alphablended 分支）；
+   * 缺省 false ⇒ 旧工程走原 `UVliudong` 分支、顶点属性与着色器源码都不变。
    *
    * 参数对应 shader uniform：
    *   `uvScale/uvOffset` → `_Raodong_tex_ST`，`drift` → `_Rongdong_UV`，
-   *   `strength` → `_G_Raodong_qiangdu`，`rotater` → `_Rotater`。
+   *   `strength` → `_G_Raodong_qiangdu`，`rotater` → `_Rotater`，
+   *   `quse` → `_quse`，`power` → `_Power_i`（仅 alphablended）。
    * `_qiangdu` 已由管线乘进 `tint.rgb`，这里**不再**消费 `maskStrength`。
    */
   private raodongOn = false;
@@ -1619,6 +1621,8 @@ export class ParticleAnimator {
   private rdDriftY = 0;
   private rdStrength = 0;
   private rdRotater = 0;
+  private rdQuse = 0;
+  private rdPower = 1;
   /** 额外顶点流：`(baseU, baseV, customData.x, 0)`，仅 raodongOn 时创建 */
   private rdAttr: THREE.BufferAttribute | null = null;
   /** 顶点/片元 `uTime`（= 系统时间）共享引用；非 raodong 为 null */
@@ -1945,11 +1949,12 @@ export class ParticleAnimator {
       if (Number.isFinite(msOff[1])) this.maskOffY = msOff[1];
     }
 
-    /* ── raodong_add 噪声扰动层（2026-12-20，Akaset_S4 glow03）──────────────
-     * 只对 add 混合且声明了 `raodong` 的粒子开启；其余保持原 `UVliudong` 路径。
+    /* ── raodong 噪声扰动层（2026-12-20，Akaset_S4 glow03 / Colcher_S2 huaban）──
+     * 声明了 `raodong` 的粒子开启：add 走 raodong_add 分支，normal 走
+     * raodong_alphablended 分支；未声明保持原 `UVliudong` 路径。
      */
     const rdc = meshConfig.raodong;
-    if (rdc && add) {
+    if (rdc) {
       this.raodongOn = true;
       if (Array.isArray(rdc.uvScale) && rdc.uvScale.length >= 2) {
         if (Number.isFinite(rdc.uvScale[0])) this.rdScaleX = rdc.uvScale[0];
@@ -1969,6 +1974,12 @@ export class ParticleAnimator {
       this.rdRotater = Number.isFinite(rdc.rotater as number)
         ? (rdc.rotater as number)
         : 0.5;
+      this.rdQuse = Number.isFinite(rdc.quse as number)
+        ? (rdc.quse as number)
+        : 0;
+      this.rdPower = Number.isFinite(rdc.power as number)
+        ? (rdc.power as number)
+        : 1;
     }
 
     /* ── P3 渲染侧（`ParticleSystemRenderer`）──────────────────────────────
@@ -2329,6 +2340,8 @@ export class ParticleAnimator {
         value: new THREE.Vector2(this.rdOffX, this.rdOffY),
       };
       uniforms.uRdStrength = { value: this.rdStrength };
+      uniforms.uRdQuse = { value: this.rdQuse };
+      uniforms.uRdPower = { value: this.rdPower };
       uniforms.uTexScaleST = {
         value: new THREE.Vector2(this.texScaleX, this.texScaleY),
       };
@@ -2403,6 +2416,8 @@ export class ParticleAnimator {
             'uniform sampler2D uRdMap;',
             'uniform vec2 uTexScaleST;',
             'uniform float uRdStrength;',
+            'uniform float uRdQuse;',
+            'uniform float uRdPower;',
             'varying vec2 vBaseUv;',
             'varying vec2 vRdUv;',
             'varying float vRdWeight;',
@@ -2425,18 +2440,35 @@ export class ParticleAnimator {
       '    }',
       '  }',
       ...(this.raodongOn
-        ? [
-            // ── raodong_add：噪声扰动 UV + 遮罩 .z + 灰度点积 + 加色（alpha 恒 1）──
-            '  vec2 rdNoise = texture2D(uRdMap, vRdUv).xy;',
-            '  vec2 rdUv = vRdWeight * (vBaseUv - rdNoise) + rdNoise;',
-            '  rdUv = rdUv * uTexScaleST * uRdStrength + vTexUv;',
-            '  vec4 rdTex = texture2D(uMap, rdUv);',
-            '  vec3 rdColor = rdTex.rgb * rdTex.a * uTint.rgb * uTint.a;',
-            '  float rdGray = dot(rdColor, vec3(0.300000012, 0.589999974, 0.109999999));',
-            '  float rdMask = uHasMask > 0.5 ? texture2D(uMask, vMaskUv).z : 1.0;',
-            '  rdGray *= rdMask;',
-            '  gl_FragColor = vec4(rdGray * vStartCol.rgb * vStartCol.a * uAlphe * vAlpha * fade, 1.0);',
-          ]
+        ? add
+          ? [
+              // ── raodong_add：噪声扰动 UV + 遮罩 .z + 灰度点积 + 加色（alpha 恒 1）──
+              '  vec2 rdNoise = texture2D(uRdMap, vRdUv).xy;',
+              '  vec2 rdUv = vRdWeight * (vBaseUv - rdNoise) + rdNoise;',
+              '  rdUv = rdUv * uTexScaleST * uRdStrength + vTexUv;',
+              '  vec4 rdTex = texture2D(uMap, rdUv);',
+              '  vec3 rdColor = rdTex.rgb * rdTex.a * uTint.rgb * uTint.a;',
+              '  float rdGray = dot(rdColor, vec3(0.300000012, 0.589999974, 0.109999999));',
+              '  float rdMask = uHasMask > 0.5 ? texture2D(uMask, vMaskUv).z : 1.0;',
+              '  rdGray *= rdMask;',
+              '  gl_FragColor = vec4(rdGray * vStartCol.rgb * vStartCol.a * uAlphe * vAlpha * fade, 1.0);',
+            ]
+          : [
+              // ── raodong_alphablended（Colcher_S2 huaban）：噪声扰动 UV + gamma +
+              // 去饱和 `_quse` + 遮罩 .z + 真实 alpha（逐字对应 0050 GLSL）──
+              '  vec2 rdNoise = texture2D(uRdMap, vRdUv).xy;',
+              '  vec2 rdUv = vRdWeight * (vBaseUv - rdNoise) + rdNoise;',
+              '  rdUv = rdUv * uTexScaleST * uRdStrength + vTexUv;',
+              '  vec4 rdTex = texture2D(uMap, rdUv);',
+              '  vec3 rdColor = rdTex.rgb * uTint.rgb;',
+              '  rdColor = pow(max(rdColor, vec3(0.0)), vec3(uRdPower));',
+              '  float rdGray = dot(rdColor, vec3(0.300000012, 0.589999974, 0.109999999));',
+              '  rdColor = rdColor + uRdQuse * (vec3(rdGray) - rdColor);',
+              '  float rdMask = uHasMask > 0.5 ? texture2D(uMask, vMaskUv).z : 1.0;',
+              '  vec3 rdOut = rdColor * rdMask * vStartCol.rgb * uAlphe;',
+              '  float rdAlpha = rdTex.a * uTint.a * vStartCol.a * rdMask * uAlphe * vAlpha * fade;',
+              '  gl_FragColor = vec4(rdOut, rdAlpha);',
+            ]
         : [
             '  vec4 tex = texture2D(uMap, vTexUv);',
             '  if (uAdditive > 0.5) {',
@@ -4513,30 +4545,54 @@ export class ParticleAnimator {
       }
       const sX2 = hwE * 2;
       const sY2 = hhE * 2;
-      /** 半轴向量（屏幕二维）：`aXX/aXY` = A 轴，`aYX/aYY` = B 轴 */
+      /** 半轴向量（屏幕二维）：`aXX/aXY` = A 轴（U），`aYX/aYY` = B 轴（V） */
       let aXX = 0;
       let aXY = 0;
       let aYX = 0;
       let aYY = 0;
+      /** Stretched 模式的锚点/枢轴静态偏移（屏幕二维；替代下面的通用 pivot 公式） */
+      let stretchedBaseX = 0;
+      let stretchedBaseY = 0;
       if (this.rMode === 1) {
         /**
-         * Stretched：长轴沿**速度**、短轴与速度垂直。
-         * 长度 = `|v|·velocityScale + lengthScale·size` —— 依据 = Cocos `computeVertPos` 的
-         * STRETCHED 分支逐行（`camUp = velocity·velocityScale + normalize(velocity)·lengthScale·s.y`），
-         * 且与手册 *"Stretches particles proportionally to their speed"* +
-         * *"…proportionally to their current size along the direction of their velocity"* 一致。
-         * ⚠️ 手册另有一句 *"Setting this to 0 makes the particles disappear, having effectively
-         * 0 length"* ⇒ `lengthScale = 0` 且速度为 0 时长度**确实是 0**（不兜底成 size）。
+         * Stretched Billboard —— **按 Unity 2022.3.62 实测修正（2026-12-20）**。
+         *
+         * 旧实现照 Cocos `computeVertPos`：把 **V 轴**对齐速度、长度沿 V 轴。用本机
+         * Unity 2022.3.62 BakeMesh 实测（`D:\Unity\exp\pprobe\stretch_probe*.txt`）：
+         *   - Unity 把 **U 轴（贴图水平轴）** 沿速度方向，长度也沿 U（长度 =
+         *     `|v|·velocityScale + lengthScale·sizeY`，**用 Y 尺寸**）；
+         *   - V 轴（贴图竖直轴）与速度垂直，长度 = `sizeX`；且 U/V 轴整体随
+         *     `lengthScale` 的符号翻转（`lengthScale<0` ⇒ U 指 +速度、V 指 +逆时针90°；
+         *     `lengthScale>0` ⇒ 两者都反向）；
+         *   - quad 的 U=0 边锚在粒子位置（u∈[0,1] 沿 U 轴），V 居中（v∈[0,1]）；
+         *   - pivot 在速度坐标系里：`pivot.x × sizeX × perp`（perp = 速度逆时针90°）
+         *     `+ pivot.y × 2 × sizeY × dir`；`startRotation` 被统一忽略（旧实现已对）。
+         *
+         * 映射到本引擎的通用顶点式 `pos + sx·A + sy·B + (ox,oy)`：
+         *   `u=(sx+1)/2`、`v-0.5=sy/2` ⇒ `A = ½·Uvec`、`B = ½·Vvec`、
+         *   `(ox,oy) = ½·Uvec + pivot偏移`。Uvec/Vvec 定义如下：
+         *     `Uvec = -len · dir`
+         *     `Vvec = -sign(len) · perp · sizeX`（`perp = (-dir.y, dir.x)`）
+         * 实测 pivot 的 y 偏移因子是 **2×sizeY**（而 x 是 1×sizeX），不要"想当然"改 1×。
          */
         const vvy1 = p.vy + p.gvy;
         const vl1 = Math.hypot(p.vx, vvy1);
         const ux1 = vl1 > 1e-6 ? p.vx / vl1 : 1;
         const uy1 = vl1 > 1e-6 ? vvy1 / vl1 : 0;
         const len = vl1 * this.rVelScale + this.rLenScale * sY2;
-        aXX = -uy1 * (sX2 / 2);
-        aXY = ux1 * (sX2 / 2);
-        aYX = ux1 * (len / 2);
-        aYY = uy1 * (len / 2);
+        const sgn = len < 0 ? -1 : 1;
+        const uVecX = -len * ux1;
+        const uVecY = -len * uy1;
+        const vVecX = -sgn * -uy1 * sX2; // = sgn*uy1*sizeX（perp 的 x = -uy）
+        const vVecY = -sgn * ux1 * sX2; // perp 的 y = ux
+        aXX = 0.5 * uVecX;
+        aXY = 0.5 * uVecY;
+        aYX = 0.5 * vVecX;
+        aYY = 0.5 * vVecY;
+        stretchedBaseX =
+          0.5 * uVecX + this.pvX * sX2 * -uy1 + this.pvY * 2 * sY2 * ux1;
+        stretchedBaseY =
+          0.5 * uVecY + this.pvX * sX2 * ux1 + this.pvY * 2 * sY2 * uy1;
       } else {
         aXX = this.uAxX * sX2;
         aXY = this.uAxY * sX2;
@@ -4544,8 +4600,8 @@ export class ParticleAnimator {
         aYY = this.uAyY * sY2;
       }
       /** 枢轴偏移（**直径的倍数** ⇒ 与上面用的"当前帧直径"同源） */
-      const ox = this.pvX * sX2;
-      const oy = this.pvY * sY2;
+      const ox = this.rMode === 1 ? stretchedBaseX : this.pvX * sX2;
+      const oy = this.rMode === 1 ? stretchedBaseY : this.pvY * sY2;
       /** 逐轴镜像：用出生抽签的 `p.vmix` 判定（**不**额外消耗 rng ⇒ 既有抽签序列零回归） */
       const flipU =
         this.rFlipX > 0 && mixFor(p.vmix, MIX_FLIP_X) < this.rFlipX;
@@ -4862,6 +4918,28 @@ export class ParticleAnimator {
    */
   public ensureStarted = (): void => {
     this.started = true;
+  };
+
+  /**
+   * **清空并停止本系统**（动作特效切走时用，2026-12-20）。
+   *
+   * 动作特效 prefab 在游戏里挂在动作实体下，动作切换时旧实例会被销毁；壁纸里的
+   * 粒子组是常驻的，如果只在新动作**有绑定**时 `restart()`，切到没有特效的动作
+   * （`chat` / `touch1`）或回到 idle 后，旧动作尚未到点的 `startDelay` 爆发
+   * （如 Colcher greet 的第二波 11.3 s）仍会在之后凭空出现。
+   * 与 `restart()` 的区别：不置 `started=true`、不预热，只把粒子/时钟清空并立即
+   * 刷成空顶点；下次 `restart()` / `ensureStarted()` 再重新开跑。
+   */
+  public clear = (): void => {
+    this.started = false;
+    this.particles.length = 0;
+    this.systemTime = 0;
+    this.groupAngle = 0;
+    this.emitAcc = 0;
+    this.burstFired = {};
+    this.emittedInBatch = 0;
+    this.batchCount = 1;
+    this.buildGeometry();
   };
 
   /** 验收脚本的钩子：直接调用真身做 curl 散度判据，避免"手抄复刻" */
