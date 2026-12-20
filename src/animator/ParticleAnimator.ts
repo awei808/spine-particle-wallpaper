@@ -117,7 +117,9 @@ function writeTrailVert(
   cr: number,
   cg: number,
   cb: number,
-  ca: number
+  ca: number,
+  rds?: Float32Array | null,
+  rdw = 0
 ): void {
   const o3 = n * 3;
   const o2 = n * 2;
@@ -135,6 +137,13 @@ function writeTrailVert(
   scs[o4 + 1] = cg;
   scs[o4 + 2] = cb;
   scs[o4 + 3] = ca;
+  if (rds) {
+    // raodong 额外顶点流：`(baseU, baseV, customData.x, 0)`
+    rds[o4] = vu;
+    rds[o4 + 1] = vv;
+    rds[o4 + 2] = rdw;
+    rds[o4 + 3] = 0;
+  }
 }
 
 /**
@@ -1591,6 +1600,30 @@ export class ParticleAnimator {
   private maskOffX = 0;
   private maskOffY = 0;
   /**
+   * `FX_qqc/raodong_add` / `Sprites/raodong_add` 的噪声扰动层（2026-12-20）。
+   *
+   * 仅 `meshConfig.raodong` 存在且 `blend === 'add'` 时开启；缺省 false ⇒ 旧工程
+   * 走原 `UVliudong` 分支、顶点属性与着色器源码都不变（逐位兼容）。
+   *
+   * 参数对应 shader uniform：
+   *   `uvScale/uvOffset` → `_Raodong_tex_ST`，`drift` → `_Rongdong_UV`，
+   *   `strength` → `_G_Raodong_qiangdu`，`rotater` → `_Rotater`。
+   * `_qiangdu` 已由管线乘进 `tint.rgb`，这里**不再**消费 `maskStrength`。
+   */
+  private raodongOn = false;
+  private rdScaleX = 1;
+  private rdScaleY = 1;
+  private rdOffX = 0;
+  private rdOffY = 0;
+  private rdDriftX = 0;
+  private rdDriftY = 0;
+  private rdStrength = 0;
+  private rdRotater = 0;
+  /** 额外顶点流：`(baseU, baseV, customData.x, 0)`，仅 raodongOn 时创建 */
+  private rdAttr: THREE.BufferAttribute | null = null;
+  /** 顶点/片元 `uTime`（= 系统时间）共享引用；非 raodong 为 null */
+  private uTimeUniform: { value: number } | null = null;
+  /**
    * `sortingFudge × fudgeToZ` 的 z 微调（世界单位，正 = 更靠近相机）。
    * 缺省 `0` ⇒ `mesh.position.z` 保持 config 给的值（现有产物逐位不变）。
    */
@@ -1680,19 +1713,23 @@ export class ParticleAnimator {
    * @param spriteTiltDeg **轿厢图元自带的重力倾角**（度）：抵消素材里那一份，
    *                   叠加在上面 `cabinMode` 给出的角度之后。非轿厢组传 0（默认）。
    *                   为什么必须有它见字段注释（2026-10-11 修正）。
+   * @param raodongTexture `raodong_add` 的独立噪声贴图（`_Raodong_tex`）；缺省传
+   *                   null ⇒ 与主贴图共用同一张（管线在 `texture_is_main` 时省略文件名）。
    */
   constructor(
     meshConfig: ParticleMeshConfig,
     texture: THREE.Texture,
     maskTexture?: THREE.Texture | null,
     cabinMode?: 'gravity' | 'game',
-    spriteTiltDeg?: number
+    spriteTiltDeg?: number,
+    raodongTexture?: THREE.Texture | null
   ) {
     if (!texture) {
       throw 'particle texture does not fully loaded';
     }
     this.cfg = meshConfig;
     this.cabinMode = cabinMode;
+    const add = meshConfig.blend === 'add';
     /**
      * `autoplay: false` ⇒ 开场不跑（见字段注释）。缺省 / 非 false ⇒ true。
      * 只认字面 `false`：写成 `0` / `"false"` 这类都按 `true` 处理（与旧行为一致、不猜）。
@@ -1908,6 +1945,32 @@ export class ParticleAnimator {
       if (Number.isFinite(msOff[1])) this.maskOffY = msOff[1];
     }
 
+    /* ── raodong_add 噪声扰动层（2026-12-20，Akaset_S4 glow03）──────────────
+     * 只对 add 混合且声明了 `raodong` 的粒子开启；其余保持原 `UVliudong` 路径。
+     */
+    const rdc = meshConfig.raodong;
+    if (rdc && add) {
+      this.raodongOn = true;
+      if (Array.isArray(rdc.uvScale) && rdc.uvScale.length >= 2) {
+        if (Number.isFinite(rdc.uvScale[0])) this.rdScaleX = rdc.uvScale[0];
+        if (Number.isFinite(rdc.uvScale[1])) this.rdScaleY = rdc.uvScale[1];
+      }
+      if (Array.isArray(rdc.uvOffset) && rdc.uvOffset.length >= 2) {
+        if (Number.isFinite(rdc.uvOffset[0])) this.rdOffX = rdc.uvOffset[0];
+        if (Number.isFinite(rdc.uvOffset[1])) this.rdOffY = rdc.uvOffset[1];
+      }
+      if (Array.isArray(rdc.drift) && rdc.drift.length >= 2) {
+        if (Number.isFinite(rdc.drift[0])) this.rdDriftX = rdc.drift[0];
+        if (Number.isFinite(rdc.drift[1])) this.rdDriftY = rdc.drift[1];
+      }
+      this.rdStrength = Number.isFinite(rdc.strength as number)
+        ? (rdc.strength as number)
+        : 0.2;
+      this.rdRotater = Number.isFinite(rdc.rotater as number)
+        ? (rdc.rotater as number)
+        : 0.5;
+    }
+
     /* ── P3 渲染侧（`ParticleSystemRenderer`）──────────────────────────────
      * 整段 `if (rd)` 包住 ⇒ 缺省（无 `renderer` 字段）时下面这些量一个都不改，
      * 与 P3 之前逐位一致（Billboard + 绕中心枢轴 + 不自转开关 + 无 mesh）。
@@ -2103,9 +2166,13 @@ export class ParticleAnimator {
     this.geometry.setAttribute('aMaskUv', this.uvMaskAttr);
     this.geometry.setAttribute('aAlpha', this.alphaAttr);
     this.geometry.setAttribute('aStartCol', this.startColAttr);
+    if (this.raodongOn) {
+      this.rdAttr = new THREE.BufferAttribute(new Float32Array(max * vpp * 4), 4);
+      this.geometry.setAttribute('aRd', this.rdAttr);
+    }
     this.geometry.setDrawRange(0, 0);
 
-    for (const t of [texture, maskTexture]) {
+    for (const t of [texture, maskTexture, raodongTexture]) {
       if (!t) {
         continue;
       }
@@ -2119,8 +2186,6 @@ export class ParticleAnimator {
           ? THREE.RepeatWrapping
           : THREE.ClampToEdgeWrapping;
     }
-
-    const add = meshConfig.blend === 'add';
 
     /**
      * 画幅裁剪（`ParticleMeshConfig.clipToDesignFrame`）：把本系统渲染限制到原游戏
@@ -2207,110 +2272,203 @@ export class ParticleAnimator {
       }
     }
 
-    const material = new THREE.ShaderMaterial({
-      uniforms: {
-        uMap: { value: texture },
-        uMask: { value: maskTexture || WHITE_1X1 },
-        /** 是否有 `_mask` 槽（仅用于片元里选"取 rgb 塑形"还是"跳过"） */
-        uHasMask: { value: maskTexture ? 1 : 0 },
-        /** = 材质 `_Alphe` */
-        uAlphe: {
-          value: Number.isFinite(meshConfig.alphe) ? meshConfig.alphe : 1,
-        },
-        /**
-         * 材质着色（见 `ParticleMeshConfig.tint`）：逐通道乘 rgb 与 alpha。
-         * 缺省 `(1,1,1,1)` ⇒ 乘的是精确的 1.0，片元结果与没有这个 uniform 时逐位相同。
-         */
-        uTint: { value: tintUniform },
-        /** 1 = 走 `UVliudong`（加色、alpha 恒 1）；0 = 走 `UVliudong_Blended`（真实 alpha） */
-        uAdditive: { value: add ? 1 : 0 },
-        /** 画幅裁剪：0 = 关闭（缺省）；1 = 按 uClipRect（mesh 本地 xy 矩形）discard */
-        uClipOn: { value: clipOn },
-        /** (xmin, xmax, ymin, ymax) mesh 本地坐标 */
-        uClipRect: { value: clipRect },
-        /** 下边界淡出：0 = 关闭（缺省）；1 = 按 uFadeBelowRange */
-        uFadeBelowOn: { value: fadeBelowOn },
-        /** (开始淡出的 mesh 本地 y, 淡出到 0 的 mesh 本地 y) */
-        uFadeBelowRange: { value: fadeBelowRange },
+    const uTimeUniform = this.raodongOn ? { value: 0 } : null;
+    this.uTimeUniform = uTimeUniform;
+    const uniforms: Record<string, { value: any }> = {
+      uMap: { value: texture },
+      uMask: { value: maskTexture || WHITE_1X1 },
+      /** 是否有 `_mask` 槽（仅用于片元里选"取 rgb 塑形"还是"跳过"） */
+      uHasMask: { value: maskTexture ? 1 : 0 },
+      /** = 材质 `_Alphe` */
+      uAlphe: {
+        value: Number.isFinite(meshConfig.alphe) ? meshConfig.alphe : 1,
       },
-      vertexShader: [
-        'attribute float aAlpha;',
-        'attribute vec2 aMaskUv;',
-        /** ★ 逐粒子 startColor（vs_COLOR0）—— 不再是 uniform，见 startColAttr 的说明 */
-        'attribute vec4 aStartCol;',
-        'varying vec2 vTexUv;',
-        'varying vec2 vMaskUv;',
-        'varying float vAlpha;',
-        'varying vec4 vStartCol;',
-        'varying vec2 vClipLocal;',
-        'void main() {',
-        '  vTexUv = uv;',
-        '  vMaskUv = aMaskUv;',
-        '  vAlpha = aAlpha;',
-        '  vStartCol = aStartCol;',
-        '  vClipLocal = position.xy;',
-        '  gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);',
-        '}',
-      ].join('\n'),
       /**
-       * 片元 = 两支 shader 的合并实现（用 `uAdditive` 这个 uniform 常量分支区分，
-       * 分支是 uniform 的，GPU 侧无发散代价）。
-       * 常量（`_Color = (1,1,1,1)`、`_mask02` 空槽 ⇒ 1.0）已按规格直接折掉。
-       * 注意两支取 `_mask` 的**通道不同**：`UVliudong` 取 **rgb**（灰度塑形），
-       * `UVliudong_Blended` 取 **x**（= r 通道）。
+       * 材质着色（见 `ParticleMeshConfig.tint`）：逐通道乘 rgb 与 alpha。
+       * 缺省 `(1,1,1,1)` ⇒ 乘的是精确的 1.0，片元结果与没有这个 uniform 时逐位相同。
        */
-      fragmentShader: [
-        'uniform sampler2D uMap;',
-        'uniform sampler2D uMask;',
-        'uniform float uHasMask;',
-        'uniform float uAlphe;',
-        'uniform vec4 uTint;',
-        'uniform float uAdditive;',
-        'uniform float uClipOn;',
-        'uniform vec4 uClipRect;',
-        'uniform float uFadeBelowOn;',
-        'uniform vec2 uFadeBelowRange;',
-        'varying vec2 vTexUv;',
-        'varying vec2 vMaskUv;',
-        'varying float vAlpha;',
-        'varying vec4 vStartCol;',
-        'varying vec2 vClipLocal;',
-        'void main() {',
-        '  if (uClipOn > 0.5 && (vClipLocal.x < uClipRect.x || vClipLocal.x > uClipRect.y || vClipLocal.y < uClipRect.z || vClipLocal.y > uClipRect.w)) {',
-        '    discard;',
-        '  }',
-        '  float fade = 1.0;',
-        '  if (uFadeBelowOn > 0.5) {',
-        '    fade = clamp((vClipLocal.y - uFadeBelowRange.y) / max(uFadeBelowRange.x - uFadeBelowRange.y, 1e-6), 0.0, 1.0);',
-        '    if (fade <= 0.0) {',
-        '      discard;',
-        '    }',
-        '  }',
-        '  vec4 tex = texture2D(uMap, vTexUv);',
-        '  if (uAdditive > 0.5) {',
-        // ── UVliudong：mask 的 rgb 塑形 + 预乘 + 加色 + alpha 恒 1 ──
-        '    vec3 maskRgb = uHasMask > 0.5',
-        '      ? texture2D(uMask, vMaskUv).rgb : vec3(1.0);',
-        '    vec3 c = maskRgb * tex.rgb;',
-        // uTint（材质 `_TintColor` 等）先乘进 rgb 与 alpha，再预乘 —— 与 Unity 片元
-        // `(2 × vertexColor) × tex × _TintColor` 的乘法顺序无关，但缺省 (1,1,1,1) 时逐位不变。
-        '    float a = tex.a * vStartCol.a * uTint.a;',
-        // Unity Legacy 粒子 shader 把加色 alpha 截断到 1（`SV_Target0.w = clamp(w, 0, 1)`）：
-        // 只有 tint 的 alpha 超过 1（材质 `_TintColor.a > 0.5`）时才可能触发。
-        '    if (uTint.a > 1.0) { a = min(a, 1.0); }',
-        '    c *= vStartCol.rgb * uTint.rgb;',
-        '    c *= a;',
-        '    c *= uAlphe;',
-        '    gl_FragColor = vec4(c * vAlpha * fade, 1.0);',
-        '  } else {',
-        // ── UVliudong_Blended：mask 的 x 塑形 + 真实 alpha ──
-        '    float m = uHasMask > 0.5 ? texture2D(uMask, vMaskUv).x : 1.0;',
-        '    vec3 c = tex.rgb * m * vStartCol.rgb * uTint.rgb * uAlphe;',
-        '    float a = m * tex.a * vStartCol.a * uTint.a * uAlphe;',
-        '    gl_FragColor = vec4(c, a * vAlpha * fade);',
-        '  }',
-        '}',
-      ].join('\n'),
+      uTint: { value: tintUniform },
+      /** 1 = 走 `UVliudong`（加色、alpha 恒 1）；0 = 走 `UVliudong_Blended`（真实 alpha） */
+      uAdditive: { value: add ? 1 : 0 },
+      /** 画幅裁剪：0 = 关闭（缺省）；1 = 按 uClipRect（mesh 本地 xy 矩形）discard */
+      uClipOn: { value: clipOn },
+      /** (xmin, xmax, ymin, ymax) mesh 本地坐标 */
+      uClipRect: { value: clipRect },
+      /** 下边界淡出：0 = 关闭（缺省）；1 = 按 uFadeBelowRange */
+      uFadeBelowOn: { value: fadeBelowOn },
+      /** (开始淡出的 mesh 本地 y, 淡出到 0 的 mesh 本地 y) */
+      uFadeBelowRange: { value: fadeBelowRange },
+    };
+    if (this.raodongOn) {
+      /**
+       * `FX_qqc/raodong_add` / `Sprites/raodong_add` 片元需要的 uniform。
+       * 公式逐字对应反编译 GLSL：
+       *   noise = texture2D(_Raodong_tex, rdUV).xy
+       *   d     = mix(noise, in_TEXCOORD0, in_TEXCOORD1.x) * _Dffuse_ST.xy
+       *           * _G_Raodong_qiangdu + vs_TEXCOORD4
+       *   gray  = dot(tex.rgb * tex.a * _color.rgb * _color.a, (0.3,0.59,0.11))
+       *   out   = gray * mask.z * vs_COLOR0.rgb * vs_COLOR0.a, alpha = 1
+       * 注：`_qiangdu` 已由管线折进 `tint.rgb`（`SHADER_COLOR_SEMANTICS` 的 intensity），
+       * 故这里不再单乘 `maskStrength`，避免平方。
+       *
+       * `in_TEXCOORD1.x`：渲染器顶点流 `[0,1,3,4,5,34]` 中 UV(vec2)+UV2(vec2) 打包进
+       * TEXCOORD0（.xy/.zw），紧随其后的 Custom1XYZW(vec4, 流 34) 才是 TEXCOORD1 ⇒
+       * `in_TEXCOORD1.x = Custom1.x = vector0_0`。glow03 的 CustomDataModule 关闭且
+       * scalar=0 ⇒ 权重为 0；实现里按 `customData.enabled ? curve : 0` 逐粒子求值。
+       */
+      uniforms.uRdMap = { value: raodongTexture || texture };
+      uniforms.uTime = uTimeUniform as { value: number };
+      uniforms.uRdRotater = { value: this.rdRotater };
+      uniforms.uRdDrift = {
+        value: new THREE.Vector2(this.rdDriftX, this.rdDriftY),
+      };
+      uniforms.uRdUvScale = {
+        value: new THREE.Vector2(this.rdScaleX, this.rdScaleY),
+      };
+      uniforms.uRdUvOffset = {
+        value: new THREE.Vector2(this.rdOffX, this.rdOffY),
+      };
+      uniforms.uRdStrength = { value: this.rdStrength };
+      uniforms.uTexScaleST = {
+        value: new THREE.Vector2(this.texScaleX, this.texScaleY),
+      };
+    }
+
+    const vertexShader = [
+      'attribute float aAlpha;',
+      'attribute vec2 aMaskUv;',
+      /** ★ 逐粒子 startColor（vs_COLOR0）—— 不再是 uniform，见 startColAttr 的说明 */
+      'attribute vec4 aStartCol;',
+      ...(this.raodongOn
+        ? [
+            'attribute vec4 aRd;',
+            'uniform float uTime;',
+            'uniform float uRdRotater;',
+            'uniform vec2 uRdDrift;',
+            'uniform vec2 uRdUvScale;',
+            'uniform vec2 uRdUvOffset;',
+            'varying vec2 vBaseUv;',
+            'varying vec2 vRdUv;',
+            'varying float vRdWeight;',
+          ]
+        : []),
+      'varying vec2 vTexUv;',
+      'varying vec2 vMaskUv;',
+      'varying float vAlpha;',
+      'varying vec4 vStartCol;',
+      'varying vec2 vClipLocal;',
+      'void main() {',
+      '  vTexUv = uv;',
+      '  vMaskUv = aMaskUv;',
+      '  vAlpha = aAlpha;',
+      '  vStartCol = aStartCol;',
+      ...(this.raodongOn
+        ? [
+            '  vBaseUv = aRd.xy;',
+            '  vRdWeight = aRd.z;',
+            '  vec2 rdBase = aRd.xy - vec2(0.5);',
+            '  float rdAng = uTime * uRdRotater;',
+            '  float rdCos = cos(rdAng);',
+            '  float rdSin = sin(rdAng);',
+            '  vec2 rdRot = vec2(rdCos * rdBase.x + rdSin * rdBase.y, -rdSin * rdBase.x + rdCos * rdBase.y) + vec2(0.5);',
+            '  vRdUv = (rdRot + uRdDrift * uTime + aRd.xy) * uRdUvScale + uRdUvOffset;',
+          ]
+        : []),
+      '  vClipLocal = position.xy;',
+      '  gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);',
+      '}',
+    ].join('\n');
+
+    /**
+     * 片元 = 两支 shader 的合并实现（用 `uAdditive` 这个 uniform 常量分支区分，
+     * 分支是 uniform 的，GPU 侧无发散代价）；raodong_add 存在时单独编译一条路径
+     * （对应游戏 `FX_qqc/raodong_add` 编译后 GLSL，见上方 uniforms 注释）。
+     * 常量（`_Color = (1,1,1,1)`、`_mask02` 空槽 ⇒ 1.0）已按规格直接折掉。
+     * 注意两支取 `_mask` 的**通道不同**：`UVliudong` 取 **rgb**（灰度塑形），
+     * `UVliudong_Blended` 取 **x**（= r 通道）；`raodong_add` 取 **z**（蓝通道）。
+     */
+    const fragmentShader = [
+      'uniform sampler2D uMap;',
+      'uniform sampler2D uMask;',
+      'uniform float uHasMask;',
+      'uniform float uAlphe;',
+      'uniform vec4 uTint;',
+      'uniform float uAdditive;',
+      'uniform float uClipOn;',
+      'uniform vec4 uClipRect;',
+      'uniform float uFadeBelowOn;',
+      'uniform vec2 uFadeBelowRange;',
+      ...(this.raodongOn
+        ? [
+            'uniform sampler2D uRdMap;',
+            'uniform vec2 uTexScaleST;',
+            'uniform float uRdStrength;',
+            'varying vec2 vBaseUv;',
+            'varying vec2 vRdUv;',
+            'varying float vRdWeight;',
+          ]
+        : []),
+      'varying vec2 vTexUv;',
+      'varying vec2 vMaskUv;',
+      'varying float vAlpha;',
+      'varying vec4 vStartCol;',
+      'varying vec2 vClipLocal;',
+      'void main() {',
+      '  if (uClipOn > 0.5 && (vClipLocal.x < uClipRect.x || vClipLocal.x > uClipRect.y || vClipLocal.y < uClipRect.z || vClipLocal.y > uClipRect.w)) {',
+      '    discard;',
+      '  }',
+      '  float fade = 1.0;',
+      '  if (uFadeBelowOn > 0.5) {',
+      '    fade = clamp((vClipLocal.y - uFadeBelowRange.y) / max(uFadeBelowRange.x - uFadeBelowRange.y, 1e-6), 0.0, 1.0);',
+      '    if (fade <= 0.0) {',
+      '      discard;',
+      '    }',
+      '  }',
+      ...(this.raodongOn
+        ? [
+            // ── raodong_add：噪声扰动 UV + 遮罩 .z + 灰度点积 + 加色（alpha 恒 1）──
+            '  vec2 rdNoise = texture2D(uRdMap, vRdUv).xy;',
+            '  vec2 rdUv = vRdWeight * (vBaseUv - rdNoise) + rdNoise;',
+            '  rdUv = rdUv * uTexScaleST * uRdStrength + vTexUv;',
+            '  vec4 rdTex = texture2D(uMap, rdUv);',
+            '  vec3 rdColor = rdTex.rgb * rdTex.a * uTint.rgb * uTint.a;',
+            '  float rdGray = dot(rdColor, vec3(0.300000012, 0.589999974, 0.109999999));',
+            '  float rdMask = uHasMask > 0.5 ? texture2D(uMask, vMaskUv).z : 1.0;',
+            '  rdGray *= rdMask;',
+            '  gl_FragColor = vec4(rdGray * vStartCol.rgb * vStartCol.a * uAlphe * vAlpha * fade, 1.0);',
+          ]
+        : [
+            '  vec4 tex = texture2D(uMap, vTexUv);',
+            '  if (uAdditive > 0.5) {',
+            // ── UVliudong：mask 的 rgb 塑形 + 预乘 + 加色 + alpha 恒 1 ──
+            '    vec3 maskRgb = uHasMask > 0.5',
+            '      ? texture2D(uMask, vMaskUv).rgb : vec3(1.0);',
+            '    vec3 c = maskRgb * tex.rgb;',
+            // uTint（材质 `_TintColor` 等）先乘进 rgb 与 alpha，再预乘 —— 与 Unity 片元
+            // `(2 × vertexColor) × tex × _TintColor` 的乘法顺序无关，但缺省 (1,1,1,1) 时逐位不变。
+            '    float a = tex.a * vStartCol.a * uTint.a;',
+            // Unity Legacy 粒子 shader 把加色 alpha 截断到 1（`SV_Target0.w = clamp(w, 0, 1)`）：
+            // 只有 tint 的 alpha 超过 1（材质 `_TintColor.a > 0.5`）时才可能触发。
+            '    if (uTint.a > 1.0) { a = min(a, 1.0); }',
+            '    c *= vStartCol.rgb * uTint.rgb;',
+            '    c *= a;',
+            '    c *= uAlphe;',
+            '    gl_FragColor = vec4(c * vAlpha * fade, 1.0);',
+            '  } else {',
+            // ── UVliudong_Blended：mask 的 x 塑形 + 真实 alpha ──
+            '    float m = uHasMask > 0.5 ? texture2D(uMask, vMaskUv).x : 1.0;',
+            '    vec3 c = tex.rgb * m * vStartCol.rgb * uTint.rgb * uAlphe;',
+            '    float a = m * tex.a * vStartCol.a * uTint.a * uAlphe;',
+            '    gl_FragColor = vec4(c, a * vAlpha * fade);',
+            '  }',
+          ]),
+      '}',
+    ].join('\n');
+
+    const material = new THREE.ShaderMaterial({
+      uniforms,
+      vertexShader,
+      fragmentShader,
       transparent: true,
       depthWrite: false,
       depthTest: true,
@@ -3738,6 +3896,9 @@ export class ParticleAnimator {
     if (this.particles.length === 0 && this.geometry.drawRange.count === 0) {
       return;
     }
+    if (this.uTimeUniform) {
+      this.uTimeUniform.value = this.systemTime;
+    }
     const c = this.cfg;
     /**
      * ★ Local 对齐 + `nodeQuat`：Unity 的 Render Alignment=Local 把粒子/网格所在
@@ -3771,6 +3932,10 @@ export class ParticleAnimator {
     const als = this.alphaAttr.array as Float32Array;
     /** 逐粒子 startColor（4 float/顶点）——见 startColAttr 的说明 */
     const scs = this.startColAttr.array as Float32Array;
+    /** raodong 额外顶点流 `(baseU, baseV, customData.x, 0)`；非 raodong 为 null */
+    const rds = this.rdAttr
+      ? (this.rdAttr.array as Float32Array)
+      : null;
 
     const tilesX = c.uv.enabled ? Math.max(1, c.uv.tilesX) : 1;
     const tilesY = c.uv.enabled ? Math.max(1, c.uv.tilesY) : 1;
@@ -3842,6 +4007,14 @@ export class ParticleAnimator {
       //   快照里就会读到一颗已经不该渲染的粒子上的陈旧值。
       p.uvFrame = -1;
       const pr = p.age / p.life;
+      /**
+       * `raodong_add` 的 `vs_TEXCOORD1.x` = `Custom1.x`（见构造函数 uniforms 注释）。
+       * CustomDataModule 关闭时 Unity 不产出该流 ⇒ 0；开启时取 `vector0_0` 曲线。
+       */
+      const rdWeight =
+        this.raodongOn && c.customData && c.customData.enabled
+          ? lifeMul(c.customData.curve, pr)
+          : 0;
       // ★ sizeModule 用主系数 MIX_SIZE（= p.vmix 本身；快照/既有回归口径不变）
       let sm = useSize
         ? lifeMul(c.sizeModule.curve, pr, mixFor(p.vmix, MIX_SIZE))
@@ -4021,7 +4194,9 @@ export class ParticleAnimator {
             cr,
             cg,
             cb,
-            ca
+            ca,
+            rds,
+            rdWeight
           );
           writeTrailVert(
             pos,
@@ -4038,7 +4213,9 @@ export class ParticleAnimator {
             cr,
             cg,
             cb,
-            ca
+            ca,
+            rds,
+            rdWeight
           );
           writeTrailVert(
             pos,
@@ -4055,7 +4232,9 @@ export class ParticleAnimator {
             cr,
             cg,
             cb,
-            ca
+            ca,
+            rds,
+            rdWeight
           );
           writeTrailVert(
             pos,
@@ -4072,7 +4251,9 @@ export class ParticleAnimator {
             cr,
             cg,
             cb,
-            ca
+            ca,
+            rds,
+            rdWeight
           );
           writeTrailVert(
             pos,
@@ -4089,7 +4270,9 @@ export class ParticleAnimator {
             cr,
             cg,
             cb,
-            ca
+            ca,
+            rds,
+            rdWeight
           );
           writeTrailVert(
             pos,
@@ -4106,7 +4289,9 @@ export class ParticleAnimator {
             cr,
             cg,
             cb,
-            ca
+            ca,
+            rds,
+            rdWeight
           );
           prevX = q.x;
           prevY = q.y;
@@ -4417,6 +4602,13 @@ export class ParticleAnimator {
           scs[n * 4 + 1] = cg;
           scs[n * 4 + 2] = cb;
           scs[n * 4 + 3] = ca;
+          if (rds) {
+            const ro = n * 4;
+            rds[ro] = uu;
+            rds[ro + 1] = vv2;
+            rds[ro + 2] = rdWeight;
+            rds[ro + 3] = 0;
+          }
           n++;
         }
       } else {
@@ -4456,6 +4648,13 @@ export class ParticleAnimator {
           scs[n * 4 + 1] = cg;
           scs[n * 4 + 2] = cb;
           scs[n * 4 + 3] = ca;
+          if (rds) {
+            const ro = n * 4;
+            rds[ro] = uu;
+            rds[ro + 1] = vv2;
+            rds[ro + 2] = rdWeight;
+            rds[ro + 3] = 0;
+          }
           n++;
         }
       }
@@ -4508,6 +4707,11 @@ export class ParticleAnimator {
       this.startColAttr.updateRange.offset = 0;
       this.startColAttr.updateRange.count = n * 4;
       this.startColAttr.needsUpdate = true;
+      if (this.rdAttr) {
+        this.rdAttr.updateRange.offset = 0;
+        this.rdAttr.updateRange.count = n * 4;
+        this.rdAttr.needsUpdate = true;
+      }
     }
     this.geometry.setDrawRange(0, n);
   }

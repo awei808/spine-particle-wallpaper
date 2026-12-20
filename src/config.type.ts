@@ -2982,6 +2982,40 @@ export type ParticleMeshConfig = MeshConfig & {
   maskUvScale?: [number, number];
   maskUvOffset?: [number, number];
   /**
+   * `FX_qqc/raodong_add` / `Sprites/raodong_add` 的噪声扰动层（2026-12-20，Akaset_S4 `glow03`）。
+   *
+   * shader 用第二张噪声贴图 `_Raodong_tex` 的 `.xy` 扰动主贴图采样 UV，并独立旋转/漂移
+   * 噪声 UV；遮罩只取 `_mask` 的蓝通道 `.z`，最后做主贴图灰度点积后加色（`out.a = 1`）。
+   * 完整公式见 `ParticleAnimator.ts` 的 `raodong_add` 分支与
+   * `docx/REPORT_Akaset_S4水流层次不足排查_2026-12-20.md`。
+   *
+   * 仅当 `blend === 'add'` 且存在本字段时启用新着色路径；缺省（旧工程）逐位不变。
+   * 非 add 的 `raodong_alphablended` 暂走原 `UVliudong_Blended` 路径。
+   */
+  raodong?: {
+    /** `_Raodong_tex_ST.xy`（默认 `[1, 1]`） */
+    uvScale?: [number, number];
+    /** `_Raodong_tex_ST.zw`（默认 `[0, 0]`） */
+    uvOffset?: [number, number];
+    /** `_Rongdong_UV.xy`：噪声层随 `_Time.y` 的线性漂移（默认 `[0, 0]`） */
+    drift?: [number, number];
+    /** `_G_Raodong_qiangdu`：扰动 UV 偏移强度（默认 0.2） */
+    strength?: number;
+    /** `_Rotater`：噪声 UV 绕 (0.5, 0.5) 的旋转角速度（弧度/秒） */
+    rotater?: number;
+    /**
+     * `_qiangdu`：仅当 ≠1 时由管线写出（元信息）。
+     * ⚠️ 管线已按材质语义把 `_qiangdu` 乘进 `tint.rgb`，着色器**不要**再乘一次，
+     * 否则 `_qiangdu ≠ 1` 的皮肤会平白平方。
+     */
+    maskStrength?: number;
+    /**
+     * 独立噪声贴图文件名（`_Raodong_tex` 与主贴图不是同一张时才有；
+     * 缺省 = 与主贴图共用 `uMap`）。
+     */
+    textureFileName?: string;
+  };
+  /**
    * `CustomDataModule` → 顶点流 `Custom1XYZW(34)` → shader `in_TEXCOORD1`。
    *
    * ★ 这是 saoguang"从左到右扫过去"的**真身**（不是 `_UV_t`：实测 `_UV_t` 真的是 0，

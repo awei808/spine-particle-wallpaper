@@ -157,6 +157,7 @@ const collectVisual = (cfg: any): string[] => {
     push(m.textureFileName);
     push(m.skeletonFileName);
     push(m.maskFileName);
+    push(m.raodong?.textureFileName);
     if (m.atlasFileName) {
       push(m.atlasFileName);
       // .atlas 只描述切图，真正的像素在同名的 .png 里

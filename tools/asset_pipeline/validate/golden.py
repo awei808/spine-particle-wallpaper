@@ -217,6 +217,8 @@ def _compare_assets(report: dict[str, Any], gen_assets: Path, gold_assets: Path)
                 needed.add(m["textureFileName"])
             if m.get("maskFileName"):
                 needed.add(m["maskFileName"])
+            if isinstance(m.get("raodong"), dict) and m["raodong"].get("textureFileName"):
+                needed.add(m["raodong"]["textureFileName"])
     for m in gold_meshes:
         if m.get("type") == "texture":
             needed.add(m.get("textureFileName"))
@@ -228,6 +230,8 @@ def _compare_assets(report: dict[str, Any], gen_assets: Path, gold_assets: Path)
                 needed.add(m["textureFileName"])
             if m.get("maskFileName"):
                 needed.add(m["maskFileName"])
+            if isinstance(m.get("raodong"), dict) and m["raodong"].get("textureFileName"):
+                needed.add(m["raodong"]["textureFileName"])
     for gcfg in (gen_cfg, gold_cfg):
         bgm = (gcfg.get("bgm") or {}).get("file")
         if bgm:

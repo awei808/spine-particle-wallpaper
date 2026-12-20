@@ -2,7 +2,7 @@
 
 > 日期：2026-12-20
 > 对象：`Akaset_S4`（阿卡赛特·深海巡游）背景粒子
-> 结论摘要：**未发现粒子提取缺失**；`glow03` 使用的 `FX_qqc/raodong_add` 噪声扰动层尚未在引擎中实现，是水流层次感不足的直接原因。管线侧解码已提交，引擎侧着色器复现待完成。
+> 结论摘要：**未发现粒子提取缺失**；`glow03` 使用的 `FX_qqc/raodong_add` 噪声扰动层此前未在引擎中实现，是水流层次感不足的直接原因。**引擎侧着色器已补齐**（`ParticleAnimator.ts`），管线/校验/部署对 `raodong` 贴图的支持也已补全，`Akaset_S4` 配置与 `bundle.js` 已用批量管线重新生成并完成浏览器对比验证。
 
 ## 一、问题现象
 
@@ -145,15 +145,22 @@ out.a = 1.0
 
 因此 `glow03` 虽然一直在渲染，但丢掉了第二层噪声扰动导致的流动、扭曲和层次，只剩一层较平的灰度噪声滚动，看起来就像“少了一层水粒子”。
 
-### 6. 尚未完全确认的细节
+### 6. `in_TEXCOORD1.x` 的对应关系与结论
 
-`glow03` 的 shader 在片元里读取 `vs_TEXCOORD1.x = in_TEXCOORD1.x`。其渲染器自定义顶点流同时包含 `UV2` 和 `Custom1XYZW`，而 `CustomDataModule.enabled=false`。目前尚未通过 Unity 实测确认 `in_TEXCOORD1.x` 在该顶点流布局下究竟对应：
+`glow03` 的 shader 在片元里读取 `vs_TEXCOORD1.x = in_TEXCOORD1.x`。其渲染器自定义顶点流为
+`m_VertexStreams = [0, 1, 3, 4, 5, 34]`（Position / Normal / Color / UV / UV2 / Custom1XYZW）。
 
-- `UV2.x`（可能是非零值），还是
-- `Custom1XYZW.x`（此处应为 0），
-- 或是其他映射。
+按 Unity 顶点流打包规则（官方 Manual 的 Vertex Streams 示例：UV 与 UV2 共用
+`TEXCOORD0`，`UV` 在 `.xy`、`UV2` 在 `.zw`）：
 
-已启动过 Unity 探针准备验证顶点流布局与 `in_TEXCOORD1` 的对应关系，但探针任务被中止，尚未拿到结果。该值决定扰动的混合权重，实现引擎侧 shader 前需要补测。
+- 流 4 (`UV`, vec2) + 流 5 (`UV2`, vec2) → `in_TEXCOORD0.xy / .zw`；
+- 紧随其后的流 34 (`Custom1XYZW`, vec4) → `in_TEXCOORD1`。
+
+因此 `in_TEXCOORD1.x = Custom1.x = CustomDataModule.vector0_0`。`glow03` 的
+`CustomDataModule.enabled = false` 且残留 `vector0_0.scalar = 0`，故该权重为 **0**
+（`d = 0 × (in_TEXCOORD0 − noise) + noise = noise`）。引擎实现按
+`customData.enabled ? vector0_0 曲线 : 0` 逐粒子求值，不依赖 Unity 探针；
+`_regress/120_回归_raodong_add扰动着色.ts` 钉住了这一口径。
 
 ## 三、本次已完成的改动
 
@@ -170,26 +177,34 @@ out.a = 1.0
   - `profiles/overrides/Akaset_S4.json`：开启 `respectColorModuleEnabled`，避免 `glow02` 禁用 `ColorModule` 的残留 alpha 造成 1 秒一次频闪。
   - `tests/test_p1_decode.py`：增加材质 ST 解码与投影白名单单测。
 
-验证结果：
+验证结果（2026-12-20，本次修复后）：
 
-- `python -m unittest discover -s tools/asset_pipeline/tests -q`：**86 tests OK**
+- `python -m unittest discover -s tools/asset_pipeline/tests -t . -q`：**89 tests OK**
 - `npm run typecheck`：通过
+- `npm test`：构建成功，**51 个回归脚本全部通过**（含新增 `_regress/120_回归_raodong_add扰动着色.ts`）
+- `validate --project build/wallpapers/Akaset_S4 --json`：结构校验 0 errors
+- 浏览器（Chromium / SwiftShader）捕获 `glow03` 单独图层与整幅画面无 console/page error；开放水域高频细节标准差（旧 → 新）约 **2.91 → 3.87（+33%）**，对比图见 `work/raodong_before_after.jpg`（左：旧 `glow03`；中：新 `raodong_add`；右：游戏实机裁剪）
 
-## 四、仍待完成
+## 四、已完成项
 
-1. 在 `config.type.ts` 增加 `ParticleMeshConfig.raodong` 类型。
-2. 在 `index.ts` 加载可选 `raodong.textureFileName` 贴图。
-3. 在 `ParticleAnimator.ts` 实现 `raodong_add` 路径：
-   - `_Raodong_tex` 独立 UV 采样（含旋转、`_Rongdong_UV`、`_Raodong_tex_ST`）；
-   - 噪声 `.xy` 扰动主贴图 UV；
-   - 遮罩取 `.z` 蓝通道；
-   - 灰度点积与加色输出公式；
-   - 缺省无 `raodong` 时保持旧路径逐位不变。
-4. 用 Unity 探针确认 `in_TEXCOORD1.x` 的实际来源/数值（`UV2` vs `Custom1XYZW`）。
-5. 重新生成 `Akaset_S4` 配置与 `bundle.js`，在浏览器和游戏截图之间对比验证水流层次。
+1. `src/config.type.ts`：新增 `ParticleMeshConfig.raodong` 类型与逐字段说明（`uvScale/uvOffset/drift/strength/rotater/maskStrength/textureFileName`）。
+2. `src/index.ts`：粒子贴图加载列表加入可选 `raodong.textureFileName`，并作为第 6 个参数传入 `ParticleAnimator`；缺省与主贴图共用。
+3. `src/animator/ParticleAnimator.ts`：新增 `raodong_add` 渲染路径（仅 `blend === 'add'` 且存在 `raodong` 时编译）：
+   - 额外顶点流 `aRd = (baseUv, Custom1.x)`，`uTime = systemTime`；
+   - 顶点阶段计算噪声 UV：绕 `(0.5,0.5)` 旋转 + `_Rongdong_UV·t` + `in_TEXCOORD0`，再乘 `_Raodong_tex_ST.xy + .zw`；
+   - 片元阶段：采样 `uRdMap` `.xy` 扰动主贴图 UV（`mix(noise, base, weight) * _Dffuse_ST.xy * strength + vs4`），遮罩取 `.z` 蓝通道，`dot(tex.rgb*tex.a*_color.rgb*_color.a, vec3(0.3,0.59,0.11))` 后乘 `vs_COLOR0.rgb * vs_COLOR0.a`，alpha 恒 1；
+   - `_qiangdu` 由管线按 `SHADER_COLOR_SEMANTICS` 折进 `tint.rgb`，着色器不重复乘 `maskStrength`；
+   - 无 `raodong` / 非 add 时保持原 `UVliudong` 分支与旧顶点属性不变（逐位兼容）。
+4. `in_TEXCOORD1.x` 已按 Unity 顶点流打包规则确定为 `Custom1.x`，并按 `customData.enabled ? curve : 0` 在 `buildGeometry` 逐粒子写入 `aRd.z`。
+5. 批量生成脚本完善：
+   - `tools/asset_pipeline/validate/skeleton.py` 校验 `raodong.textureFileName` 资源存在；
+   - `tools/asset_pipeline/validate/golden.py` 资源对比清单纳入 `raodong.textureFileName`；
+   - `scripts/deployPages.ts` 展示页预取清单纳入 `raodong.textureFileName`；
+   - 用新解包缓存（`work/extracted/Akaset_S4/`）重新生成 `build/wallpapers/Akaset_S4/assets/config.json`（`glow03.raodong = {uvScale:[0.2,1.3], uvOffset:[0,0], drift:[0,-0.03], strength:0.1, rotater:0}`）与 `bundle.js`（与 `dist/bundle.js` MD5 一致）。
+6. 新增回归 `_regress/120_回归_raodong_add扰动着色.ts`：钉住旧工程零回归、`aRd` 顶点流、`customData` 权重、uniform 映射与片元公式。
 
 ## 五、结论
 
 - **粒子没有漏提取**：背景 prefab 的 11 个启用发射粒子全部在配置中，另有 3 个禁用容器系统本来就不发射。
 - **真正原因**：`glow03` 使用的 `FX_qqc/raodong_add` 需要第二层噪声扰动（`_Raodong_tex`）和独立的 UV/遮罩通道计算；旧引擎和旧管线只按普通加色粒子处理，导致水流的扭曲层次缺失。
-- 管线侧 `raodong` 参数解码已就绪，引擎侧 shader 复现与最终视觉验证是后续工作。
+- **修复完成**：引擎 `raodong_add` 着色路径与管线/校验/部署支持已补齐，`Akaset_S4` 已重新生成并通过全量回归与浏览器截图对比验证。

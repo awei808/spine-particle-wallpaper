@@ -2090,6 +2090,15 @@ const main = async () => {
         if (meshConfig.type === 'particle' && meshConfig.maskFileName) {
           texNames.push(meshConfig.maskFileName);
         }
+        // `FX_qqc/raodong_add` 的独立噪声贴图（`_Raodong_tex`）；与主贴图同一张时
+        // 管线省略 `raodong.textureFileName`，这里不重复加载。
+        if (
+          meshConfig.type === 'particle' &&
+          meshConfig.raodong &&
+          meshConfig.raodong.textureFileName
+        ) {
+          texNames.push(meshConfig.raodong.textureFileName);
+        }
         for (const texName of texNames) {
           if (!!threeAssetList[texName]) {
             // texture has been loaded, skip
@@ -2568,7 +2577,13 @@ const main = async () => {
               // ★ 只有轿厢组才传姿态模式；其余传 undefined（不干预）
               cabinGroups.indexOf(meshConfig.name) >= 0 ? cabinMode : undefined,
               // ★ 同理：只有轿厢组才补"图元自带倾角"，其余传 0（保持解包原样）
-              cabinGroups.indexOf(meshConfig.name) >= 0 ? cabinSpriteTiltDeg : 0
+              cabinGroups.indexOf(meshConfig.name) >= 0 ? cabinSpriteTiltDeg : 0,
+              // raodong_add 独立噪声贴图；缺省与主贴图共用同一张
+              meshConfig.raodong && meshConfig.raodong.textureFileName
+                ? (threeAssetList[
+                    meshConfig.raodong.textureFileName
+                  ] as THREE.Texture | null)
+                : null
             );
             particleAnimators.push(particleAnimator);
             // ★ `config.actionEffects` 按名字找实例 ⇒ 建索引（见 `particleByName` 的说明）

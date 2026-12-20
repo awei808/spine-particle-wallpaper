@@ -107,6 +107,12 @@ def validate_project(project_dir: Path | str, *, audio_resolved: bool | None = N
                     textures.add(fname)
                     if not (assets / fname).is_file():
                         missing_mesh_files.append(fname)
+            raodong = m.get("raodong") if isinstance(m.get("raodong"), dict) else {}
+            rd_tex = raodong.get("textureFileName") if raodong else None
+            if rd_tex:
+                textures.add(rd_tex)
+                if not (assets / rd_tex).is_file():
+                    missing_mesh_files.append(rd_tex)
     if missing_mesh_files:
         errors.append(f"missing mesh asset files: {sorted(set(missing_mesh_files))}")
     report["checks"]["mesh_files"] = {"missing": sorted(set(missing_mesh_files)), "skels": sorted(skels)}
