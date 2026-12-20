@@ -339,6 +339,14 @@ def _raodong_cfg(
         mask_strength = float(floats.get("_qiangdu", _shader_default_float(shader, "_qiangdu", 1.0)))
     except (TypeError, ValueError):
         mask_strength = 1.0
+    try:
+        quse = float(floats.get("_quse", _shader_default_float(shader, "_quse", 0.0)))
+    except (TypeError, ValueError):
+        quse = 0.0
+    try:
+        power = float(floats.get("_Power_i", _shader_default_float(shader, "_Power_i", 1.0)))
+    except (TypeError, ValueError):
+        power = 1.0
     rd_scale = rd_tex.get("scale") or [1.0, 1.0]
     rd_offset = rd_tex.get("offset") or [0.0, 0.0]
     out: dict[str, Any] = {
@@ -354,6 +362,8 @@ def _raodong_cfg(
         "strength": round(strength, 6),
         "rotater": round(rotater, 6),
         "mask_strength": round(mask_strength, 6),
+        "quse": round(quse, 6),
+        "power": round(power, 6),
     }
     return out
 

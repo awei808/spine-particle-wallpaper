@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import shutil
 from pathlib import Path
 from typing import Any
@@ -252,6 +253,8 @@ def _build_meshes(scene: dict[str, Any], profile: dict[str, Any] | None = None) 
             m["limitEdge"] = t["limitEdge"]
         if "spinDegPerSec" in t and abs(float(t["spinDegPerSec"])) > 1e-9:
             m["spinDegPerSec"] = float(t["spinDegPerSec"])
+        if t.get("slice"):
+            m["slice"] = t["slice"]
         meshes.append(m)
     for sp in scene.get("spines") or []:
         m = {
@@ -276,6 +279,12 @@ def _build_meshes(scene: dict[str, Any], profile: dict[str, Any] | None = None) 
         # pin `emitIsCharacter: false` to stay byte-identical.
         if bool(profile.get("emitIsCharacter", calib.get("emitIsCharacter", True))):
             m["isCharacter"] = bool(sp.get("is_main"))
+        if (
+            sp.get("sync_with_character")
+            and not sp.get("is_main")
+            and bool(profile.get("emitSyncWithCharacter", calib.get("emitSyncWithCharacter", True)))
+        ):
+            m["syncWithCharacter"] = True
         meshes.append(m)
     for pt in scene.get("particles") or []:
         meshes.append(_clean_particle_model(pt["model"]))
@@ -353,8 +362,69 @@ def build_config_document(
         cfg["actionEffects"] = scene["actionEffects"]
     cfg["meshes"] = _build_meshes(scene, profile)
 
+    width = float(canvas.get("width", 1700) or 1700)
+    height = float(canvas.get("height", 750) or 750)
+    # 字幕气泡锚点：优先用 profile 校准的 charAnchor/gameOffset；未提供时从背景
+    # prefab 的 `Point_Root/Cv_Point` 自动换算（2026-12-20）。旧模板默认走引擎内置
+    # 的 S9 常量，会让未校准皮肤（Colcher_S2）气泡横向偏移约 125 设计像素。
+    sub = cfg.get("subtitle")
+    cv = scene.get("cv_point")
+    if (
+        isinstance(sub, dict)
+        and isinstance(cv, dict)
+        and str(sub.get("position") or "game") == "game"
+        and "charAnchor" not in sub
+        and "gameOffset" not in sub
+        and isinstance(cv.get("x"), (int, float))
+        and isinstance(cv.get("y"), (int, float))
+    ):
+        sub["charAnchor"] = {
+            "u": round(0.5 + float(cv["x"]) / width, 6),
+            "v": round(0.5 + float(cv["y"]) / height, 6),
+        }
+        sub["gameOffset"] = {"x": 0, "y": 0}
+
     # touch: always design-pixel zones
     touch = dict(cfg.get("touch") or {})
+    hit_areas = scene.get("hit_areas") or []
+    if hit_areas and not config_override.get("touch"):
+        # 从游戏 `SoulSpineHitArea/Image`（RaycastTarget）换算设计画布坐标（原点左上）
+        zones: list[dict[str, Any]] = []
+        for i, ha in enumerate(hit_areas):
+            try:
+                w = float(ha.get("w", 0.0))
+                h = float(ha.get("h", 0.0))
+                cx = float(ha.get("cx", 0.0))
+                cy = float(ha.get("cy", 0.0))
+                deg = float(ha.get("zdeg", 0.0) or 0.0)
+            except (TypeError, ValueError):
+                continue
+            if w <= 0 or h <= 0:
+                continue
+            # 若有旋转，取旋转矩形的轴对齐包围盒
+            if abs(deg) > 1e-4:
+                rad = math.radians(deg)
+                c, s = abs(math.cos(rad)), abs(math.sin(rad))
+                bw = w * c + h * s
+                bh = w * s + h * c
+            else:
+                bw, bh = w, h
+            x = width / 2.0 + cx - bw / 2.0
+            y = height / 2.0 - cy - bh / 2.0
+            zones.append(
+                {
+                    "id": f"hit{i + 1}",
+                    "label": f"SoulSpineHitArea #{i + 1}",
+                    "design": {
+                        "x": round(x, 3),
+                        "y": round(y, 3),
+                        "w": round(bw, 3),
+                        "h": round(bh, 3),
+                    },
+                }
+            )
+        if zones:
+            touch = {"enabled": True, "showZones": False, "zones": zones}
     if not touch:
         touch = {
             "enabled": True,
@@ -363,7 +433,7 @@ def build_config_document(
                 {
                     "id": "hit1",
                     "label": "whole screen",
-                    "design": {"x": 0, "y": 0, "w": int(canvas.get("width", 1700)), "h": int(canvas.get("height", 750))},
+                    "design": {"x": 0, "y": 0, "w": int(width), "h": int(height)},
                 }
             ],
         }

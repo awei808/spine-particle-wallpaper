@@ -223,6 +223,12 @@ def _raodong_fields(mat: dict[str, Any]) -> dict[str, Any] | None:
     }
     if abs(mask_strength - 1.0) > 1e-9:
         out["maskStrength"] = round(mask_strength, 6)
+    quse = float(rd.get("quse", 0.0) or 0.0)
+    power = float(rd.get("power", 1.0) if rd.get("power") is not None else 1.0)
+    if abs(quse) > 1e-9:
+        out["quse"] = round(quse, 6)
+    if abs(power - 1.0) > 1e-9:
+        out["power"] = round(power, 6)
     if not rd.get("texture_is_main"):
         out["textureFileName"] = str(rd_tex.get("name") or "") + ".png"
     return out
@@ -933,18 +939,29 @@ def build_particle_model(
     # (Unity `Transform.rotation`): shape sampling and local-space velocities use
     # the full hierarchy rotation, so a tilted parent container must be included.
     # A pure Z rotation carries no x/y component -> `nodeRotZ` (world Z angle) is
-    # enough and `nodeQuat` is omitted (keeps calibrated golden configs unchanged).
+    # enough for in-plane shapes and `nodeQuat` is omitted (keeps calibrated
+    # golden configs unchanged).
+    #
+    # ⚠️ Cone / ConeVolume 的发射轴是本地 +Z：对单位/纯 Z 旋转节点，本地 +Z 在
+    # 屏幕平面上没有分量，Unity 投影后得到的是 XY 平面内 360° 径向的锥（Cone
+    # angle=90 时尤其明显）。如果省略 nodeQuat 走旧 2D 回退，引擎会把 `emitDir`
+    # 当作屏幕轴并把方位角压成 ±90° 两侧的一条线（Colcher_S2 动作蝴蝶横向飞）。
+    # 因此对这类 3D 轴向形状，纯 Z / 单位四元数也必须输出 nodeQuat。
     lq = tuple(float(v) for v in (raw.get("lq") or (0.0, 0.0, 0.0, 1.0)))
     wq_raw = raw.get("wq") if node_rotation != "local" else None
     wq = tuple(float(v) for v in wq_raw) if isinstance(wq_raw, (list, tuple)) and len(wq_raw) == 4 else lq
     world_zdeg = z_deg_of(wq)
+    has_xy_rot = abs(wq[0]) + abs(wq[1]) > 1e-4
+    cone_axis_3d = bool(shape.get("enabled", False)) and shape_type in (4, 7, 8, 9)
     node_quat = None
-    if abs(wq[0]) + abs(wq[1]) > 1e-4:
+    if has_xy_rot:
         node_quat = [round(wq[0], 9), round(wq[1], 9), round(wq[2], 9), round(wq[3], 9)]
         rad = math.radians(world_zdeg)
         emit_dir = [round(-math.sin(rad), 6), round(math.cos(rad), 6)]
     else:
         emit_dir = [0.0, 1.0]
+        if node_rotation != "local" and cone_axis_3d:
+            node_quat = [round(wq[0], 9), round(wq[1], 9), round(wq[2], 9), round(wq[3], 9)]
     node_rot_z = round(world_zdeg, 6)
 
     model: dict[str, Any] = {

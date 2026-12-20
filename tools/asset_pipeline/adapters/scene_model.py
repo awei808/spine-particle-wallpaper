@@ -57,7 +57,6 @@ _SKIP_IMAGE_NAMES = {
     "image_down",
     "image_left",
     "image_right",
-    "image_lift",
     "image_top",
     "image_bottom",
 }
@@ -599,6 +598,34 @@ def build_scene_model(
             model["crop"] = [int(round(float(v))) for v in sp["crop"]]
         if im.get("limit_edge") and include_limit:
             model["limitEdge"] = im["limit_edge"]
+        # Unity UI `Image.m_Type = 1 (Sliced)`：四角/四边固定、中间拉伸（2026-12-20）。
+        # 旧管线只导出 rect 尺寸、引擎整张 Plane 拉伸 ⇒ 例如 Colcher_S2 的
+        # Image_Up_Shadow（border [10,149,10,3]）渐变被纵向拉长、顶部明显变亮。
+        # border 顺序 = Sprite.m_Border (left, bottom, right, top)，单位=精灵像素；
+        # 九宫格切片不随 rect 大小缩放（只随 Image 节点世界缩放 wsx/wsy），世界单位再乘 s。
+        try:
+            border = im.get("border") or [0.0, 0.0, 0.0, 0.0]
+            if int(im.get("image_type", 0) or 0) == 1 and len(border) >= 4 and max(
+                float(v) for v in border[:4]
+            ) > 1e-9 and not sp.get("crop"):
+                wsx, wsy = im.get("wscale") or (1.0, 1.0)
+                mrect = sp.get("m_rect") or {}
+                mw = float(mrect.get("width", 0.0) or 0.0)
+                mh = float(mrect.get("height", 0.0) or 0.0)
+                if mw > 0.0 and mh > 0.0:
+                    bl, bb, br, bt = (float(v) for v in border[:4])
+                    model["slice"] = {
+                        "left": round(bl * abs(float(wsx)) * s, 4),
+                        "right": round(br * abs(float(wsx)) * s, 4),
+                        "bottom": round(bb * abs(float(wsy)) * s, 4),
+                        "top": round(bt * abs(float(wsy)) * s, 4),
+                        "uLeft": round(bl / mw, 6),
+                        "uRight": round(1.0 - br / mw, 6),
+                        "vBottom": round(bb / mh, 6),
+                        "vTop": round(1.0 - bt / mh, 6),
+                    }
+        except (TypeError, ValueError, IndexError):
+            pass
         spin = float(im.get("spin_deg_per_sec", 0.0) or 0.0)
         if abs(spin) > 1e-9:
             model["spinDegPerSec"] = round(spin, 6)
@@ -770,6 +797,7 @@ def build_scene_model(
 
     # ---------------- build final spines -------------------------------
     spines: list[dict[str, Any]] = []
+    required_action_anims = collect_animation_names(events_doc.get("events") or [])
     for entry in spine_entries:
         sp_raw = entry["raw"]
         skel_name = entry["skeleton_name"]
@@ -788,6 +816,14 @@ def build_scene_model(
         ui_per_spine = abs(float(sp_raw.get("wsx", 1.0))) * sda_scale * mult
         scale = ui_per_spine * s
         wx, wy, _ = project(float(sp_raw.get("ui_x", 0.0)), float(sp_raw.get("ui_y", 0.0)), z)
+        # 非主角骨架若自带与事件动作同名的全套动画（如 Colcher_S2 前景草），
+        # 游戏里会随角色动作同步切换；生成 `syncWithCharacter: true` 让引擎镜像动作。
+        sync_with_character = False
+        if not entry["is_main"] and required_action_anims:
+            _raw = skel_bytes_by_name.get(skel_name, b"")
+            sync_with_character = bool(_raw) and all(
+                animation_exists(_raw, str(n)) for n in required_action_anims
+            )
         spines.append(
             {
                 "skeletonFileName": skel_name,
@@ -796,6 +832,7 @@ def build_scene_model(
                 "scale": round(scale, 6),
                 "position": {"x": round(wx, 4), "y": round(wy, 4), "z": z},
                 "is_main": bool(entry["is_main"]),
+                "sync_with_character": sync_with_character,
                 "is_graphic": bool(sp_raw.get("is_graphic")),
                 "node": sp_raw.get("node_name"),
                 "path": sp_raw.get("path"),
@@ -1076,6 +1113,21 @@ def build_scene_model(
         store, profile, existing_textures, spine_candidates, warnings
     )
 
+    # 背景粒子节点重名（如 Colcher_S2 多个父节点下的 glow1/glow2）会让探针/档案
+    # 无法区分、`particleByName` 后者覆盖前者；给重复项加 _2/_3 后缀保证唯一。
+    _used_particle_names: set[str] = set()
+    for item in particle_models:
+        model = item.get("model") or {}
+        base = str(model.get("name") or "particle")
+        name = base
+        if name in _used_particle_names:
+            idx = 2
+            while f"{base}_{idx}" in _used_particle_names:
+                idx += 1
+            name = f"{base}_{idx}"
+            model["name"] = name
+        _used_particle_names.add(name)
+
     scene = {
         "schema": 1,
         "skin_key": selected.get("skin_key") or selected.get("slug"),
@@ -1101,6 +1153,8 @@ def build_scene_model(
         "particles": particle_models,
         "actionEffects": action_info.get("actionEffects") or [],
         "extra_textures": extra_textures,
+        "cv_point": raw_prefab.get("cv_point"),
+        "hit_areas": raw_prefab.get("hit_areas") or [],
         "events": events_doc,
         "bgm": bgm_info,
         "required_animations": collect_animation_names(events_doc.get("events") or []),

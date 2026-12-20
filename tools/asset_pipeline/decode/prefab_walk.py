@@ -16,13 +16,12 @@ from ..errors import PipelineError
 from .asset_refs import pptr_info, read_typetree, resolve_pptr, script_name
 from .bundle_store import BundleEnv, BundleStore
 
-SKIP_PATH_KEYWORDS = ("harmonious", "hitarea", "cv_point")
+SKIP_PATH_KEYWORDS = ("harmonious",)
 SKIP_BG_NAMES = {
     "image_up",
     "image_down",
     "image_left",
     "image_right",
-    "image_lift",
     "image_top",
     "image_bottom",
 }
@@ -34,7 +33,7 @@ def _limit_edge_of(name: str) -> str | None:
         return "top"
     if low in ("image_down", "image_bottom"):
         return "bottom"
-    if low in ("image_left", "image_lift"):
+    if low == "image_left":
         return "left"
     if low == "image_right":
         return "right"
@@ -136,6 +135,8 @@ class _WalkContext:
         self.point_root: dict[str, Any] | None = None
         self.spine_scale_local: tuple[float, float, float] | None = None
         self.entity_point_root: dict[str, Any] | None = None
+        self.cv_point: dict[str, Any] | None = None
+        self.hit_areas: list[dict[str, Any]] = []
         self.warnings: list[str] = []
         self._node_seq = 0
         self._image_seq = 0
@@ -164,8 +165,6 @@ class _WalkContext:
         cur_path = f"{path}/{name}" if path else name
         low_path = cur_path.lower()
         if any(k in low_path for k in SKIP_PATH_KEYWORDS):
-            return
-        if self.from_entity and ("hitarea" in low or "cv_point" in low):
             return
         rt_obj = None
         rt_kind = ""
@@ -310,9 +309,45 @@ class _WalkContext:
                 "order": node_order if node_order is not None else 3,
             }
 
+        # --- subtitle anchor / click hit area ---------------------------------
+        # 背景 prefab 的 `Point_Root/Cv_Point` 是游戏对话气泡锚点（2026-12-20）：
+        # 以前被 SKIP_PATH_KEYWORDS 跳过 ⇒ 未校准皮肤只能用模板默认（S9 的锚点），
+        # 字幕气泡横向偏出。记录它在 prefab 根坐标系中的位置供 projector 换算。
+        if name.lower() == "cv_point" and not self.from_entity and effective_active:
+            self.cv_point = {
+                "node": name,
+                "path": cur_path,
+                "x": round(wx, 4),
+                "y": round(wy, 4),
+            }
+        is_hit_path = "hitarea" in low_path
+        if is_hit_path and effective_active:
+            # `SoulSpineHitArea/Image` 是透明 RaycastTarget：记录命中矩形（中心 + 世界尺寸）。
+            for ctn, co, ctt, sn in comps:
+                if ctn != "MonoBehaviour":
+                    continue
+                if not ctt.get("m_RaycastTarget") or not is_rect or rect_w <= 0 or rect_h <= 0:
+                    continue
+                col = ctt.get("m_Color") or {}
+                self.hit_areas.append(
+                    {
+                        "node": name,
+                        "path": cur_path,
+                        "cx": round(img_cx, 4),
+                        "cy": round(img_cy, 4),
+                        "w": round(rect_w * abs(wsx), 4),
+                        "h": round(rect_h * abs(wsy), 4),
+                        "zdeg": round(zdeg, 4),
+                        "color_alpha": float(col.get("a", 1.0)),
+                    }
+                )
+
         # --- components ----------------------------------------------------
         node_has_spine = False
         for ctn, co, ctt, sn in comps:
+            if is_hit_path:
+                # 命中区下的透明 Image 不是绘制层；已经记录为 hit_area
+                continue
             if not effective_active:
                 # Still record inactive Image nodes so a profile can opt in;
                 # all other components are ignored.
@@ -835,6 +870,7 @@ def walk_prefab_scene(
             for pt in ent_ctx.particles:
                 pt["from_entity"] = True
                 ctx.particles.append(pt)
+            ctx.hit_areas.extend(ent_ctx.hit_areas)
             # Action-FX spawn anchor ("Point_Root" inside the SoulAction entity).
             # Captured even when the node is INACTIVE: the game only activates it
             # while an effect is instantiated, but its transform is what the FX
@@ -869,6 +905,8 @@ def walk_prefab_scene(
         "order_nodes": ctx.ordered_objects,
         "point_root": point_root,
         "entity_point_root": ctx.entity_point_root,
+        "cv_point": ctx.cv_point,
+        "hit_areas": ctx.hit_areas,
         "spine_scale_local": list(spine_scale),
         "warnings": ctx.warnings,
     }
