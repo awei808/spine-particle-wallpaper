@@ -897,6 +897,14 @@ const main = async () => {
    */
   let idleSequence: IdleSequenceController | null = null;
   /**
+   * **待机锁定闸门**（`__WB_DIALOGUE__.lockIdle()`，缩略图截图用，2026-12-20）。
+   *
+   * 一旦置 true：所有自动/手动事件入口直接拒绝（`resolveEvent` → null，
+   * `triggerManual` → false），定时器已清、当前动作已取消、角色骨架被拉回常驻动画。
+   * 一次性：当前页面不再自动解锁（重新加载即可恢复）。
+   */
+  let idleLocked = false;
+  /**
    * ★ 页面级生命周期清理句柄（2026-12-18 审查补充）：
    * `startAutoPlay()` 注册的启动问候定时器、待机 `setInterval`、visibility/focus
    * 监听与暂停订阅的退订函数都存这里，由 `pagehide` 的 `disposeAll()` 统一释放；
@@ -1492,12 +1500,16 @@ const main = async () => {
     channel: TriggerChannel,
     kinds: readonly TriggerEventKind[],
     ctx: ResolveContext = {}
-  ): DialogueEntry | null =>
-    resolveEventFrom(
+  ): DialogueEntry | null => {
+    if (idleLocked) {
+      return null;
+    }
+    return resolveEventFrom(
       phasedDialogues,
       { channel, kinds, ctx, unplayable, log: eventLog },
       eventRandom
     );
+  };
 
   /**
    * 取条 → 抽变体 → 真播。**三个通道共用**。
@@ -1594,7 +1606,7 @@ const main = async () => {
     key: EventKeyInput,
     source: 'touch' | 'greet' | 'standby' = 'touch'
   ): boolean => {
-    if (!touchController) {
+    if (!touchController || idleLocked) {
       return false;
     }
     /**
@@ -2674,6 +2686,38 @@ const main = async () => {
             text: it.text,
           })),
         isBusy: () => (touchController ? touchController.isBusy() : false),
+        /**
+         * **强制锁定为待机动作**（缩略图截图 / 验证用，2026-12-20）。
+         *
+         * 依次：置锁定闸门 → 清掉启动问候/待机定时器 → 取消当前动作与排队
+         * （`touchController.reset()`）→ 销毁常驻序列（`idleSequence`，否则它会继续
+         * 占住 track 0）→ 每个骨架 `forceIdle()`（清空全部轨道、复位 setup pose、
+         * 从 0 秒重新循环自己的常驻动画）。
+         *
+         * 锁定后本页不再响应任何自动/手动事件（一次性，重新加载恢复）。
+         * 截图脚本应在 `__WB_DIALOGUE__` 就绪后立刻调用，再等画面稳定后截图。
+         *
+         * @returns 所有骨架是否都成功切回常驻动画
+         */
+        lockIdle: () => {
+          idleLocked = true;
+          if (bootGreetTimer) {
+            window.clearTimeout(bootGreetTimer);
+            bootGreetTimer = 0;
+          }
+          if (standbyTimer) {
+            window.clearInterval(standbyTimer);
+            standbyTimer = 0;
+          }
+          touchController?.reset();
+          idleSequence?.dispose();
+          idleSequence = null;
+          voiceBubble?.reset();
+          const ok = spineAnimators
+            .map((animator) => animator.forceIdle())
+            .every(Boolean);
+          return idleLocked && ok;
+        },
         /**
          * **事件表快照**（只读）—— 归一 + 覆盖层之后的真相。
          *

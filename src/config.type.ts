@@ -208,6 +208,9 @@ export type Configs = {
    * 自由取景选择器的**最大画幅缩略图**（`assets/` 下的文件名，如 `Asuna_S9_Scene.png`）。
    * 应是一张按最大画幅完整渲染/合成的图片（S9 为 1700×1558）；面板把它铺在
    * 「画面调整 → 位置大小选择」的预览 map 底层，供用户对着画面选区域。
+   * **必须截在待机动作（idle）上**：截到问候/触摸等动作中途的姿势会让缩略图与
+   * 实际壁纸（待机）对不准 —— 截图前要强制调用 `__WB_DIALOGUE__.lockIdle()`；
+   * 生成脚本见 `tools/make_frame_thumbs.py`。
    * 缺省 / 文件不存在 ⇒ 预览 map 保持原渐变底色。
    */
   frameThumbnail?: string;

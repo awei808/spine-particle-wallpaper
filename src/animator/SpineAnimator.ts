@@ -34,6 +34,12 @@ export class SpineAnimator {
   private readonly meshGeometry: THREE.BufferGeometry;
   private readonly meshMaterial: THREE.MeshBasicMaterial;
   private disposed = false;
+  /**
+   * 当前常驻动画名（track 0）。构造时取 `meshConfig.animationName`，动作族换名时由
+   * `setIdleAnimation` 同步 —— `forceIdle` 要用它把角色拉回正确的常驻动画
+   * （誓约后是 `idle_marry`，不能笼统写死 `"idle"`）。
+   */
+  private idleAnimationName: string;
 
   /**
    * document 级 mousedown / mouseup 监听（审查 P2：每实例挂 2 个、此前没有 dispose）。
@@ -156,6 +162,7 @@ export class SpineAnimator {
     );
 
     // set default animation on track 0
+    this.idleAnimationName = meshConfig.animationName;
     this.skeletonMesh.state.setAnimation(0, meshConfig.animationName, true);
 
     // if the animation contains a cursor follow config, by default load the cursor follow animation
@@ -233,6 +240,28 @@ export class SpineAnimator {
       return false;
     }
     state.setAnimation(0, name, true);
+    this.idleAnimationName = name;
+    return true;
+  };
+
+  /**
+   * **强制回到常驻动画并清空所有轨道**（缩略图截图 / 验证用，2026-12-20）。
+   *
+   * 与 `setIdleAnimation` 的区别：那个只换 track 0 的名字，其余轨道（问候/触摸的
+   * 覆盖动作、排队项）原样保留；这里把它们全部清掉、复位 setup pose，再从 0 秒
+   * 重新循环常驻动画 —— 确保截图拿到的是纯待机画面，而不是动作中途的姿势。
+   *
+   * @returns 是否成功切回（`false` = 骨架里找不到记录下来的常驻动画名）
+   */
+  public forceIdle = (): boolean => {
+    const mesh = this.skeletonMesh;
+    const state = mesh?.state;
+    if (!state?.data?.skeletonData?.findAnimation(this.idleAnimationName)) {
+      return false;
+    }
+    state.clearTracks();
+    mesh.skeleton?.setToSetupPose();
+    state.setAnimation(0, this.idleAnimationName, true);
     return true;
   };
 
