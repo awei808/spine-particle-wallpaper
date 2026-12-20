@@ -8,7 +8,8 @@ Web 壁纸工程（`config.json` + `events.jsonc` + assets）」整理成可重�
 当前进度：**P0 完成；P1 S9 端到端闭环已跑通（2026-12-19）；P2 S6/S8 批量生成已跑通（2026-12-19）；
 已解包资源缓存（`unpack` → `work/extracted/<slug>/`）已接入（2026-12-20）**。
 - 已实现命令：`doctor` / `restore`（dry-run 默认，`--apply` 才写且强制 MD5） / `index`（sqlite）/
-  `catalog` / `plan` / **`extract`** / **`project`** / **`validate`** / **`unpack`** / **`batch`**。
+  `catalog` / `plan` / **`extract`** / **`project`** / **`validate`** / **`unpack`** / **`batch`** /
+  **`festival-unpack`**（按角色解包节日特殊语音）。
 - 一次 `unpack` 把选中的皮肤从源 AB 解成 `work/extracted/<slug>/`（`scene.json` + `assets/` +
   `manifest.json`）；之后 `project` / `batch` 直接复制已解出的贴图/骨架/音频并重建
   `config.json` / `events.jsonc`，**不再打开 AssetBundle / LuaJIT / assetMap，也不再要求 `--root`**。
@@ -53,6 +54,8 @@ tools/asset_pipeline/
   adapters/
     jsonc.py                   # JSONC 解析（供 overrides/事件参考）
     events_builder.py          # controlId → actions → CV/Sound/I18N → events.jsonc；custom 事件合并；P2 婚皮/动作族/phaseAnimations/标签覆盖
+    festival.py                # 角色级节日特殊语音（情人节/七夕/春节/圣诞问候）：Sound/CV/I18N 发现 → work/festival-voices/<角色>/ 缓存
+                               # （manifest.json + voice/*.ogg）；project/batch 合并 4 条 festival 事件并补 copy OGG
     action_effects.py          # P2 CfgSoulSpineActionTable EffectId/MarryEffectId → EffectEntity prefab → actionEffects + 粒子组
     scene_model.py             # 规范化中间模型（design 几何/z 全序/事件/BGM/actionEffects/pointer 贴图/warnings/unsupported）
     we_projector.py            # scene_model → config.json + assets/* + events.jsonc（含框架 UI skin 与 pointerTrail 来源清单）
@@ -76,7 +79,7 @@ tools/asset_pipeline/
 
 输出目录约定（均已 gitignore）：`work/asset-cache/`（`index.sqlite`、`catalog.json`、
 `cab_map.json`）、`work/plans/`、`work/raw/`、`work/extracted/`（解包后的源资源缓存，见下节）、
-`work/unpack-state/`、`work/batch-state/`、`build/wallpapers/`。
+`work/unpack-state/`、`work/batch-state/`、`build/wallpapers/`、`work/festival-voices/`（角色级节日语音缓存，gitignore）。
 
 ## 一次解包、反复组装（`work/extracted/`）
 
@@ -141,6 +144,10 @@ npx ts-node --transpile-only scripts/validateEvents.ts build/wallpapers/Asuna_S9
 npx ts-node --transpile-only scripts/voiceManifest.ts \
   build/wallpapers/Asuna_S9/assets/voice build/wallpapers/Asuna_S9/assets/config.json
 
+# 按角色批量解包节日特殊语音到 work/festival-voices/<角色>/（4 条问候：Valentine/Qixi/SpringFestival/Christmas）
+python tools/asset_pipeline/cli.py festival-unpack --catalog work/asset-cache/catalog.json \
+  --root "<Android>" --ffmpeg "<ffmpeg.exe>" --continue-on-error --out work/festival-voices
+
 # 一次解包到 work/extracted/<slug>/（scene.json + assets + manifest）；之后可离线组装
 python tools/asset_pipeline/cli.py unpack --catalog work/asset-cache/catalog.json \
   --only "星见亚砂/盛夏游乐场" --workers 1 --continue-on-error \
@@ -187,12 +194,22 @@ python tools/asset_pipeline/tests/report_golden.py --project build/wallpapers/Fr
   加 `--assets-out <dir>` 时同时导出贴图/`.skel`/`.atlas`/PMA Spine 图/粒子贴图/voice/bgm
   （`--ffmpeg`/`SOULTIDE_FFMPEG`，`--no-audio` 跳过音频），供 `unpack` 使用。
   仅支持 `runtime: spine`；Live2D 返回明确错误。
+- `festival-unpack`：读 `Sound`/`CV` CSV + Lua I18N，按 `CV/<Char>/<Char>_<Holiday>_Greet.ogg`
+  发现全部角色（54 个），逐角色解包到 `work/festival-voices/<Char>/`（`manifest.json` +
+  `voice/*.ogg`），缓存校验源文件 size/mtime，`--force` 重解，状态写
+  `work/unpack-state/festival-<Char>.json`。`--only` 支持角色名/英文名/slug。
 - `unpack`：按 catalog 批量调用 `extract --assets-out` 生成 `work/extracted/<slug>/`；先校验缓存，
   有效则 `cached` 跳过，`--force` 强制重解；状态写 `work/unpack-state/<slug>.json`。
+  `extract` 也会顺带确保该角色节日语音缓存存在（`--no-festival` / `--no-audio` 跳过）。
 - `project`：`--raw` 指向 `work/extracted/<slug>/scene.json`（同级有 `manifest.json` + `assets/`）
   时直接复制解包资源并重建配置，**不碰源 AB、不需要 `--root`**；否则仍按旧路径从 raw 读取 AB
   导出贴图/`.skel`/`.atlas`/PMA Spine 图/粒子贴图/voice/bgm。生成 `assets/config.json` +
   `assets/events.jsonc` + 可选 `--shell-from` 引擎壳。
+  **节日特殊语音**：按角色从 `work/festival-voices/<角色>/` 注入情人节/七夕/春节/圣诞 4 条问候事件
+  （`phase: "festival"`、每日配额、角色专属文本/语音），并复制对应 OGG 到 `assets/voice/`；
+  若 override/custom 事件已引用同一节日语音（S9/S8/S6 golden）则保持原条目不动；缺失缓存且
+  有 `--root` 时会自动解包该角色缓存。`--festival-dir` 可换缓存目录，`--no-festival` 关闭。
+  `--no-audio` / `unpack --skip-audio` 时只写事件不复制音频（沿用 audio_resolved=false 口径）。
 - `validate`：结构校验（文件存在、骨架动画名、voice/bgm、事件非空）+ 可选 golden 对比 +
   可选 `--ts`（`validateEvents --strict` / `voiceManifest`）。报告默认写 `<project>/validation_report.json`。
 - `batch`：按 catalog 去重（同 slug 优先 spine），每个目标先查 `work/extracted/<slug>/`：
@@ -453,7 +470,7 @@ S9 产物：`build/wallpapers/Asuna_S9/`（含 `assets/`、`project_manifest.jso
 ## 验证命令
 
 ```bash
-python -m unittest discover -s tools/asset_pipeline/tests -t . -v   # 离线单测（73 项，合成 fixture）
+python -m unittest discover -s tools/asset_pipeline/tests -t . -v   # 离线单测（99 项，合成 fixture）
 python tools/asset_pipeline/tests/smoke_real_sources.py --root "<Android>"  # P0 真实只读 smoke
 npm run typecheck                                                   # TS 类型检查
 ```

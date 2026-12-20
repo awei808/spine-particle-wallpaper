@@ -15,6 +15,7 @@ from ..decode.asset_refs import read_typetree
 from ..decode.bundle_store import BundleStore
 from ..decode.spine_unit import extract_spine_unit
 from ..errors import DependencyError, PipelineError
+from . import festival as festival_mod
 from .events_builder import write_events_jsonc
 
 PARTICLE_CONFIG_KEYS = [
@@ -643,6 +644,7 @@ def project_scene(
     repo_root: Path | str | None = None,
     extracted_assets: Path | str | None = None,
     extracted_manifest: dict[str, Any] | None = None,
+    festival_manifest: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     out_dir = Path(out_dir)
     assets_dir = out_dir / "assets"
@@ -650,7 +652,7 @@ def project_scene(
     warnings: list[str] = list(scene.get("warnings") or [])
 
     cfg, events_doc = build_config_document(scene, profile, warnings)
-    events = events_doc.get("events") or []
+    events = list(events_doc.get("events") or [])
 
     if extracted_assets is not None:
         src_assets = Path(extracted_assets)
@@ -681,6 +683,23 @@ def project_scene(
         exported = asset_result["exported"]
         audio_resolved = bool(asset_result["audio_resolved"])
         warnings.extend(asset_result["warnings"])
+
+    # Per-character festival greetings: merge the four holiday events and copy
+    # their cached OGGs unless an existing custom event already covers the
+    # holiday (the calibrated S9/S8/S6 wallpapers stay unchanged).
+    if festival_manifest is not None:
+        festival_ok = festival_mod.apply_festival_voices(
+            cfg,
+            events,
+            festival_manifest,
+            assets_dir=assets_dir,
+            resolve_audio=resolve_audio,
+            exported=exported,
+            warnings=warnings,
+        )
+        if not festival_ok:
+            audio_resolved = False
+    events_doc["events"] = events
 
     # ---------------- write config/events ----------------------------
     config_path = assets_dir / "config.json"

@@ -69,6 +69,12 @@ def find_audio_clip(store: BundleStore, audio_map: dict[str, str], file_name: st
 
 
 def read_clip_wav_bytes(clip_obj: Any) -> bytes:
+    wav, _duration = read_clip_wav_and_duration(clip_obj)
+    return wav
+
+
+def read_clip_wav_and_duration(clip_obj: Any) -> tuple[bytes, float]:
+    """Decode an AudioClip to WAV bytes together with its duration (seconds)."""
     try:
         clip = clip_obj.read()
         samples = clip.samples
@@ -77,7 +83,14 @@ def read_clip_wav_bytes(clip_obj: Any) -> bytes:
     if not samples:
         raise PipelineError("AudioClip produced no samples")
     _, wav = next(iter(samples.items()))
-    return bytes(wav)
+    duration = 0.0
+    try:
+        raw_len = getattr(clip, "m_Length", None)
+        if raw_len is not None:
+            duration = float(raw_len)
+    except Exception:
+        duration = 0.0
+    return bytes(wav), max(0.0, duration)
 
 
 def transcode_wav_to_ogg(wav_bytes: bytes, out_path: Path, ffmpeg_exe: str, quality: float = 5.0) -> None:

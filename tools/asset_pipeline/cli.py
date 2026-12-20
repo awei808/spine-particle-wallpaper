@@ -63,6 +63,7 @@ from tools.asset_pipeline.sources.resource_root import (
     restore_plan,
 )
 
+from tools.asset_pipeline.adapters import festival as festival_mod
 from tools.asset_pipeline.adapters.events_builder import build_events
 from tools.asset_pipeline.adapters.scene_model import (
     _candidates_for,
@@ -74,6 +75,7 @@ from tools.asset_pipeline.adapters.we_projector import (
     export_scene_assets,
     project_scene,
 )
+from tools.asset_pipeline.decode import audio as audio_mod
 from tools.asset_pipeline.decode.bundle_store import BundleStore
 from tools.asset_pipeline.decode.prefab_walk import walk_prefab_scene
 from tools.asset_pipeline.extracted import (
@@ -97,6 +99,7 @@ DEFAULT_WORK_DIR = REPO_ROOT / "work"
 DEFAULT_INDEX_OUT = DEFAULT_WORK_DIR / "asset-cache" / "index.sqlite"
 DEFAULT_CATALOG_OUT = DEFAULT_WORK_DIR / "asset-cache" / "catalog.json"
 DEFAULT_EXTRACTED_DIR = DEFAULT_WORK_DIR / "extracted"
+DEFAULT_FESTIVAL_DIR = DEFAULT_WORK_DIR / "festival-voices"
 LUA_AB_REL = Path("16_luaab/luajit/luajit_base.ab.x64")
 ASSET_MAP_REL = Path("assetMap.clv")
 ENV_ROOT = "SOULTIDE_RESOURCE_ROOT"
@@ -779,6 +782,11 @@ def _skin_slug(selected: dict) -> str:
     return str(selected.get("slug") or selected.get("skin_key") or "skin")
 
 
+def _resolve_festival_dir(args: argparse.Namespace) -> Path:
+    raw = getattr(args, "festival_dir", None)
+    return Path(raw).expanduser() if raw else DEFAULT_FESTIVAL_DIR
+
+
 def _source_fingerprints(
     root: Path,
     store: BundleStore | None,
@@ -842,6 +850,24 @@ def cmd_extract(args: argparse.Namespace) -> int:
             profile,
             base_dir=REPO_ROOT,
         )
+        if not getattr(args, "no_festival", False) and not getattr(args, "no_audio", False):
+            try:
+                festival_mod.ensure_festival_manifest(
+                    selected,
+                    _resolve_festival_dir(args),
+                    root=root,
+                    catalog=catalog,
+                    repo=repo,
+                    store=store,
+                    asset_map_path=asset_map,
+                    ffmpeg_exe=_ffmpeg_exe(args),
+                    lua_ab=lua_ab,
+                    require_audio=True,
+                )
+            except Exception as exc:
+                scene.setdefault("warnings", []).append(
+                    f"festival voice cache ensure failed: {type(exc).__name__}: {exc}"
+                )
         assets_out_raw = getattr(args, "assets_out", None)
         if assets_out_raw:
             assets_path = Path(assets_out_raw).expanduser()
@@ -935,6 +961,63 @@ def cmd_extract(args: argparse.Namespace) -> int:
     return 0
 
 
+def _resolve_project_festival(
+    args: argparse.Namespace,
+    selected: dict,
+    raw_doc: dict,
+    *,
+    resolve_audio: bool,
+) -> tuple[Optional[dict], Optional[str]]:
+    """Find (or unpack when --root is available) this character's festival cache."""
+    if getattr(args, "no_festival", False):
+        return None, None
+    festival_dir = _resolve_festival_dir(args)
+    label = selected.get("english_name") or selected.get("soul_name") or selected.get("slug")
+    manifest = festival_mod.find_festival_manifest_for_selected(selected, festival_dir)
+    root_raw = (
+        getattr(args, "root", None)
+        or os.environ.get(ENV_ROOT)
+        or raw_doc.get("resource_root")
+    )
+    root_path = Path(root_raw) if root_raw and Path(root_raw).is_dir() else None
+    reason = "cache missing"
+    if manifest is not None:
+        ok, reason = festival_mod.validate_festival_package(
+            manifest.get("_package_dir") or "",
+            root=root_path,
+            require_audio=resolve_audio,
+        )
+        if ok or not resolve_audio:
+            return manifest, None
+    if root_path is None or not resolve_audio:
+        if manifest is not None:
+            return None, f"festival voice cache invalid for {label} ({reason}); run festival-unpack --force"
+        return None, f"festival voice cache missing for {label}; run festival-unpack"
+    catalog = None
+    cat_raw = raw_doc.get("catalog")
+    if cat_raw and Path(cat_raw).is_file():
+        try:
+            catalog = _load_json_file(Path(cat_raw), "catalog")
+        except Exception:
+            catalog = None
+    try:
+        manifest2, _status = festival_mod.ensure_festival_manifest(
+            selected,
+            festival_dir,
+            root=root_path,
+            catalog=catalog,
+            ffmpeg_exe=_ffmpeg_exe(args),
+            lua_ab=_resolve_lua_ab(root_path, args),
+            asset_map_path=_resolve_asset_map(root_path, args),
+            require_audio=resolve_audio,
+        )
+    except Exception as exc:
+        return manifest, f"festival voice unpack failed for {label}: {type(exc).__name__}: {exc}"
+    if manifest2 is not None:
+        return manifest2, None
+    return manifest, f"festival voices unavailable for {label} ({reason})"
+
+
 def cmd_project(args: argparse.Namespace) -> int:
     raw_path = Path(args.raw).expanduser()
     raw_doc = _load_json_file(raw_path, "raw")
@@ -950,6 +1033,13 @@ def cmd_project(args: argparse.Namespace) -> int:
     if not profile.get("_override_path") and isinstance(raw_doc.get("profile"), dict):
         profile = raw_doc["profile"]
     out = Path(args.out).expanduser() if args.out else (REPO_ROOT / "build" / "wallpapers" / slug)
+    resolve_audio_flag = not bool(getattr(args, "no_audio", False))
+    festival_manifest, festival_warning = _resolve_project_festival(
+        args, selected, raw_doc, resolve_audio=resolve_audio_flag
+    )
+    if festival_warning:
+        scene = dict(scene)
+        scene["warnings"] = list(scene.get("warnings") or []) + [festival_warning]
 
     # A scene.json inside an extracted package (sibling manifest + assets/)
     # is assembled purely from the cached decoded resources; no AB / Lua / root
@@ -984,10 +1074,11 @@ def cmd_project(args: argparse.Namespace) -> int:
             asset_map_path=None,
             ffmpeg_exe=_ffmpeg_exe(args),
             shell_from=getattr(args, "shell_from", None),
-            resolve_audio=not bool(getattr(args, "no_audio", False)),
+            resolve_audio=resolve_audio_flag,
             repo_root=REPO_ROOT,
             extracted_assets=raw_path.parent / ASSETS_DIRNAME,
             extracted_manifest=pkg_manifest,
+            festival_manifest=festival_manifest,
         )
     else:
         root_raw = getattr(args, "root", None) or os.environ.get(ENV_ROOT) or raw_doc.get("resource_root")
@@ -1005,8 +1096,9 @@ def cmd_project(args: argparse.Namespace) -> int:
                 asset_map_path=asset_map,
                 ffmpeg_exe=_ffmpeg_exe(args),
                 shell_from=getattr(args, "shell_from", None),
-                resolve_audio=not bool(getattr(args, "no_audio", False)),
+                resolve_audio=resolve_audio_flag,
                 repo_root=REPO_ROOT,
+                festival_manifest=festival_manifest,
             )
         finally:
             store.save_cab_cache()
@@ -1321,6 +1413,10 @@ def _unpack_target(
         cmd += ["--ffmpeg", ff]
     if getattr(args, "skip_audio", False):
         cmd += ["--no-audio"]
+    if getattr(args, "festival_dir", None):
+        cmd += ["--festival-dir", str(args.festival_dir)]
+    if getattr(args, "no_festival", False):
+        cmd += ["--no-festival"]
     cmd += ["--json"]
 
     env = os.environ.copy()
@@ -1518,6 +1614,10 @@ def _run_batch_target(
         cmd += ["--no-audio"]
     if getattr(args, "shell_from", None):
         cmd += ["--shell-from", str(args.shell_from)]
+    if getattr(args, "festival_dir", None):
+        cmd += ["--festival-dir", str(args.festival_dir)]
+    if getattr(args, "no_festival", False):
+        cmd += ["--no-festival"]
     ok = run_stage("project", cmd)
     if ok:
         cmd = base + ["validate", "--project", str(out_dir), "--json"]
@@ -1751,6 +1851,148 @@ def cmd_unpack(args: argparse.Namespace) -> int:
 
 
 
+def cmd_festival_unpack(args: argparse.Namespace) -> int:
+    """Pre-extract per-character festival greeting voices into the cache."""
+    catalog_path = Path(args.catalog).expanduser() if args.catalog else DEFAULT_CATALOG_OUT
+    catalog = _load_json_file(catalog_path, "catalog")
+    root = _require_root(args)
+    if not root.is_dir():
+        raise PipelineError(f"资源目录不存在: {root}")
+    repo = _make_repo(root, args)
+    asset_map = _resolve_asset_map(root, args)
+    lua_ab = _resolve_lua_ab(root, args)
+    out_root = Path(args.out).expanduser() if args.out else DEFAULT_FESTIVAL_DIR
+    out_root.mkdir(parents=True, exist_ok=True)
+    state_dir = (
+        Path(args.state_dir).expanduser()
+        if getattr(args, "state_dir", None)
+        else (DEFAULT_WORK_DIR / "unpack-state")
+    )
+    state_dir.mkdir(parents=True, exist_ok=True)
+    force = bool(getattr(args, "force", False))
+    continue_on_error = bool(getattr(args, "continue_on_error", False))
+
+    try:
+        chars = festival_mod.discover_festival_characters(root, repo, catalog)
+    except Exception as exc:
+        raise PipelineError(
+            f"festival character discovery failed: {type(exc).__name__}: {exc}"
+        ) from exc
+    targets = festival_mod.filter_festival_characters(chars, catalog, getattr(args, "only", None))
+    if not targets:
+        raise PipelineError(
+            f"catalog/资源中没有匹配的节日语音角色（only={getattr(args, 'only', None)!r}）"
+        )
+
+    audio_map = audio_mod.build_audio_map(asset_map) if asset_map.is_file() else {}
+    store = _make_store(root)
+    results: list[dict] = []
+    try:
+        for char in targets:
+            char_key = str(char.get("char_key") or "")
+            started = datetime.now(timezone.utc).isoformat(timespec="seconds")
+            state: dict = {
+                "schema": 1,
+                "kind": "festival",
+                "char_key": char_key,
+                "display_names": char.get("display_names") or [],
+                "soul_ids": char.get("soul_ids") or [],
+                "status": "running",
+                "started_at": started,
+            }
+            if not force:
+                ok, reason = festival_mod.validate_festival_package(
+                    out_root / char_key, root=root, require_audio=True
+                )
+                if ok:
+                    cached_manifest = festival_mod.load_festival_manifest(out_root / char_key) or {}
+                    state["status"] = "cached"
+                    state["out"] = str(out_root / char_key)
+                    state["audio_resolved"] = bool(cached_manifest.get("audio_resolved"))
+                    state["finished_at"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
+                    write_json_atomic(state_dir / f"festival-{char_key}.json", state)
+                    results.append(state)
+                    continue
+                state["invalid_reason"] = reason
+            try:
+                manifest = festival_mod.extract_festival_character(
+                    char,
+                    root=root,
+                    asset_map_path=asset_map if asset_map.is_file() else None,
+                    ffmpeg_exe=_ffmpeg_exe(args),
+                    out_root=out_root,
+                    store=store,
+                    audio_map=audio_map,
+                    lua_ab=lua_ab,
+                    tables_ab=root / festival_mod.TABLES_AB_REL,
+                )
+                state["out"] = str(out_root / char_key)
+                state["audio_resolved"] = bool(manifest.get("audio_resolved"))
+                state["voices"] = [
+                    {
+                        "holiday": v.get("holiday"),
+                        "file": v.get("basename"),
+                        "text_time": v.get("text_time"),
+                        "bytes": v.get("bytes"),
+                    }
+                    for v in manifest.get("voices") or []
+                    if isinstance(v, dict)
+                ]
+                if manifest.get("audio_resolved"):
+                    state["status"] = "ok"
+                else:
+                    state["status"] = "failed"
+                    skipped = manifest.get("skipped_audio") or []
+                    state["error"] = f"audio not resolved ({len(skipped)} clip(s) skipped)"
+                    state["skipped_audio"] = skipped
+            except Exception as exc:
+                state["status"] = "failed"
+                state["error"] = f"{type(exc).__name__}: {exc}"
+            state["finished_at"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
+            write_json_atomic(state_dir / f"festival-{char_key}.json", state)
+            results.append(state)
+            if state["status"] == "failed" and not continue_on_error:
+                break
+        store.save_cab_cache()
+    finally:
+        store.close()
+
+    summary = {
+        "catalog": str(catalog_path),
+        "out": str(out_root),
+        "state_dir": str(state_dir),
+        "targets": len(targets),
+        "ok": sum(1 for r in results if r.get("status") == "ok"),
+        "cached": sum(1 for r in results if r.get("status") == "cached"),
+        "failed": sum(1 for r in results if r.get("status") == "failed"),
+        "results": [
+            {
+                "char_key": r.get("char_key"),
+                "status": r.get("status"),
+                "out": r.get("out"),
+                "audio_resolved": r.get("audio_resolved"),
+                "error": r.get("error"),
+            }
+            for r in results
+        ],
+    }
+    if args.json:
+        _print_json(summary)
+    else:
+        print(
+            f"festival-unpack 完成: targets={summary['targets']} ok={summary['ok']} "
+            f"cached={summary['cached']} failed={summary['failed']} out={out_root}"
+        )
+        for r in summary["results"]:
+            print(
+                f"  - {r['char_key']}: {r['status']}"
+                + (f" ({r['error'][:160]})" if r.get("error") else "")
+            )
+    if summary["failed"]:
+        return 1
+    return 0
+
+
 # --------------------------------------------------------------------------
 # parser
 # --------------------------------------------------------------------------
@@ -1763,7 +2005,7 @@ def build_parser() -> argparse.ArgumentParser:
             "灵魂潮汐资源 -> WE 壁纸工程 批量管线（P1：S9 端到端闭环 + 批量骨架）"
         ),
         epilog=(
-            "已实现: doctor / restore / index / catalog / plan / extract / unpack / project / validate / batch。"
+            "已实现: doctor / restore / index / catalog / plan / extract / unpack / festival-unpack / project / validate / batch。"
         ),
     )
     parser.add_argument(
@@ -1850,6 +2092,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--asset-map", help="覆盖 assetMap.clv 路径")
     p.add_argument("--ffmpeg", help=f"ffmpeg 可执行文件（缺省读环境变量 {_ENV_FFMPEG}）")
     p.add_argument("--no-audio", action="store_true", help="跳过 voice/bgm 提取")
+    p.add_argument("--festival-dir", help=f"节日语音缓存目录（默认 {DEFAULT_FESTIVAL_DIR}）")
+    p.add_argument("--no-festival", action="store_true", help="不准备/不注入节日特殊语音")
     p.add_argument("--override", help="per-skin override JSON（默认 profiles/overrides/<slug>.json）")
     p.add_argument("--profiles-dir", help="profiles 目录（默认 tools/asset_pipeline/profiles）")
     p.add_argument("--json", action="store_true", help="输出 JSON")
@@ -1866,6 +2110,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--profiles-dir", help="profiles 目录")
     p.add_argument("--shell-from", help="可选：从该工程目录复制 index.html/bundle.js/project.json")
     p.add_argument("--no-audio", action="store_true", help="跳过 voice/bgm 提取")
+    p.add_argument("--festival-dir", help=f"节日语音缓存目录（默认 {DEFAULT_FESTIVAL_DIR}）")
+    p.add_argument("--no-festival", action="store_true", help="不注入节日特殊语音")
     p.add_argument("--json", action="store_true", help="输出 JSON")
     p.set_defaults(handler=cmd_project)
 
@@ -1894,6 +2140,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--override", help="per-skin override JSON")
     p.add_argument("--profiles-dir", help="profiles 目录")
     p.add_argument("--skip-audio", action="store_true", help="不解包 voice/bgm（之后需要音频时需重新 unpack）")
+    p.add_argument("--festival-dir", help=f"节日语音缓存目录（默认 {DEFAULT_FESTIVAL_DIR}）")
+    p.add_argument("--no-festival", action="store_true", help="不解包/不准备节日特殊语音")
     p.add_argument("--force", action="store_true", help="忽略已有缓存，强制重新解包")
     p.add_argument("--json", action="store_true", help="输出 JSON")
     p.set_defaults(handler=cmd_unpack)
@@ -1914,9 +2162,29 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--profiles-dir", help="profiles 目录")
     p.add_argument("--shell-from", help="可选：引擎壳目录")
     p.add_argument("--skip-audio", action="store_true", help="跳过 voice/bgm 提取")
+    p.add_argument("--festival-dir", help=f"节日语音缓存目录（默认 {DEFAULT_FESTIVAL_DIR}）")
+    p.add_argument("--no-festival", action="store_true", help="不注入节日特殊语音")
     p.add_argument("--ts", action="store_true", help="每项运行 TS 校验脚本")
     p.add_argument("--json", action="store_true", help="输出 JSON")
     p.set_defaults(handler=cmd_batch)
+
+    # festival-unpack
+    p = sub.add_parser(
+        "festival-unpack",
+        help="按角色批量解包节日特殊语音（情人节/七夕/春节/圣诞问候）到 work/festival-voices/<角色>/",
+    )
+    p.add_argument("--catalog", help="catalog JSON")
+    p.add_argument("--only", help="只处理匹配的角色/皮肤（角色名 / 英文名 / slug）")
+    p.add_argument("--root", help=f"资源目录（缺省读环境变量 {ENV_ROOT}）")
+    p.add_argument("--lua-ab", help="覆盖 luajit_base.ab.x64 路径")
+    p.add_argument("--asset-map", help="覆盖 assetMap.clv 路径")
+    p.add_argument("--ffmpeg", help=f"ffmpeg 可执行文件（缺省读环境变量 {_ENV_FFMPEG}）")
+    p.add_argument("--out", help=f"节日语音缓存目录（默认 {DEFAULT_FESTIVAL_DIR}）")
+    p.add_argument("--state-dir", help="per-character 状态文件目录（默认 work/unpack-state）")
+    p.add_argument("--force", action="store_true", help="忽略已有缓存，强制重新解包")
+    p.add_argument("--continue-on-error", action="store_true", help="失败后继续其它角色")
+    p.add_argument("--json", action="store_true", help="输出 JSON")
+    p.set_defaults(handler=cmd_festival_unpack)
 
     return parser
 
