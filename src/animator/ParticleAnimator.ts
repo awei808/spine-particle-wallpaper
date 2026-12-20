@@ -1577,6 +1577,20 @@ export class ParticleAnimator {
   private rMeshVMin = 0;
   private rMeshVMax = 1;
   /**
+   * 材质贴图槽 Tiling/Offset（Unity `<slot>_ST`）：主贴图与 `_mask` 各一组。
+   * 顶点 UV 写出的最后一步乘/加（顺序与 Unity vertex shader 一致：
+   * 漂移/CustomData 先加到 `uv'`，再 `uv' × scale + offset`）。
+   * 缺省恒等 `(1,1)/(0,0)` ⇒ 旧工程顶点数据逐位不变。
+   */
+  private texScaleX = 1;
+  private texScaleY = 1;
+  private texOffX = 0;
+  private texOffY = 0;
+  private maskScaleX = 1;
+  private maskScaleY = 1;
+  private maskOffX = 0;
+  private maskOffY = 0;
+  /**
    * `sortingFudge × fudgeToZ` 的 z 微调（世界单位，正 = 更靠近相机）。
    * 缺省 `0` ⇒ `mesh.position.z` 保持 config 给的值（现有产物逐位不变）。
    */
@@ -1868,6 +1882,30 @@ export class ParticleAnimator {
       this.uvRows = Math.max(1, Math.floor(uvc.tilesY) || 1);
       // ★ `uv.flipU / flipV`（Unity 已废弃的同义字段）的解析见 `rd` 段**之后** ——
       //   要先知道 `renderer.flip` 给没给值，才知道该不该回退。
+    }
+
+    /* ── 材质槽 Tiling/Offset（`_Texture_ST` / `_mask_ST`，2026-12-20）──────
+     * 仅当 config 显式给出非默认分量时改写；缺省保持 1/0 ⇒ 旧工程逐位不变。
+     */
+    const tvScale = meshConfig.textureUvScale;
+    if (Array.isArray(tvScale) && tvScale.length >= 2) {
+      if (Number.isFinite(tvScale[0])) this.texScaleX = tvScale[0];
+      if (Number.isFinite(tvScale[1])) this.texScaleY = tvScale[1];
+    }
+    const tvOff = meshConfig.textureUvOffset;
+    if (Array.isArray(tvOff) && tvOff.length >= 2) {
+      if (Number.isFinite(tvOff[0])) this.texOffX = tvOff[0];
+      if (Number.isFinite(tvOff[1])) this.texOffY = tvOff[1];
+    }
+    const msScale = meshConfig.maskUvScale;
+    if (Array.isArray(msScale) && msScale.length >= 2) {
+      if (Number.isFinite(msScale[0])) this.maskScaleX = msScale[0];
+      if (Number.isFinite(msScale[1])) this.maskScaleY = msScale[1];
+    }
+    const msOff = meshConfig.maskUvOffset;
+    if (Array.isArray(msOff) && msOff.length >= 2) {
+      if (Number.isFinite(msOff[0])) this.maskOffX = msOff[0];
+      if (Number.isFinite(msOff[1])) this.maskOffY = msOff[1];
     }
 
     /* ── P3 渲染侧（`ParticleSystemRenderer`）──────────────────────────────
@@ -2372,8 +2410,12 @@ export class ParticleAnimator {
         ? 0
         : spawnValue(c.startRotation, r) / DEG2RAD) +
       this.spriteTiltDeg +
-      /* Local 对齐：节点绕 Z 的旋角并入图元朝向（对齐 Unity 的 transform.rotation * particle） */
-      (this.rAlignLocal ? c.nodeRotZ : 0);
+      /* Local 对齐：无 nodeQuat 时节点绕 Z 的旋角并入图元朝向；
+         ★ 有 nodeQuat 时由 buildGeometry 用四元数在屏幕上的 2D 基统一投影（含 Y/X 轴翻转
+         造成的镜像），这里不能再叠 nodeRotZ —— 否则会双旋，且镜像仍然丢失
+         （Akaset_S4 的 yu01/yu02/yu01(1)/glow03 节点是 180° 绕 XY 轴的四元数，2D 上等于
+         镜像 + 非整角度旋转）。 */
+      (this.rAlignLocal && !this.hasNq ? c.nodeRotZ : 0);
 
     const p: Particle = {
       x: 0,
@@ -3698,6 +3740,19 @@ export class ParticleAnimator {
     }
     const c = this.cfg;
     /**
+     * ★ Local 对齐 + `nodeQuat`：Unity 的 Render Alignment=Local 把粒子/网格所在
+     * 节点的世界旋转（含 180° 绕 X/Y 翻转 = 屏幕上的镜像）作用到图元朝向。
+     * 旧实现只把 `nodeRotZ` 当作屏幕 Z 旋转，丢失了 x/y 分量 ⇒ `yu01`/`yu02`/
+     * `yu01 (1)` 的鱼群贴图没有水平镜像（鱼头方向反了），`glow03` 的水流 UV 漂移
+     * 也整体左右翻转。这里在顶点写出前用四元数投影出的 2×2 基（列 = 本地 X/Y 的
+     * 屏幕投影）再乘一次 —— 纯 Z 旋转的节点不受影响（它们没有 `nodeQuat`，仍走旧
+     * `nodeRotZ` 路径，S9/S6/S8 golden 逐位不变）。
+     */
+    const useNqLocal =
+      this.hasNq &&
+      this.rAlignLocal &&
+      (this.rMode === 0 || this.rMode === 3 || this.rMode === 4);
+    /**
      * `min/maxParticleSize` 换算所需的**视口高的世界尺寸** = `2·|z|·tan(fov/2)`。
      * 每帧算一次（相机 `fov` 会随窗口比例变化，见 `initScene` 的 `onWindowResize`），
      * 且**只在真的要钳制时**才算 —— 缺省（不声明 `maxParticleSize`）零开销。
@@ -4333,8 +4388,16 @@ export class ParticleAnimator {
            */
           const lx = mp[vi * 2 + 0] * mk * sX2 + ox;
           const ly = mp[vi * 2 + 1] * mk * sY2 + oy;
-          pos[n * 3 + 0] = cx + lx * cs - ly * sn;
-          pos[n * 3 + 1] = cy + lx * sn + ly * cs;
+          let px = lx * cs - ly * sn;
+          let py = lx * sn + ly * cs;
+          if (useNqLocal) {
+            const nx = this.nbxX * px + this.nbyX * py;
+            const ny = this.nbxY * px + this.nbyY * py;
+            px = nx;
+            py = ny;
+          }
+          pos[n * 3 + 0] = cx + px;
+          pos[n * 3 + 1] = cy + py;
           pos[n * 3 + 2] = 0;
           const uu = flipU
             ? this.rMeshUMin + this.rMeshUMax - mu[vi * 2 + 0]
@@ -4342,10 +4405,13 @@ export class ParticleAnimator {
           const vv2 = flipV
             ? this.rMeshVMin + this.rMeshVMax - mu[vi * 2 + 1]
             : mu[vi * 2 + 1];
-          uvs[n * 2 + 0] = uu + du;
-          uvs[n * 2 + 1] = vv2 + dv;
-          muvs[n * 2 + 0] = uu;
-          muvs[n * 2 + 1] = vv2;
+          /** 材质槽 Tiling/Offset 在漂移之后施加（Unity `_Texture_ST` / `_mask_ST`） */
+          const tu0 = uu + du;
+          const tv0 = vv2 + dv;
+          uvs[n * 2 + 0] = tu0 * this.texScaleX + this.texOffX;
+          uvs[n * 2 + 1] = tv0 * this.texScaleY + this.texOffY;
+          muvs[n * 2 + 0] = uu * this.maskScaleX + this.maskOffX;
+          muvs[n * 2 + 1] = vv2 * this.maskScaleY + this.maskOffY;
           als[n] = al;
           scs[n * 4 + 0] = cr;
           scs[n * 4 + 1] = cg;
@@ -4361,18 +4427,29 @@ export class ParticleAnimator {
           const sy = QUAD_SY[q];
           const lx = sx * aXX + sy * aYX + ox;
           const ly = sx * aXY + sy * aYY + oy;
-          pos[n * 3 + 0] = cx + lx * cs - ly * sn;
-          pos[n * 3 + 1] = cy + lx * sn + ly * cs;
+          let px = lx * cs - ly * sn;
+          let py = lx * sn + ly * cs;
+          if (useNqLocal) {
+            const nx = this.nbxX * px + this.nbyX * py;
+            const ny = this.nbxY * px + this.nbyY * py;
+            px = nx;
+            py = ny;
+          }
+          pos[n * 3 + 0] = cx + px;
+          pos[n * 3 + 1] = cy + py;
           pos[n * 3 + 2] = 0;
           const qu = QUAD_U[q] ? u1 : u0;
           const qv = QUAD_V[q] ? v1 : v0;
           const uu = flipU ? u0 + u1 - qu : qu;
           const vv2 = flipV ? v0 + v1 - qv : qv;
-          uvs[n * 2 + 0] = uu + du;
-          uvs[n * 2 + 1] = vv2 + dv;
-          // `_mask` 走 `maskUV = in_TEXCOORD0`，**不动**
-          muvs[n * 2 + 0] = uu;
-          muvs[n * 2 + 1] = vv2;
+          /** 材质槽 Tiling/Offset 在漂移之后施加（Unity `_Texture_ST` / `_mask_ST`） */
+          const tu0 = uu + du;
+          const tv0 = vv2 + dv;
+          uvs[n * 2 + 0] = tu0 * this.texScaleX + this.texOffX;
+          uvs[n * 2 + 1] = tv0 * this.texScaleY + this.texOffY;
+          // `_mask` 走 `maskUV = in_TEXCOORD0`（不含漂移），只叠自身的 `_mask_ST`
+          muvs[n * 2 + 0] = uu * this.maskScaleX + this.maskOffX;
+          muvs[n * 2 + 1] = vv2 * this.maskScaleY + this.maskOffY;
           als[n] = al;
           // ★ 写的是「startColor × colorBySpeed」的合成值（见上方 ColorBySpeed 段）
           scs[n * 4 + 0] = cr;

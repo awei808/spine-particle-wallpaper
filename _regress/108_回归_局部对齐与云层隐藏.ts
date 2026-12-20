@@ -395,6 +395,68 @@ function main() {
     SceneMod.designFrame.rectAtZ = origRect;
   }
 
+  /* ── ⑤ nodeQuat Local 对齐（3D 旋转在屏幕上的 2D 基，含镜像）+ 材质槽 ST ── */
+  console.log('');
+  console.log(
+    '[5] nodeQuat + Local 对齐（屏幕 2D 基 / 180°翻转镜像）+ 材质槽 Tiling/Offset'
+  );
+
+  // 180° 绕 Y：屏幕 2D 上是水平镜像（x→−x, y 不变）。旧实现只叠 nodeRotZ（此处 -90°）
+  // 会转成 (0,-100)/(100,0)；正确结果应忽略 nodeRotZ 并镜像 ⇒ (-100,0)/(0,100)。
+  const NQ = mk(2, -90);
+  NQ.nodeQuat = [0, 1, 0, 0];
+  const RNQ = run(NQ);
+  chk(
+    'Mesh + Local + nodeQuat(180°Y)：顶点1 水平镜像到 (−100, 0)',
+    RNQ.cnt === 3 &&
+      near(RNQ.vs[1][0], -100, 1e-3) &&
+      near(RNQ.vs[1][1], 0, 1e-3),
+    `v1=(${RNQ.vs[1][0]}, ${RNQ.vs[1][1]})`
+  );
+  chk(
+    'Mesh + Local + nodeQuat(180°Y)：顶点2 (0,1) 保持 (0, 100)',
+    near(RNQ.vs[2][0], 0, 1e-3) && near(RNQ.vs[2][1], 100, 1e-3),
+    `v2=(${RNQ.vs[2][0]}, ${RNQ.vs[2][1]})`
+  );
+
+  // glow03 类倾斜的 180° 翻转：R = 2aaᵀ − I（a=(0.173648, 0.984808, 0)）
+  // 局部 (50,-50) → (−64.095, −29.886)。
+  const NQ2 = makeBase();
+  NQ2.nodeRotZ = 20;
+  NQ2.nodeQuat = [0.173648164, 0.984807789, 0, 0];
+  NQ2.renderer = { renderMode: 0, alignment: 2 };
+  const RNQ2 = run(NQ2);
+  chk(
+    'Quad + Local + nodeQuat(180° 绕 (0.174,0.985))：局部 (50,-50) → (−64.095, −29.886)',
+    near(RNQ2.vs[1][0], -64.095, 1e-2) && near(RNQ2.vs[1][1], -29.886, 1e-2),
+    `v1=(${RNQ2.vs[1][0]}, ${RNQ2.vs[1][1]})`
+  );
+
+  // 材质槽 ST：主贴图 `(uv + drift) × scale + offset`；_mask `uv × maskScale + maskOffset`
+  const ST = makeBase();
+  ST.uv.driftX = 0.06;
+  ST.textureUvScale = [-2.5, 1.5];
+  ST.textureUvOffset = [0.25, -0.1];
+  ST.maskUvScale = [1, -1];
+  ST.maskUvOffset = [0, -0.01];
+  const RST = run(ST);
+  const uvOff = RST.anim.getSnapshot().uvOffset;
+  const muv = RST.anim.geometry.getAttribute('aMaskUv').array as Float32Array;
+  chk(
+    'textureUvScale/Offset：顶点 UV = (uv + drift) × scale + offset',
+    RST.uv0 !== null &&
+      near(RST.uv0[0], (0 + uvOff.u) * -2.5 + 0.25, 1e-4) &&
+      near(RST.uv0[1], (0 + uvOff.v) * 1.5 - 0.1, 1e-4),
+    `uv0=(${RST.uv0 && RST.uv0[0]}, ${RST.uv0 && RST.uv0[1]}) drift=(${
+      uvOff.u
+    }, ${uvOff.v})`
+  );
+  chk(
+    'maskUvScale/Offset：mask UV = uv × scale + offset（不叠漂移）',
+    near(muv[0], 0, 1e-6) && near(muv[1], -0.01, 1e-6),
+    `maskuv0=(${muv[0]}, ${muv[1]})`
+  );
+
   console.log('');
   console.log('─'.repeat(78));
   console.log(`   结果：${pass} 通过 / ${fail} 失败`);

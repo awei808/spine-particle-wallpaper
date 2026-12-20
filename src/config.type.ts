@@ -2961,6 +2961,27 @@ export type ParticleMeshConfig = MeshConfig & {
     flipV?: number;
   };
   /**
+   * ★ 材质贴图槽的 Tiling / Offset（Unity 材质的 `m_TexEnvs <slot>.m_Scale/m_Offset`
+   *   ⇒ shader uniform `<slot>_ST`），2026-12-20 新增（Akaset_S4 鱼群/水流）。
+   *
+   * 主贴图（`_Texture` / `_MainTex` / `_Dffuse`）在 shader 顶点阶段**最后**做
+   *   `texUV = uv' × scale + offset`（缺省 `scale=(1,1)`、`offset=(0,0)`），
+   * 其中 `uv'` 已含 UV 模块 / CustomData / `_UV_t` 漂移。引擎在 `buildGeometry`
+   * 把同一变换烘进顶点 UV（采样器 wrap 仍按 `uv.wrap`）。
+   *
+   * 为什么必须有：Akaset_S4 的 `yu02` 材质 `_Texture` scale.x = **−2.5**（水平镜像 +
+   * 平铺 2.5 次）、`yu01` scale.x = **5.0**（平铺 5 次）。忽略负缩放不仅让鱼群密度差几倍，
+   * 还会把鱼头朝向再翻回去（`nodeQuat` 镜像 + 材质镜像两层共同决定鱼头朝向）。
+   * 另有 `glow03` 的 `_Dffuse` scale=(0.1,0.8) 等。
+   *
+   * 缺省 / 未声明 ⇒ 恒等变换，旧工程逐位不变。
+   */
+  textureUvScale?: [number, number];
+  textureUvOffset?: [number, number];
+  /** `_mask` 槽的 `m_Scale/m_Offset`（shader 用 `in_TEXCOORD0 × mask_ST`，不随漂移）；缺省恒等 */
+  maskUvScale?: [number, number];
+  maskUvOffset?: [number, number];
+  /**
    * `CustomDataModule` → 顶点流 `Custom1XYZW(34)` → shader `in_TEXCOORD1`。
    *
    * ★ 这是 saoguang"从左到右扫过去"的**真身**（不是 `_UV_t`：实测 `_UV_t` 真的是 0，
