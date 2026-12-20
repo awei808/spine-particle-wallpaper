@@ -194,6 +194,11 @@ type FitResult = {
   /** 本帧生效的最大画幅矩形（最底层 texture 的完整覆盖，设计画布 px；y 可为负） */
   frameBounds: FrameRect;
   /**
+   * 自由取景的**离轴裁剪窗口**（`THREE.PerspectiveCamera.setViewOffset` 同口径：
+   * 固定拍最大画幅的参考相机，只裁显示 `displayRect` 那一块）；自适应模式 = `null`。
+   */
+  viewOffset: ViewOffsetRect | null;
+  /**
    * `displayRect` 在视口中的归一化矩形（`u0/v0/u1/v1`，0~1，左上原点）。
    * `contain` 时在 `[0,1]²` 内（外侧是留边）；`cover` 时可能超出 `[0,1]`（被视口裁切）。
    */
@@ -346,18 +351,26 @@ export const computeFitBase = (
 export type FitViewMetrics = {
   /** 视口宽高比 `vw / vh` */
   a: number;
-  /** 本帧实际 fov（度） */
+  /**
+   * 本帧实际相机的垂直 fov（度）。
+   * 自由取景 = **最大画幅参考相机**的 fov（不随选中矩形/倍率变化）；见 `viewOffset`。
+   */
   fov: number;
-  /** `tan(fov/2)`，露黑检测与投影共用 */
+  /** 实际相机 `tan(fov/2)`（自由取景 = 参考相机值） */
   tanHalfFov: number;
-  /** 本帧半高（`|base.z|·tanHalfFov`） */
+  /** 实际相机半高 `|base.z|·tanHalfFov`（自由取景 = 参考相机值） */
   halfH: number;
-  /** 相机 y（把可见窗口下边界钉在底层素材下边界；恒 >= 0） */
+  /** 实际相机 y（自由取景 = 最大画幅参考相机位置） */
   camY: number;
-  /** 相机 x（自适应模式 = `cameraX`；自由取景平移 = 按选中矩形中心换算的相机位置） */
+  /** 实际相机 x（自由取景 = 最大画幅参考相机位置） */
   camX: number;
   /** 设计态半高（`|base.z|·tanHalfDesign`，热区投影用） */
   halfHD: number;
+  /**
+   * 自由取景的离轴裁剪窗口（固定最大画幅参考相机 + 裁 `displayRect` 子块）；
+   * 自适应模式 = `null`。
+   */
+  viewOffset: ViewOffsetRect | null;
   /** 当前可见范围（设计画布像素，比例 = `a`） */
   viewRect: FrameRect;
   /** 自由取景显示矩形（设计 px）；自适应模式 = 原始设计画布 */
@@ -373,6 +386,19 @@ export type FitViewMetrics = {
 };
 
 /**
+ * 固定参考相机的离轴裁剪窗口（单位沿用最大画幅的设计 px；`setViewOffset` 只取比值）。
+ * 画幅内左上原点：`(offsetX, offsetY)` = `displayRect` 相对 `frameBounds` 的左上角。
+ */
+export type ViewOffsetRect = {
+  fullWidth: number;
+  fullHeight: number;
+  offsetX: number;
+  offsetY: number;
+  width: number;
+  height: number;
+};
+
+/**
  * 自由取景 / 自适应模式共用的取景纯函数（`_regress/113` / `118` 共用）。
  *
  * ## 两套模式的单一数据模型
@@ -384,9 +410,12 @@ export type FitViewMetrics = {
  *
  * - 自适应（`fitAdaptive !== false`，缺省）：完全沿用旧公式计算 `fov / camY / halfH`，
  *   再反推 `viewRect`（与相机渲染严格同解；旧字段逐位不变）；
- * - 关闭自适应（`fitAdaptive === false`）：先按留边/填充策略把 `displayRect`
- *   （`frameRect`，缺省整张画布）映射成 `viewRect`，再由 `viewRect` 反求
- *   `camX / camY / fov / halfH` —— 所有层、热区、字幕锚点都从同一个 `viewRect` 投影。
+ * - 关闭自适应（`fitAdaptive === false`）：固定**最大画幅参考相机**（相机位置/fov 恒等于
+ *   拍满 `frameBounds` 时的参数），选中的 `displayRect` 只是该参考投影上的一个
+ *   离轴裁剪窗口 `viewOffset`（`PerspectiveCamera.setViewOffset`）。这样所有深度层级
+ *   同源于同一张最大画幅投影，**不会因为移动相机产生视差**（缩略图预览线性对应），
+ *   放大/平移任意矩形都只是 2D 裁剪 + 缩放。
+ *   `viewRect` 仍是选中 `displayRect` 对应的设计画布范围，供热区/字幕锚点等线性投影。
  *
  * 返回的 `contentRect` 是 `displayRect` 在视口里的归一化矩形：`contain` 时在
  * `[0,1]²` 内（外侧留边），`cover` 时超出视口（被裁切）。`initScene` 用它对露黑
@@ -465,6 +494,7 @@ export const computeFitView = (
   let camX: number;
   let viewRect: FrameRect;
   let displayRect: FrameRect;
+  let viewOffset: ViewOffsetRect | null = null;
 
   if (!freeFrame) {
     // ── 自适应：保留旧公式逐位不变 ──
@@ -509,13 +539,30 @@ export const computeFitView = (
       designH
     );
     viewRect = effectiveViewRectOf(displayRect, frameFill, a);
-    const vcx = viewRect.x + viewRect.w / 2;
-    const vcy = viewRect.y + viewRect.h / 2;
-    camX = designCenterX + (vcx - designW / 2) * pxWorld;
-    camY = designCamY + (designH / 2 - vcy) * pxWorld;
-    tanHalfFov = tanHalfDesign * (viewRect.h / designH);
+    /**
+     * ★★ 固定"最大画幅参考相机" + 离轴裁剪（2026-12-20）。
+     *
+     * 旧实现按 `displayRect` 反求 `camX/camY/fov`，等于移动透视相机；不同 z 的层
+     * （S9 角色 z=-1000 vs 底图 z=-1520）在相机平移时产生视差、与 2D 缩略图预览
+     * 对不上，且高倍率下按 `1/displayRect.w` 放大。改为相机恒拍满 `frameBounds`，
+     * 选中矩形只是参考投影上的裁剪窗口（`setViewOffset`）：
+     * 任意深度的图层都只是同一张最大画幅图的 2D 裁剪，缩略图对齐无误差。
+     */
+    const refCenterX = frameBounds.x + frameBounds.w / 2;
+    const refCenterY = frameBounds.y + frameBounds.h / 2;
+    camX = designCenterX + (refCenterX - designW / 2) * pxWorld;
+    camY = designCamY + (designH / 2 - refCenterY) * pxWorld;
+    tanHalfFov = tanHalfDesign * (frameBounds.h / designH);
     fov = (2 * Math.atan(tanHalfFov) * 180) / Math.PI;
     halfH = baseDepth * tanHalfFov;
+    viewOffset = {
+      fullWidth: frameBounds.w,
+      fullHeight: frameBounds.h,
+      offsetX: displayRect.x - frameBounds.x,
+      offsetY: displayRect.y - frameBounds.y,
+      width: displayRect.w,
+      height: displayRect.h,
+    };
   }
 
   return {
@@ -526,6 +573,7 @@ export const computeFitView = (
     camY,
     camX,
     halfHD: baseDepth * tanHalfDesign,
+    viewOffset,
     viewRect,
     displayRect,
     frameBounds,
@@ -539,12 +587,38 @@ export const computeFitView = (
  * 当前相机在深度 `z` 平面的可见世界矩形（= `designFrame.visibleRectAtZ` 的纯实现）。
  * 与原始设计画幅（`designFrame.rectAtZ`：设计态 fov + 设计垂直锚点）区分开：
  * 后者不随自由取景/窗口比例变化，前者是"本帧相机真正切到的范围"。
+ *
+ * ★ 自由取景：相机是固定的最大画幅参考相机，实际可见范围是参考投影上
+ *   `viewOffset` 裁剪窗口在 z 平面的世界矩形（不是绕相机中心对称的视锥）。
  */
 export const computeVisibleRectAtZ = (
-  view: Pick<FitViewMetrics, 'camX' | 'camY' | 'tanHalfFov' | 'a'>,
+  view: Pick<
+    FitViewMetrics,
+    'camX' | 'camY' | 'tanHalfFov' | 'a' | 'viewOffset'
+  >,
   z: number
 ): DesignFrameRect => {
   const halfH = Math.abs(z) * view.tanHalfFov;
+  const vo = view.viewOffset;
+  if (
+    vo &&
+    vo.fullWidth > 1e-9 &&
+    vo.fullHeight > 1e-9 &&
+    vo.width > 0 &&
+    vo.height > 0
+  ) {
+    const halfWFull = halfH * (vo.fullWidth / vo.fullHeight);
+    const ndcL = -1 + (2 * vo.offsetX) / vo.fullWidth;
+    const ndcR = -1 + (2 * (vo.offsetX + vo.width)) / vo.fullWidth;
+    const ndcT = 1 - (2 * vo.offsetY) / vo.fullHeight;
+    const ndcB = 1 - (2 * (vo.offsetY + vo.height)) / vo.fullHeight;
+    return {
+      left: view.camX + ndcL * halfWFull,
+      right: view.camX + ndcR * halfWFull,
+      bottom: view.camY + ndcB * halfH,
+      top: view.camY + ndcT * halfH,
+    };
+  }
   const halfW = halfH * view.a;
   return {
     left: view.camX - halfW,
@@ -589,6 +663,38 @@ const resolveDpr = (raw: Configs['dpr']): number => {
     return v < DPR_MIN ? DPR_MIN : v > DPR_MAX ? DPR_MAX : v;
   }
   return typeof raw === 'number' && raw > 0 ? raw : 1;
+};
+
+/**
+ * 把 `computeFitView` 的结果应用到 `PerspectiveCamera`。
+ *
+ * - 自适应：相机位置/fov/aspect 照旧（清掉任何遗留离轴裁剪）；
+ * - 自由取景：相机固定为最大画幅参考相机，`viewOffset` 用 `setViewOffset` 做离轴裁剪；
+ *   此时 `setViewOffset` 会把相机 `aspect` 设为参考图宽高比，最终投影宽高比由裁剪窗口
+ *   `width/height`（= 当前视口比例）决定。
+ */
+const applyCameraFit = (
+  cam: THREE.PerspectiveCamera,
+  v: Pick<FitViewMetrics, 'fov' | 'camX' | 'camY' | 'a' | 'viewOffset'>
+): void => {
+  const vo = v.viewOffset;
+  cam.position.x = v.camX;
+  cam.position.y = v.camY;
+  cam.fov = v.fov;
+  if (vo && vo.fullWidth > 1e-9 && vo.fullHeight > 1e-9) {
+    cam.setViewOffset(
+      vo.fullWidth,
+      vo.fullHeight,
+      vo.offsetX,
+      vo.offsetY,
+      vo.width,
+      vo.height
+    );
+  } else {
+    cam.aspect = v.a;
+    cam.clearViewOffset();
+  }
+  cam.updateProjectionMatrix();
 };
 
 export const initScene = (configs: Configs) => {
@@ -684,15 +790,27 @@ export const initScene = (configs: Configs) => {
     const detectLeak = (
       vw: number,
       vh: number,
-      tanHalfFov: number,
-      camY: number,
-      camXActual: number,
+      view: Pick<
+        FitViewMetrics,
+        'tanHalfFov' | 'camY' | 'camX' | 'a' | 'viewOffset'
+      >,
       target: { l: number; r: number; b: number; t: number }
     ) => {
       let covL = Infinity;
       let covR = -Infinity;
       let covB = Infinity;
       let covT = -Infinity;
+      const tanHalfFov = view.tanHalfFov;
+      const vo = view.viewOffset;
+      const camAspect = vo ? vo.fullWidth / vo.fullHeight : view.a;
+      const cropL = vo ? -1 + (2 * vo.offsetX) / vo.fullWidth : -1;
+      const cropR = vo ? -1 + (2 * (vo.offsetX + vo.width)) / vo.fullWidth : 1;
+      const cropT = vo ? 1 - (2 * vo.offsetY) / vo.fullHeight : 1;
+      const cropB = vo
+        ? 1 - (2 * (vo.offsetY + vo.height)) / vo.fullHeight
+        : -1;
+      const cropW = cropR - cropL;
+      const cropH = cropT - cropB;
       if (tanHalfFov > 0) {
         for (let i = 0; i < base.cov.length; i++) {
           const L = base.cov[i];
@@ -700,12 +818,19 @@ export const initScene = (configs: Configs) => {
           if (d <= 0) {
             continue;
           }
-          const kx = 1 / (d * tanHalfFov * (vw / vh));
+          const kx = 1 / (d * tanHalfFov * camAspect);
           const ky = 1 / (d * tanHalfFov);
-          const l = (L.x - L.w / 2 - camXActual) * kx;
-          const r = (L.x + L.w / 2 - camXActual) * kx;
-          const b = (L.y - L.h / 2 - camY) * ky;
-          const t = (L.y + L.h / 2 - camY) * ky;
+          let l = (L.x - L.w / 2 - view.camX) * kx;
+          let r = (L.x + L.w / 2 - view.camX) * kx;
+          let b = (L.y - L.h / 2 - view.camY) * ky;
+          let t = (L.y + L.h / 2 - view.camY) * ky;
+          if (vo && cropW > 1e-9 && cropH > 1e-9) {
+            // 参考相机 NDC → 离轴裁剪后的输出 NDC（crop 映射到 [-1,1]）
+            l = ((l - cropL) / cropW) * 2 - 1;
+            r = ((r - cropL) / cropW) * 2 - 1;
+            b = ((b - cropB) / cropH) * 2 - 1;
+            t = ((t - cropB) / cropH) * 2 - 1;
+          }
           if (l < covL) {
             covL = l;
           }
@@ -798,14 +923,7 @@ export const initScene = (configs: Configs) => {
           letterbox = { u0, v0, u1, v1 };
         }
       }
-      const leak = detectLeak(
-        vw,
-        vh,
-        view.tanHalfFov,
-        view.camY,
-        view.camX,
-        leakTarget
-      );
+      const leak = detectLeak(vw, vh, view, leakTarget);
       if (leak.noCover && hasNonCoverDrawable && !warnedNonCoverDrawable) {
         warnedNonCoverDrawable = true;
         console.warn(
@@ -832,6 +950,7 @@ export const initScene = (configs: Configs) => {
         viewRect: view.viewRect,
         displayRect: view.displayRect,
         frameBounds: view.frameBounds,
+        viewOffset: view.viewOffset,
         contentRect: view.contentRect,
         freeFrame: view.freeFrame,
         frameFill: view.frameFill,
@@ -1011,9 +1130,8 @@ export const initScene = (configs: Configs) => {
 
   // Create a basic perspective camera
   // ★ FOV / aspect / 相机偏移全部由上面的适配模块给出，缺省值保持模板原行为。
-  camera = new THREE.PerspectiveCamera(fit0.fov, fit0.w / fit0.h, 1, 5000);
-  camera.position.x = fit0.camX;
-  camera.position.y = fit0.camY;
+  camera = new THREE.PerspectiveCamera(fit0.fov, fit0.a, 1, 5000);
+  applyCameraFit(camera, fit0);
   camera.position.z = 0;
   // Create a renderer with Antialiasing
   //
@@ -1172,11 +1290,7 @@ export const initScene = (configs: Configs) => {
       return false;
     }
     pendingFit = null;
-    cam.aspect = v.w / v.h;
-    cam.fov = v.fov;
-    cam.position.x = v.camX;
-    cam.position.y = v.camY;
-    cam.updateProjectionMatrix();
+    applyCameraFit(cam, v);
     // dpr 一并刷新：`"auto"` 下屏幕 DPI 变化（如跨屏）时，setSize 会沿用旧倍率
     ren.setPixelRatio(v.dpr);
     ren.setSize(v.w, v.h);

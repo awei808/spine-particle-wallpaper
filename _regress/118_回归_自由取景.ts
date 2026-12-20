@@ -181,17 +181,42 @@ const oldAutoMetrics = (mode: 'width' | 'height', vw: number, vh: number) => {
   return { fov, tanHalfFov, halfH, camY, halfHD: baseDepth * tanHalfDesign, a };
 };
 
-/** 独立的世界→相机投影（设计点先按设计画布映射到基准深度世界，再用本帧相机投影） */
+/** 参考投影 NDC → 自由取景离轴裁剪后的输出 NDC */
+const cropPoint = (
+  vo: FitViewMetrics['viewOffset'],
+  ndcX: number,
+  ndcY: number
+): { x: number; y: number } => {
+  if (!vo) {
+    return { x: ndcX, y: ndcY };
+  }
+  const cropL = -1 + (2 * vo.offsetX) / vo.fullWidth;
+  const cropR = -1 + (2 * (vo.offsetX + vo.width)) / vo.fullWidth;
+  const cropT = 1 - (2 * vo.offsetY) / vo.fullHeight;
+  const cropB = 1 - (2 * (vo.offsetY + vo.height)) / vo.fullHeight;
+  return {
+    x: ((ndcX - cropL) / (cropR - cropL)) * 2 - 1,
+    y: ((ndcY - cropB) / (cropT - cropB)) * 2 - 1,
+  };
+};
+
+/** 独立的世界→相机投影（设计点先按设计画布映射到基准深度世界，再用本帧相机投影 + 裁剪） */
 const projectDesignViaCamera = (
-  v: Pick<FitViewMetrics, 'camX' | 'camY' | 'tanHalfFov' | 'a'>,
+  v: Pick<FitViewMetrics, 'camX' | 'camY' | 'tanHalfFov' | 'a' | 'viewOffset'>,
   x: number,
   y: number
 ): { u: number; v: number } => {
   const worldX = CAMX + (x - W / 2) * pxWorld;
   const worldY = designCamY + (H / 2 - y) * pxWorld;
-  const ndcX = (worldX - v.camX) / (baseDepth * v.tanHalfFov * v.a);
+  const vo = v.viewOffset;
+  const camAspect =
+    vo && vo.fullWidth > 0 && vo.fullHeight > 0
+      ? vo.fullWidth / vo.fullHeight
+      : v.a;
+  const ndcX = (worldX - v.camX) / (baseDepth * v.tanHalfFov * camAspect);
   const ndcY = (worldY - v.camY) / (baseDepth * v.tanHalfFov);
-  return { u: (ndcX + 1) / 2, v: (1 - ndcY) / 2 };
+  const out = cropPoint(vo, ndcX, ndcY);
+  return { u: (out.x + 1) / 2, v: (1 - out.y) / 2 };
 };
 
 /** 图层覆盖并集在屏幕 NDC 的四至（与 initScene.detectLeak 同口径的独立实现） */
@@ -200,17 +225,32 @@ const coverageNdc = (v: FitViewMetrics) => {
   let r = -Infinity;
   let b = Infinity;
   let t = -Infinity;
+  const vo = v.viewOffset;
+  const camAspect =
+    vo && vo.fullWidth > 0 && vo.fullHeight > 0
+      ? vo.fullWidth / vo.fullHeight
+      : v.a;
   base.cov.forEach((L) => {
     const d = Math.abs(L.z);
     if (d <= 0) {
       return;
     }
-    const kx = 1 / (d * v.tanHalfFov * v.a);
+    const kx = 1 / (d * v.tanHalfFov * camAspect);
     const ky = 1 / (d * v.tanHalfFov);
-    l = Math.min(l, (L.x - L.w / 2 - v.camX) * kx);
-    r = Math.max(r, (L.x + L.w / 2 - v.camX) * kx);
-    b = Math.min(b, (L.y - L.h / 2 - v.camY) * ky);
-    t = Math.max(t, (L.y + L.h / 2 - v.camY) * ky);
+    const p0 = cropPoint(
+      vo,
+      (L.x - L.w / 2 - v.camX) * kx,
+      (L.y - L.h / 2 - v.camY) * ky
+    );
+    const p1 = cropPoint(
+      vo,
+      (L.x + L.w / 2 - v.camX) * kx,
+      (L.y + L.h / 2 - v.camY) * ky
+    );
+    l = Math.min(l, p0.x, p1.x);
+    r = Math.max(r, p0.x, p1.x);
+    b = Math.min(b, p0.y, p1.y);
+    t = Math.max(t, p0.y, p1.y);
   });
   return { l, r, b, t };
 };
@@ -303,7 +343,10 @@ console.log('\n── B. 关闭自适应：no-distortion / no-leak / 自定义�
 {
   const rects: { label: string; rect: FrameRect | null }[] = [
     { label: '默认最大取景', rect: null },
-    { label: '居中 600×300（旧比例）', rect: { x: 300, y: 100, w: 600, h: 300 } },
+    {
+      label: '居中 600×300（旧比例）',
+      rect: { x: 300, y: 100, w: 600, h: 300 },
+    },
     { label: '靠右下 500×300', rect: { x: 1000, y: 350, w: 500, h: 300 } },
     { label: '上方负 y 区 400×400', rect: { x: 0, y: -500, w: 400, h: 400 } },
   ];
@@ -322,11 +365,7 @@ console.log('\n── B. 关闭自适应：no-distortion / no-leak / 自定义�
         near(def.displayRect.w / def.displayRect.h, 16 / 9, 1e-9) &&
         near(def.displayRect.w, FB.w, 1e-3) &&
         near(def.displayRect.h, FB.w / (16 / 9), 1e-3) &&
-        near(
-          def.displayRect.y + def.displayRect.h / 2,
-          H / 2,
-          1e-3
-        ),
+        near(def.displayRect.y + def.displayRect.h / 2, H / 2, 1e-3),
       'B0b 默认取景 = 最大画幅内最大屏幕比例矩形（锚设计画布中心）',
       JSON.stringify(def.displayRect)
     );
@@ -339,16 +378,8 @@ console.log('\n── B. 关闭自适应：no-distortion / no-leak / 自定义�
     check(
       near(oldRatio.displayRect.w / oldRatio.displayRect.h, 16 / 9, 1e-9) &&
         inBounds(oldRatio.displayRect) &&
-        near(
-          oldRatio.displayRect.x + oldRatio.displayRect.w / 2,
-          600,
-          1e-6
-        ) &&
-        near(
-          oldRatio.displayRect.y + oldRatio.displayRect.h / 2,
-          250,
-          1e-6
-        ),
+        near(oldRatio.displayRect.x + oldRatio.displayRect.w / 2, 600, 1e-6) &&
+        near(oldRatio.displayRect.y + oldRatio.displayRect.h / 2, 250, 1e-6),
       'B0c 旧非屏幕比例 frameRect ⇒ 保持中心/宽度并锁定为当前屏幕比例',
       JSON.stringify(oldRatio.displayRect)
     );
@@ -431,7 +462,9 @@ console.log('\n── B. 关闭自适应：no-distortion / no-leak / 自定义�
     );
     check(
       contentOk,
-      'B2.' + fill + ' 比例锁定：displayRect 在最大画幅内且铺满整屏（无留边/裁切）',
+      'B2.' +
+        fill +
+        ' 比例锁定：displayRect 在最大画幅内且铺满整屏（无留边/裁切）',
       detail
     );
     check(leakOk, 'B3.' + fill + ' 真实 S9 图层覆盖展示区，无露黑', detail);
@@ -467,6 +500,83 @@ console.log('\n── B. 关闭自适应：no-distortion / no-leak / 自定义�
         near(cv.contentRect.u0, 0, 1e-12) &&
         near(cv.contentRect.v1, 1, 1e-12),
       'B6 设计比例窗口：contain / cover 都是整幅无变形'
+    );
+  }
+  {
+    /**
+     * B13 自由取景 = 固定最大画幅参考相机 + 离轴裁剪（2D crop）：
+     * 相机位置/fov 不随选中矩形或放大倍率变化，只有 viewOffset 变 —— 这样不同 z 的
+     * 图层（spine vs 背景）相对位置与最大画幅缩略图完全一致（无透视视差）。
+     */
+    const v1 = fitFree(1920, 1080, 'contain', {
+      x: 300,
+      y: 100,
+      w: 600,
+      h: 300,
+    });
+    const v2 = fitFree(1920, 1080, 'cover', {
+      x: 900,
+      y: 350,
+      w: 300,
+      h: 168.75,
+    });
+    const v3 = fitFree(2560, 1080, 'cover', {
+      x: 900,
+      y: 350,
+      w: 300,
+      h: 126.5625,
+    });
+    const vo = v1.viewOffset;
+    check(
+      !!vo &&
+        near(v1.fov, v2.fov, 1e-12) &&
+        near(v1.fov, v3.fov, 1e-12) &&
+        near(v1.camX, v2.camX, 1e-12) &&
+        near(v1.camX, v3.camX, 1e-12) &&
+        near(v1.camY, v2.camY, 1e-12) &&
+        near(v1.camY, v3.camY, 1e-12) &&
+        near(vo.fullWidth, FB.w, 1e-9) &&
+        near(vo.fullHeight, FB.h, 1e-9) &&
+        near(vo.offsetX, v1.displayRect.x - FB.x, 1e-9) &&
+        near(vo.offsetY, v1.displayRect.y - FB.y, 1e-9) &&
+        near(vo.width, v1.displayRect.w, 1e-9) &&
+        near(vo.height, v1.displayRect.h, 1e-9) &&
+        v2.viewOffset !== null &&
+        near(v2.viewOffset.width, 300, 1e-6) &&
+        near(v2.viewOffset.height, 168.75, 1e-6),
+      'B13 固定参考相机：fov/camX/camY 与取景矩形无关，只改 viewOffset',
+      vo ? JSON.stringify(vo) : 'null'
+    );
+    /** 非基准深度（spine z=-1000）的点：参考投影 + 裁剪结果与整幅缩略图裁切完全同解 */
+    const depth = 1000;
+    const wx = CAMX + (1100 - W / 2) * pxWorld;
+    const wy = designCamY + (H / 2 - 200) * pxWorld;
+    const refFull = {
+      x: (wx - v1.camX) / (depth * v1.tanHalfFov * (FB.w / FB.h)),
+      y: (wy - v1.camY) / (depth * v1.tanHalfFov),
+    };
+    const cropT = 1 - (2 * v1.viewOffset!.offsetY) / FB.h;
+    const cropB =
+      1 - (2 * (v1.viewOffset!.offsetY + v1.viewOffset!.height)) / FB.h;
+    const cropL = -1 + (2 * v1.viewOffset!.offsetX) / FB.w;
+    const cropR =
+      -1 + (2 * (v1.viewOffset!.offsetX + v1.viewOffset!.width)) / FB.w;
+    const cropped = {
+      x: ((refFull.x - cropL) / (cropR - cropL)) * 2 - 1,
+      y: ((refFull.y - cropB) / (cropT - cropB)) * 2 - 1,
+    };
+    const directRef = {
+      x:
+        (wx - v1.camX) /
+        (depth *
+          v1.tanHalfFov *
+          (v1.viewOffset!.fullWidth / v1.viewOffset!.fullHeight)),
+      y: (wy - v1.camY) / (depth * v1.tanHalfFov),
+    };
+    const viaCrop = cropPoint(v1.viewOffset, directRef.x, directRef.y);
+    check(
+      near(cropped.x, viaCrop.x, 1e-12) && near(cropped.y, viaCrop.y, 1e-12),
+      'B14 非基准深度点：缩略图整幅投影 + 裁剪 == 自由取景参考相机投影'
     );
   }
   {

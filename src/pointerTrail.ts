@@ -513,7 +513,17 @@ class TrailEmitter {
       return 1;
     }
     const d = Math.abs(this.planeZ - cam.position.z);
-    return (2 * d * Math.tan((cam.fov * DEG2RAD) / 2)) / h;
+    /**
+     * 自由取景（关闭自适应）下相机固定拍最大画幅，只靠 `setViewOffset` 裁出显示区：
+     * 实际在画布上看到的垂直世界高度要再乘裁剪窗口占参考图的比例
+     * `view.height / view.fullHeight`，否则放大后每 px 的世界位移会按未裁剪值算错。
+     */
+    const view = cam.view;
+    const viewScale =
+      view && view.enabled && view.fullHeight > 0
+        ? view.height / view.fullHeight
+        : 1;
+    return (2 * d * Math.tan((cam.fov * DEG2RAD) / 2) * viewScale) / h;
   }
 
   /**
