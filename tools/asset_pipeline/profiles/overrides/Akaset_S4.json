@@ -1,5 +1,5 @@
 {
-  "_note": "Framing calibrated against the 20:9 in-game capture (2560x1152): the game frames by height (visible height = design 750; width cropped to 1667), not width. Akaset_S4 has no texture layer, so the engine's no-texture design-depth fallback now anchors the virtual base at -height/2 (src/initScene.ts computeFitBase); with that fix + fitAspect:'height' the render matches the capture within ~2 px. Old fitAspect:'width' left the image ~2% smaller and vertically misaligned.",
+  "_note": "Framing calibrated against the 20:9 in-game capture (2560x1152): the game frames by height (visible height = design 750; width cropped to 1667), not width. Akaset_S4 has no texture layer, so the engine's no-texture design-depth fallback now anchors the virtual base at -height/2 (src/initScene.ts computeFitBase); with that fix + fitAspect:'height' the render matches the capture within ~2 px. Old fitAspect:'width' left the image ~2% smaller and vertically misaligned. respectColorModuleEnabled: glow02 has ColorModule.enabled=false but stale 0.39-1-0.39 alphaKeys; applying them gave a 1 s alpha pulse (the light flicker at the thigh) — Unity ignores a disabled ColorModule, so alpha must stay constant.",
   "skin": "Akaset_S4",
   "canvas": {
     "width": 1700,
@@ -7,5 +7,8 @@
     "fov": 59.255924,
     "cameraX": 0.0,
     "fitAspect": "height"
+  },
+  "calibration": {
+    "respectColorModuleEnabled": true
   }
 }

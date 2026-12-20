@@ -186,6 +186,72 @@ def _trail_config(tt: dict[str, Any]) -> dict[str, Any] | None:
     }
 
 
+def _raodong_fields(mat: dict[str, Any]) -> dict[str, Any] | None:
+    """`FX_qqc/raodong_add` distortion/noise layer parameters → config `raodong`.
+
+    Only emitted when the material decoder found both the shader's second
+    texture slot and usable transform parameters; simple materials are
+    untouched (goldens byte-identical).
+    """
+    rd = mat.get("raodong")
+    if not isinstance(rd, dict):
+        return None
+    rd_tex = rd.get("texture") or {}
+    if not rd_tex:
+        return None
+    try:
+        strength = float(rd.get("strength", 0.0))
+    except (TypeError, ValueError):
+        strength = 0.0
+    try:
+        rotater = float(rd.get("rotater", 0.0))
+    except (TypeError, ValueError):
+        rotater = 0.0
+    try:
+        mask_strength = float(rd.get("mask_strength", 1.0))
+    except (TypeError, ValueError):
+        mask_strength = 1.0
+    scale = rd.get("uv_scale") or [1.0, 1.0]
+    offset = rd.get("uv_offset") or [0.0, 0.0]
+    drift = rd.get("drift") or [0.0, 0.0]
+    out: dict[str, Any] = {
+        "uvScale": [round(float(scale[0]), 6), round(float(scale[1]), 6)],
+        "uvOffset": [round(float(offset[0]), 6), round(float(offset[1]), 6)],
+        "drift": [round(float(drift[0]), 6), round(float(drift[1]), 6)],
+        "strength": round(strength, 6),
+        "rotater": round(rotater, 6),
+    }
+    if abs(mask_strength - 1.0) > 1e-9:
+        out["maskStrength"] = round(mask_strength, 6)
+    if not rd.get("texture_is_main"):
+        out["textureFileName"] = str(rd_tex.get("name") or "") + ".png"
+    return out
+
+
+def _texture_st_fields(tex: dict[str, Any] | None, prefix: str) -> dict[str, Any]:
+    """Non-default material tiling/offset (`<slot>_ST`) → engine config fields.
+
+    Unity's vertex stage multiplies the particle UV (after module/custom-data
+    drift) by `m_Scale.xy` and adds `m_Offset.xy`.  Only emit when the slot is
+    actually transformed so calibrated goldens stay byte-identical.
+    """
+    if not isinstance(tex, dict):
+        return {}
+    sc = tex.get("scale") or [1.0, 1.0]
+    off = tex.get("offset") or [0.0, 0.0]
+    try:
+        sx, sy = round(float(sc[0]), 6), round(float(sc[1]), 6)
+        ox, oy = round(float(off[0]), 6), round(float(off[1]), 6)
+    except (TypeError, ValueError, IndexError):
+        return {}
+    out: dict[str, Any] = {}
+    if abs(sx - 1.0) > 1e-9 or abs(sy - 1.0) > 1e-9:
+        out[f"{prefix}UvScale"] = [sx, sy]
+    if abs(ox) > 1e-9 or abs(oy) > 1e-9:
+        out[f"{prefix}UvOffset"] = [ox, oy]
+    return out
+
+
 def _parse_mesh(
     store: BundleStore,
     source_bundle: str,
@@ -933,6 +999,11 @@ def build_particle_model(
         "groupRotation": None,
         "renderer": renderer,
     }
+    model.update(_texture_st_fields(main_tex, "texture"))
+    model.update(_texture_st_fields(mask_tex, "mask"))
+    raodong_cfg = _raodong_fields(mat)
+    if raodong_cfg is not None:
+        model["raodong"] = raodong_cfg
     if start_color_gradient is not None:
         model["startColorGradient"] = start_color_gradient
     if extended or abs(gravity_modifier) > 1e-9:
@@ -972,6 +1043,9 @@ def build_particle_model(
         "unit_texture_file": str(main_tex["name"]) + ".png",
         "main_texture": main_tex,
         "mask_texture": mask_tex,
+        "raodong_texture": (mat.get("raodong") or {}).get("texture")
+        if isinstance(mat.get("raodong"), dict)
+        else None,
         "source_bundle": source_bundle,
         "material_name": mat.get("name"),
         "material_bundle": mat.get("bundle"),

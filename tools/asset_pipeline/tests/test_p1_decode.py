@@ -38,6 +38,7 @@ from tools.asset_pipeline.decode.particle import (
     _curve,
     _scalar_curve_value,
     _start_color_gradient,
+    _texture_st_fields,
     _trail_config,
     build_particle_model,
     describe_particle_renderer,
@@ -1245,6 +1246,35 @@ class ScalingModeAndActionMountTest(unittest.TestCase):
             )
         )
         self.assertTrue(any("Point_Root" in w for w in warn))
+
+
+class ParticleTextureTransformTest(unittest.TestCase):
+    def test_non_default_st_and_identity_omitted(self):
+        self.assertEqual(
+            _texture_st_fields({"scale": [1.0, 1.0], "offset": [0.0, 0.0]}, "texture"), {}
+        )
+        self.assertEqual(
+            _texture_st_fields({"scale": [5.0, 1.0], "offset": [0.0, 0.0]}, "texture"),
+            {"textureUvScale": [5.0, 1.0]},
+        )
+        self.assertEqual(
+            _texture_st_fields({"scale": [1.0, -1.0], "offset": [0.0, -0.01]}, "mask"),
+            {"maskUvScale": [1.0, -1.0], "maskUvOffset": [0.0, -0.01]},
+        )
+        self.assertEqual(_texture_st_fields(None, "mask"), {})
+
+    def test_projector_keeps_texture_transform_fields(self):
+        model = {
+            "type": "particle",
+            "name": "yu02",
+            "textureUvScale": [-2.5, 1.0],
+            "maskUvScale": [1.0, -1.0],
+            "maskUvOffset": [0.0, -0.01],
+        }
+        clean = _clean_particle_model(model)
+        self.assertEqual(clean["textureUvScale"], [-2.5, 1.0])
+        self.assertEqual(clean["maskUvScale"], [1.0, -1.0])
+        self.assertEqual(clean["maskUvOffset"], [0.0, -0.01])
 
 
 class BatchTargetTest(unittest.TestCase):

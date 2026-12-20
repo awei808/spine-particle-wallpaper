@@ -52,6 +52,11 @@ PARTICLE_CONFIG_KEYS = [
     "sizeModule",
     "colorModule",
     "uv",
+    "textureUvScale",
+    "textureUvOffset",
+    "maskUvScale",
+    "maskUvOffset",
+    "raodong",
     "customData",
     "emission",
     "shape",
@@ -416,7 +421,7 @@ def project_scene(
     # ---------------- assets: particle textures ---------------------
     for pt in scene.get("particles") or []:
         meta = pt.get("meta") or {}
-        for key in ("main_texture", "mask_texture"):
+        for key in ("main_texture", "mask_texture", "raodong_texture"):
             tex = meta.get(key)
             if not tex:
                 continue

@@ -289,6 +289,75 @@ def _declared(shader: dict[str, Any], name: str) -> bool:
     return name in props
 
 
+def _shader_default_float(shader: dict[str, Any], name: str, default: float) -> float:
+    """Numeric default value of a declared shader property (``m_DefValue[0]``)."""
+    for prop in shader.get("props") or []:
+        if not isinstance(prop, dict) or str(prop.get("m_Name") or "") != name:
+            continue
+        try:
+            return float(prop.get("m_DefValue[0]", default))
+        except (TypeError, ValueError):
+            return default
+    return default
+
+
+def _raodong_cfg(
+    shader: dict[str, Any],
+    floats: dict[str, float],
+    colors: dict[str, dict[str, float]],
+    textures: dict[str, dict[str, Any]],
+    main_tex: dict[str, Any] | None,
+) -> dict[str, Any] | None:
+    """Decode the ``FX_qqc/raodong_add`` distortion/noise layer parameters.
+
+    The shader samples a second noise texture (`_Raodong_tex`) and uses its
+    `.xy` to distort the diffuse UV; the noise layer itself rotates / scrolls
+    independently (`_Rotater`, `_Rongdong_UV`, `_Raodong_tex_ST`).  Only emitted
+    when the shader declares `_Raodong_tex` and the slot resolves, so existing
+    simple UV-scroll materials stay untouched.
+    """
+    rd_tex = textures.get("_Raodong_tex")
+    if not _declared(shader, "_Raodong_tex") or not isinstance(rd_tex, dict):
+        return None
+    if not main_tex:
+        return None
+    drift = colors.get("_Rongdong_UV") or {}
+    try:
+        dx = round(float(drift.get("r", 0.0)), 6)
+        dy = round(float(drift.get("g", 0.0)), 6)
+    except (TypeError, ValueError):
+        dx, dy = 0.0, 0.0
+    try:
+        strength = float(floats.get("_G_Raodong_qiangdu", _shader_default_float(shader, "_G_Raodong_qiangdu", 0.2)))
+    except (TypeError, ValueError):
+        strength = 0.2
+    try:
+        rotater = float(floats.get("_Rotater", _shader_default_float(shader, "_Rotater", 0.5)))
+    except (TypeError, ValueError):
+        rotater = 0.5
+    try:
+        mask_strength = float(floats.get("_qiangdu", _shader_default_float(shader, "_qiangdu", 1.0)))
+    except (TypeError, ValueError):
+        mask_strength = 1.0
+    rd_scale = rd_tex.get("scale") or [1.0, 1.0]
+    rd_offset = rd_tex.get("offset") or [0.0, 0.0]
+    out: dict[str, Any] = {
+        "texture": rd_tex,
+        "texture_is_main": (
+            rd_tex.get("pid") == main_tex.get("pid")
+            and rd_tex.get("name") == main_tex.get("name")
+            and rd_tex.get("bundle") == main_tex.get("bundle")
+        ),
+        "uv_scale": [round(float(rd_scale[0]), 6), round(float(rd_scale[1]), 6)],
+        "uv_offset": [round(float(rd_offset[0]), 6), round(float(rd_offset[1]), 6)],
+        "drift": [dx, dy],
+        "strength": round(strength, 6),
+        "rotater": round(rotater, 6),
+        "mask_strength": round(mask_strength, 6),
+    }
+    return out
+
+
 def _color_list(c: dict[str, Any] | None) -> list[float] | None:
     if not isinstance(c, dict):
         return None
@@ -431,6 +500,22 @@ def describe_material(
             continue
         tex = _describe_texture(store, rel or material_bundle_rel, env, tref, candidates)
         if tex is not None:
+            # Unity serializes per-slot tiling/offset as `m_Scale` / `m_Offset`
+            # (shader uniforms `<slot>_ST`).  The particle renderer multiplies the
+            # vertex UV by this transform (e.g. Akaset yu02 `_Texture` x=-2.5,
+            # which mirrors and tiles the fish sheet).  Preserve it on the texture
+            # record so the projector can emit the non-default transform.
+            sc = env_entry.get("m_Scale") or {}
+            off = env_entry.get("m_Offset") or {}
+            try:
+                sx = float(sc.get("x", 1.0))
+                sy = float(sc.get("y", 1.0))
+                ox = float(off.get("x", 0.0))
+                oy = float(off.get("y", 0.0))
+            except (TypeError, ValueError):
+                sx, sy, ox, oy = 1.0, 1.0, 0.0, 0.0
+            tex["scale"] = [round(sx, 6), round(sy, 6)]
+            tex["offset"] = [round(ox, 6), round(oy, 6)]
             textures[key] = tex
     main_tex = None
     main_key = None
@@ -454,6 +539,7 @@ def describe_material(
         if key in textures:
             mask_tex = textures[key]
             break
+    raodong = _raodong_cfg(shader, floats, colors, textures, main_tex)
     uv_t = colors.get("_UV_t") or {}
     alphe = _material_alphe(shader, floats)
     tint: list[float] | None = None
@@ -487,4 +573,5 @@ def describe_material(
         "color_key": color_key,
         "color_value": _color_list(colors.get(color_key)) if color_key else None,
         "distortion": bool(shader.get("distortion")),
+        "raodong": raodong,
     }
