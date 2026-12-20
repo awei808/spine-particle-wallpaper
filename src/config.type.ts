@@ -2362,6 +2362,16 @@ export type ParticleMinMax = {
   headSlope?: number;
   /** 末键 `outSlope`（`post = Linear` 时用） */
   tailSlope?: number;
+  /**
+   * `minCurve`（B 侧，`keysB`）自己的端点外推元数据。
+   * Unity 对 maxCurve 与 minCurve 分别序列化 `m_PreInfinity` / `m_PostInfinity` 与斜率；
+   * mode=2（TwoCurves）下 `keysB` 必须用这一组而不是 A 侧的值。
+   * 缺省 ⇒ 回退到 A 侧字段（兼容旧 config）。
+   */
+  preB?: number;
+  postB?: number;
+  headSlopeB?: number;
+  tailSlopeB?: number;
 };
 
 export type ParticleMeshConfig = MeshConfig & {
@@ -2494,6 +2504,18 @@ export type ParticleMeshConfig = MeshConfig & {
    * 其余 7 个为 0 ⇒ 这是"扫光消失时星星出现"的机制本身。
    */
   startDelay: number;
+  /**
+   * `ParticleSystem.startDelay` 的 MinMaxCurve 形态（`minMaxState ≠ 0` 且非零时解码器写出）。
+   *
+   * Unity 的 Start Delay 是 MinMaxCurve；原解码器只取 `scalar`，把所有非恒定档压成常量：
+   * 全皮肤扫描里 4 个动作特效（2 个皮肤，`FX_UI/..._touch2 lianhua`）是 TwoConstants
+   * `[1.0, 1.5]` s。`mode = 3` 在每次系统起播（构造/`restart`/`clear→ensureStarted`）
+   * 时抽一次随机延时；`mode = 1` 取曲线 t=0 值，`mode = 2` 在 t=0 两曲线间按一次随机
+   * 系数插值（两者属近似，现有素材未使用；与 `spawnValue` 同口径）。
+   * ⚠️ `startDelay` 数值字段始终保留作为回退；本字段缺省 `undefined` ⇒ 直接走数值路径，
+   * 不消耗 rng，旧工程逐位不变。
+   */
+  startDelayCurve?: ParticleMinMax;
   /** 节点的 Z 轴旋角（度）—— 决定 Circle 形状上粒子的初始相位 */
   nodeRotZ: number;
   /** 本地 +Z 经节点四元数旋转后投影到 XY 并归一化（发射方向）；无分量时给 [0,0] */
@@ -2577,8 +2599,24 @@ export type ParticleMeshConfig = MeshConfig & {
    *
    * ⚠️ 假设：`Physics.gravity` 保持 Unity 默认 (0, −9.81, 0)。
    * 缺省 0 ⇒ **旧 config 零影响**。
+   *
+   * ⚠️ 本字段是**常量近似值**：`gravityModifier` 在 Unity 里是 MinMaxCurve。
+   *   非恒定档（`mode = 1/2/3`，例如 `TwoConstants` 随机两常量）解码器会额外写出
+   *   `gravityModifierCurve`，引擎优先消费它（逐粒子按 `mixFor(p.vmix, MIX_GRAVITY)`
+   *   固定随机系数 + **系统归一化时间** `(systemTime − startDelay) / cycleSec` 求值，
+   *   这是 Unity MainModule 曲线的实测口径，不是粒子 `age/life`）；本字段保留作为旧引擎/
+   *   畸形配置的兼容回退。
    */
   gravityModifier?: number;
+  /**
+   * `InitialModule.gravityModifier` 的曲线/随机形态（`minMaxState ≠ 0` 且非零时写出）。
+   * 语义同其他 `ParticleMinMax`：`mode=3` 逐粒子 `[b,a]` 固定随机；`mode=1/2` 曲线按
+   * **系统归一化时间**求值（`(systemTime − startDelay) / cycleSec`，循环系统按周期取模，
+   * 非循环钳在 [0,1]；Unity 2022.3 `GravityProbe.cs` 实测：Linear 曲线在 duration=1 下
+   * 结果与粒子 `startLifetime` 无关）。世界加速度 = `−曲线值 × 9.81 × unitScale`（不乘
+   * `localScale`，与常量路径同一公式）。缺省 `undefined` ⇒ 走数值 `gravityModifier`。
+   */
+  gravityModifierCurve?: ParticleMinMax;
   /**
    * RotationModule（rotationOverLifetime）：
    * - `a` = 标量角速度（**弧度/秒**）
@@ -2819,9 +2857,28 @@ export type ParticleMeshConfig = MeshConfig & {
     };
   };
   sizeModule: { enabled: boolean; curve: ParticleMinMax };
-  /** 有效 alpha 随寿命的曲线（已按 Unity 语义折算过；见 alphaSource） */
+  /**
+   * 有效 alpha / RGB 随寿命的曲线（已按 Unity 语义折算过；见 alphaSource）。
+   *
+   * Unity 的 Color over Lifetime 是 `MinMaxGradient`：
+   *   · `mode = 1` Gradient：max 侧一条梯度，RGBA 同时沿寿命变化；
+   *   · `mode = 3` TwoGradients：max/min 两条梯度，每颗粒子按出生抽签系数在两梯度间
+   *     做 lerp（alpha 与 RGB 用同一个 `mixFor(p.vmix, MIX_ALPHA)`）；
+   *   · `enabled = false` 时 Unity 完全忽略梯度 —— 既有 golden 对 alpha 仍有
+   *     `alphaSource = 'constant'` 的残留兼容路径，但 RGB 只在 `enabled = true` 且
+   *     梯度非白时由解码器写出 `colorKeys`（旧 config 缺省 ⇒ 不乘，逐位不变）。
+   */
   colorModule: {
     enabled: boolean;
+    /**
+     * Unity `MinMaxGradient` 的 `minMaxState`（缺省 = 1 Gradient，兼容旧 config）：
+     *   0 = Color（常量色，写进 constant 的 alphaKeys/colorKeys）
+     *   1 = Gradient（沿寿命采样 max 梯度）
+     *   2 = TwoColors（每粒子二选一 min/max 常量色，写入 `mode: 2` + `*KeysMin`）
+     *   3 = TwoGradients（省略 `mode`，由 `alphaMix`/`colorMix` 推断，逐粒子插值）
+     *   4 = RandomColor（出生时按 `mixFor(vmix, MIX_COLOR_RANDOM)` 从梯度取一点，终生不变）
+     */
+    mode?: number;
     alphaKeys: number[][];
     /**
      * ★ `MinMaxGradient` 的 **min 侧**（`minMaxState = 3` TwoGradients 才有）。
@@ -2834,6 +2891,18 @@ export type ParticleMeshConfig = MeshConfig & {
     alphaKeysMin?: number[][];
     /** `true` ⇒ 逐粒子按出生抽签的 `vmix` 在 `alphaKeys` ↔ `alphaKeysMin` 之间 lerp */
     alphaMix?: boolean;
+    /**
+     * `Color over Lifetime` 的 **RGB 梯度 max 侧**：`[[t, [r,g,b]], ...]`，t∈[0,1]。
+     * 与 `alphaKeys` 的时间轴各自独立（Unity Gradient 的颜色键与 alpha 键分开存）。
+     * 只在 `enabled = true` 且梯度非白时由解码器写出；缺省 ⇒ RGB 乘子恒 1（旧工程逐位不变）。
+     * 全皮肤扫描里 101 个皮肤 876 个系统是 Gradient 模式（其中 105 个 / 35 皮肤非白 RGB）。
+     * mode 0/2 的常量色也会写成长度为 2 的常量 keys；mode 4 同样写 max 梯度调色板。
+     */
+    colorKeys?: Array<[number, number[]]>;
+    /** `mode = 3`（TwoGradients）的 **RGB min 侧**；解码器保证与 `colorKeys` 成对出现 */
+    colorKeysMin?: Array<[number, number[]]>;
+    /** `true` ⇒ 逐粒子在 `colorKeys` ↔ `colorKeysMin` 之间 lerp（与 `alphaMix` 同因子） */
+    colorMix?: boolean;
     /** colorModule = 来自 ColorModule.gradient；constant = ColorModule 关闭，旧配置
      *  仍按残留 alphaKeys 近似未公开 shader 淡出（既有 golden 的兼容路径，存疑项）；
      *  disabled = 显式确认 ColorModule 关闭、alpha 恒定（profile 打开

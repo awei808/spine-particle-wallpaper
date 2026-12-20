@@ -642,10 +642,21 @@ function spawnValue(mm: ParticleMinMax, rng: Rng): number {
           ? mm.a *
             curveAt(mm.keysA, 0, mm.pre, mm.post, mm.headSlope, mm.tailSlope)
           : mm.a;
+      const preB = Number.isFinite(mm.preB as number)
+        ? (mm.preB as number)
+        : mm.pre;
+      const postB = Number.isFinite(mm.postB as number)
+        ? (mm.postB as number)
+        : mm.post;
+      const headB = Number.isFinite(mm.headSlopeB as number)
+        ? (mm.headSlopeB as number)
+        : mm.headSlope;
+      const tailB = Number.isFinite(mm.tailSlopeB as number)
+        ? (mm.tailSlopeB as number)
+        : mm.tailSlope;
       const lo =
         mm.keysB && mm.keysB.length > 0
-          ? mm.b *
-            curveAt(mm.keysB, 0, mm.pre, mm.post, mm.headSlope, mm.tailSlope)
+          ? mm.b * curveAt(mm.keysB, 0, preB, postB, headB, tailB)
           : mm.b;
       return lo + (hi - lo) * rng.next();
     }
@@ -687,8 +698,7 @@ function lifeMul(mm: ParticleMinMax, t: number, mix = 0): number {
         return mm.a;
       }
       return (
-        mm.a *
-        curveAt(mm.keysA, t, mm.pre, mm.post, mm.headSlope, mm.tailSlope)
+        mm.a * curveAt(mm.keysA, t, mm.pre, mm.post, mm.headSlope, mm.tailSlope)
       );
     }
     case 2: {
@@ -697,10 +707,21 @@ function lifeMul(mm: ParticleMinMax, t: number, mix = 0): number {
           ? mm.a *
             curveAt(mm.keysA, t, mm.pre, mm.post, mm.headSlope, mm.tailSlope)
           : mm.a;
+      const preB = Number.isFinite(mm.preB as number)
+        ? (mm.preB as number)
+        : mm.pre;
+      const postB = Number.isFinite(mm.postB as number)
+        ? (mm.postB as number)
+        : mm.post;
+      const headB = Number.isFinite(mm.headSlopeB as number)
+        ? (mm.headSlopeB as number)
+        : mm.headSlope;
+      const tailB = Number.isFinite(mm.tailSlopeB as number)
+        ? (mm.tailSlopeB as number)
+        : mm.tailSlope;
       const lo =
         mm.keysB && mm.keysB.length > 0
-          ? mm.b *
-            curveAt(mm.keysB, t, mm.pre, mm.post, mm.headSlope, mm.tailSlope)
+          ? mm.b * curveAt(mm.keysB, t, preB, postB, headB, tailB)
           : mm.b;
       return lo + (hi - lo) * mix;
     }
@@ -717,6 +738,65 @@ function lifeMul(mm: ParticleMinMax, t: number, mix = 0): number {
  */
 function lifeMulMix(mm: ParticleMinMax, t: number, mix: number): number {
   return lifeMul(mm, t, mix);
+}
+
+/**
+ * 校验并清洗运行期的 MinMaxCurve（用于新增的 `gravityModifierCurve` / `startDelayCurve`）。
+ * 配置写坏（`{}` / 缺 mode/a/b / keys 含非有限数）时返回 null，走旧数值字段回退，
+ * 避免 `lifeMul` 产生 undefined → `p.gvy` 变 NaN 把粒子位置污染成整屏消失。
+ */
+function sanitizeMinMax(mm: any): ParticleMinMax | null {
+  if (!mm || typeof mm !== 'object') {
+    return null;
+  }
+  const mode = mm.mode;
+  if (
+    typeof mode !== 'number' ||
+    !Number.isFinite(mode) ||
+    Math.floor(mode) !== mode ||
+    mode < 0 ||
+    mode > 3
+  ) {
+    return null;
+  }
+  if (
+    typeof mm.a !== 'number' ||
+    !Number.isFinite(mm.a) ||
+    typeof mm.b !== 'number' ||
+    !Number.isFinite(mm.b)
+  ) {
+    return null;
+  }
+  const validKeys = (keys: any): boolean => {
+    if (keys === undefined) return true;
+    if (!Array.isArray(keys)) return false;
+    return keys.every(
+      (k: any) =>
+        Array.isArray(k) &&
+        k.length >= 2 &&
+        Number.isFinite(k[0]) &&
+        Number.isFinite(k[1])
+    );
+  };
+  if (!validKeys(mm.keysA) || !validKeys(mm.keysB)) {
+    return null;
+  }
+  for (const field of [
+    'pre',
+    'post',
+    'headSlope',
+    'tailSlope',
+    'preB',
+    'postB',
+    'headSlopeB',
+    'tailSlopeB',
+  ]) {
+    const v = mm[field];
+    if (v !== undefined && (typeof v !== 'number' || !Number.isFinite(v))) {
+      return null;
+    }
+  }
+  return mm as ParticleMinMax;
 }
 
 /**
@@ -810,6 +890,8 @@ const MIX_ORBITAL_X = 22;
 const MIX_ORBITAL_Y = 23;
 const MIX_ORBITAL_Z = 24;
 const MIX_RADIAL = 25;
+const MIX_GRAVITY = 26;
+const MIX_COLOR_RANDOM = 27;
 
 /** 由 `p.vmix`（salt=0 原样返回）派生的逐属性独立随机系数，返回 `[0,1)` */
 function mixFor(vmix: number, salt: number): number {
@@ -1423,6 +1505,17 @@ export class ParticleAnimator {
    * `0` ⇒ 整套重力逻辑短路（其余 10 个系统逐位不变）。
    */
   private gravAccY = 0;
+  /**
+   * `gravityModifierCurve`（`InitialModule.gravityModifier` 的 MinMaxCurve 形态）。
+   * 非 null 时每帧按**系统归一化时间**（`(systemTime − startDelay)/cycleSec`）与逐粒子
+   * 随机系数求值，覆盖常量 `gravAccY`；缺省 null ⇒ 走既有常量路径，旧工程逐位不变。
+   */
+  private gravCurve: ParticleMinMax | null = null;
+  /** 曲线重力换算系数 = `−9.81 × unitScale`（不乘 localScale，与常量路径同口径） */
+  private gravCurveScale = 0;
+  /** `startDelayCurve`（MinMaxCurve 形态）与本次起播的有效延时（秒） */
+  private startDelayCurve: ParticleMinMax | null = null;
+  private startDelayVal = 0;
 
   /* ══════════════════════════════════════════════════════════════════════════
    * P2「按速度与力」—— 六个模块的**预计算开关**（2026-10-16）
@@ -1750,6 +1843,18 @@ export class ParticleAnimator {
         ? spriteTiltDeg
         : 0;
     this.rng = new Rng(1013 + meshConfig.name.length * 7919);
+    /**
+     * P0（2026-12-21）：`startDelay` / `gravityModifier` 的 MinMaxCurve 形态。
+     * 只在新字段存在时才走入新路径；旧 config 缺省 ⇒ 不消耗 rng，逐位不变。
+     */
+    this.startDelayCurve = sanitizeMinMax(meshConfig.startDelayCurve);
+    // 只有真正开跑（autoplay=true）的系统才在构造时抽样；autoplay=false 的动作
+    // 特效等 ensureStarted()/restart() 起播时再抽，避免多消耗一次无用的 rng。
+    this.startDelayVal = this.started ? this.sampleStartDelay() : 0;
+    this.gravCurve = sanitizeMinMax(meshConfig.gravityModifierCurve);
+    this.gravCurveScale =
+      -9.81 *
+      (Number.isFinite(meshConfig.unitScale) ? meshConfig.unitScale : 1);
     /**
      * 节点世界四元数 → 本地三轴在屏幕上的投影。仅在 config 显式提供 `nodeQuat`
      * 时启用（缺省走旧的 `nodeRotZ` 2D 口径，已有工程逐位不变）。
@@ -2178,7 +2283,10 @@ export class ParticleAnimator {
     this.geometry.setAttribute('aAlpha', this.alphaAttr);
     this.geometry.setAttribute('aStartCol', this.startColAttr);
     if (this.raodongOn) {
-      this.rdAttr = new THREE.BufferAttribute(new Float32Array(max * vpp * 4), 4);
+      this.rdAttr = new THREE.BufferAttribute(
+        new Float32Array(max * vpp * 4),
+        4
+      );
       this.geometry.setAttribute('aRd', this.rdAttr);
     }
     this.geometry.setDrawRange(0, 0);
@@ -2542,6 +2650,27 @@ export class ParticleAnimator {
   }
 
   /* ── 发射 ────────────────────────────────────────────────────────────── */
+
+  /** 旧数值 `startDelay` 路径（不消耗 rng；非有限按 0，负值钳 0）。 */
+  private fallbackStartDelay(): number {
+    const c = this.cfg;
+    return Number.isFinite(c.startDelay) ? Math.max(0, c.startDelay) : 0;
+  }
+
+  /**
+   * 取本次系统起播的 startDelay（秒）。
+   *   · 有 `startDelayCurve` ⇒ 按 Unity MinMaxCurve 语义抽样（TwoConstants 每次起播
+   *     抽一次；Curve 取 t=0 处的值；TwoCurves 在 t=0 两曲线间按一次随机系数插值
+   *     —— 后两者为近似，现有素材只用到 mode3）；只在这时才消耗 `rng`；
+   *   · 否则用旧数值 `startDelay`（非有限按 0，负值钳 0）。
+   */
+  private sampleStartDelay(): number {
+    if (this.startDelayCurve) {
+      const v = spawnValue(this.startDelayCurve, this.rng);
+      return Number.isFinite(v) ? Math.max(0, v) : 0;
+    }
+    return this.fallbackStartDelay();
+  }
 
   /**
    * 生一颗粒子。
@@ -3361,7 +3490,7 @@ export class ParticleAnimator {
      * 实现口径：把发射相关的系统时钟整体后移 `delay`（Unity 里 InitialModule 的
      * startDelay 就是"发射前先等这么久"）。只影响**发射**，不推进已有粒子。
      */
-    const delay = Number.isFinite(c.startDelay) ? Math.max(0, c.startDelay) : 0;
+    const delay = this.startDelayVal;
     const emitTime = this.systemTime - delay;
     const prevEmitTime = prevSystemTime - delay;
     /**
@@ -3471,6 +3600,19 @@ export class ParticleAnimator {
     const u = c.unitScale;
     const s = c.localScale;
     const nv = this.noiseVec;
+    /**
+     * `gravityModifierCurve` 的采样时间：**MainModule 曲线按系统归一化时间**采样，
+     * 不是粒子 `age/life`。Unity 2022.3 实测（`D:/Unity/exp/pprobe/GravityProbe.cs`，
+     * 2026-12-21）：Linear(0→1) 曲线、duration=1 时，startLifetime=2 与 10 的粒子在
+     * t=0.5 的 vel.y 完全相同（−1.2753），与 ∫₀^0.5 −9.81·(t/1) dt 吻合；t=0.6 出生
+     * 于 0.5s 的粒子在 0.6s 的 vel.y 也按系统时间 0.5→0.6 的曲线值累积。
+     * 循环系统按 `cycleSec` 取模；非循环系统钳在 [0,1]（旧工程无该字段时不影响）。
+     */
+    const gravCycle = Math.max(0.01, c.cycleSec);
+    const gravElapsed = Math.max(0, this.systemTime - delay) / gravCycle;
+    const gravT = this.looping
+      ? modPos(gravElapsed, 1)
+      : Math.min(1, gravElapsed);
     for (let i = 0; i < this.particles.length; i++) {
       const p = this.particles[i];
       const pr = p.age / p.life;
@@ -3497,16 +3639,8 @@ export class ParticleAnimator {
          *   · 旧路径：按节点绕 Z 的旋角 `p.localRot` 旋转 x/y，z 只进入速度大小。
          * ★ P2：`space === 1`(World) ⇒ **不**做这个折算。
          */
-        const lvx = lifeMulMix(
-          c.velocity.x,
-          pr,
-          mixFor(p.vmix, MIX_VEL_X)
-        );
-        const lvy = lifeMulMix(
-          c.velocity.y,
-          pr,
-          mixFor(p.vmix, MIX_VEL_Y)
-        );
+        const lvx = lifeMulMix(c.velocity.x, pr, mixFor(p.vmix, MIX_VEL_X));
+        const lvy = lifeMulMix(c.velocity.y, pr, mixFor(p.vmix, MIX_VEL_Y));
         const lvz = this.volZOn
           ? lifeMulMix(c.velocity.z!, pr, mixFor(p.vmix, MIX_VEL_Z))
           : 0;
@@ -3568,7 +3702,11 @@ export class ParticleAnimator {
            *   ⇒ 等价写法 `(粒子本地坐标 + 偏移) × frequency`。
            */
           const off =
-            lifeMulMix(c.noise.scrollSpeed!, pr, mixFor(p.vmix, MIX_NOISE_SCROLL)) * this.systemTime;
+            lifeMulMix(
+              c.noise.scrollSpeed!,
+              pr,
+              mixFor(p.vmix, MIX_NOISE_SCROLL)
+            ) * this.systemTime;
           sx = (p.x / (s * u) + off) * freq;
           sy = (p.y / (s * u) + off) * freq;
           sz = off * freq;
@@ -3632,7 +3770,23 @@ export class ParticleAnimator {
        * 用半隐式欧拉（先累速度、再积分位置），与 Unity 内部的积分顺序一致。
        * ★ `gravAccY === 0` ⇒ 整段短路，其余系统逐位不变。
        */
-      if (this.gravAccY !== 0) {
+      if (this.gravCurve) {
+        /**
+         * P0（2026-12-21）：`InitialModule.gravityModifier` 的 MinMaxCurve 形态。
+         * Unity 实测（GravityProbe.cs）：`gravityModifier` 属 MainModule，mode1/2 曲线
+         * 按**系统归一化时间** `gravT = systemTime / cycleSec` 逐帧求值（不是粒子
+         * `pr = age/life`）；mode2/3 的逐粒子固定随机系数用 `MIX_GRAVITY`。再乘
+         * `−9.81 × unitScale`（与常量路径同一世界单位口径，不乘 localScale）。
+         */
+        const gm = lifeMulMix(
+          this.gravCurve,
+          gravT,
+          mixFor(p.vmix, MIX_GRAVITY)
+        );
+        if (Number.isFinite(gm) && gm !== 0) {
+          p.gvy += gm * this.gravCurveScale * pdt;
+        }
+      } else if (this.gravAccY !== 0) {
         p.gvy += this.gravAccY * pdt;
       }
 
@@ -3646,10 +3800,8 @@ export class ParticleAnimator {
        */
       if (this.folOn) {
         const fo = c.force!;
-        const fax =
-          lifeMulMix(fo.x, pr, mixFor(p.vmix, MIX_FORCE_X)) * s * u;
-        const fay =
-          lifeMulMix(fo.y, pr, mixFor(p.vmix, MIX_FORCE_Y)) * s * u;
+        const fax = lifeMulMix(fo.x, pr, mixFor(p.vmix, MIX_FORCE_X)) * s * u;
+        const fay = lifeMulMix(fo.y, pr, mixFor(p.vmix, MIX_FORCE_Y)) * s * u;
         const faz = fo.z
           ? lifeMulMix(fo.z, pr, mixFor(p.vmix, MIX_FORCE_Z)) * s * u
           : 0;
@@ -3755,11 +3907,7 @@ export class ParticleAnimator {
           const L = Math.sqrt(rx * rx + ry * ry + rz * rz);
           if (L > 1e-5) {
             const k =
-              (lifeMulMix(
-                c.velocity!.radial!,
-                pr,
-                mixFor(p.vmix, MIX_RADIAL)
-              ) *
+              (lifeMulMix(c.velocity!.radial!, pr, mixFor(p.vmix, MIX_RADIAL)) *
                 s *
                 u *
                 pdt) /
@@ -3776,16 +3924,13 @@ export class ParticleAnimator {
             ry,
             rz,
             vo.orbitalX
-              ? lifeMulMix(vo.orbitalX, pr, mixFor(p.vmix, MIX_ORBITAL_X)) *
-                pdt
+              ? lifeMulMix(vo.orbitalX, pr, mixFor(p.vmix, MIX_ORBITAL_X)) * pdt
               : 0,
             vo.orbitalY
-              ? lifeMulMix(vo.orbitalY, pr, mixFor(p.vmix, MIX_ORBITAL_Y)) *
-                pdt
+              ? lifeMulMix(vo.orbitalY, pr, mixFor(p.vmix, MIX_ORBITAL_Y)) * pdt
               : 0,
             vo.orbitalZ
-              ? lifeMulMix(vo.orbitalZ, pr, mixFor(p.vmix, MIX_ORBITAL_Z)) *
-                pdt
+              ? lifeMulMix(vo.orbitalZ, pr, mixFor(p.vmix, MIX_ORBITAL_Z)) * pdt
               : 0
           );
           rx = w[0];
@@ -3965,9 +4110,7 @@ export class ParticleAnimator {
     /** 逐粒子 startColor（4 float/顶点）——见 startColAttr 的说明 */
     const scs = this.startColAttr.array as Float32Array;
     /** raodong 额外顶点流 `(baseU, baseV, customData.x, 0)`；非 raodong 为 null */
-    const rds = this.rdAttr
-      ? (this.rdAttr.array as Float32Array)
-      : null;
+    const rds = this.rdAttr ? (this.rdAttr.array as Float32Array) : null;
 
     const tilesX = c.uv.enabled ? Math.max(1, c.uv.tilesX) : 1;
     const tilesY = c.uv.enabled ? Math.max(1, c.uv.tilesY) : 1;
@@ -4023,12 +4166,38 @@ export class ParticleAnimator {
      */
     const cm = c.colorModule;
     const alphaOn = !!cm && cm.alphaSource !== 'disabled';
+    /**
+     * Unity `MinMaxGradient.minMaxState`：缺省 1 Gradient（旧 config 兼容）。
+     * 0 Color（常量）/ 1 Gradient（寿命采样）/ 2 TwoColors（逐粒子二选一常量）/
+     * 3 TwoGradients（省略 mode，由 alphaMix/colorMix 推断，逐粒子 lerp）/
+     * 4 RandomColor（出生时按 `MIX_COLOR_RANDOM` 从梯度取一点，终生不变）。
+     */
+    const colorMode =
+      cm && Number.isFinite(cm.mode as number)
+        ? Math.floor(cm.mode as number)
+        : 1;
     const alKeys = alphaOn ? cm.alphaKeys : [];
     /**
      * ★ `TwoGradients` 的 min 侧（逐粒子在两条之间 lerp）。
      * 缺省（旧 config）⇒ `undefined` ⇒ `alphaAt` 直接返回 `alKeys` 的值，逐位一致。
      */
     const alKeysMin = alphaOn && cm.alphaMix ? cm.alphaKeysMin : undefined;
+    /**
+     * P0（2026-12-21）：Color over Lifetime 的 RGB 梯度（Unity `MinMaxGradient`）。
+     * 只认 `enabled = true` 且解码器写出了非白 `colorKeys`；旧 config 缺省 ⇒ 不乘。
+     * `colorKeysMin` 存在时与 alpha 共用同一个逐粒子抽签系数 `MIX_ALPHA`。
+     */
+    const colKeysOn = !!(
+      cm &&
+      cm.enabled &&
+      cm.colorKeys &&
+      cm.colorKeys.length
+    );
+    const colKeysMax = colKeysOn ? cm!.colorKeys : undefined;
+    const colKeysMin =
+      colKeysOn && cm!.colorMix && cm!.colorKeysMin && cm!.colorKeysMin.length
+        ? cm!.colorKeysMin
+        : undefined;
 
     let n = 0;
     for (let i = 0; i < this.particles.length; i++) {
@@ -4039,6 +4208,15 @@ export class ParticleAnimator {
       //   快照里就会读到一颗已经不该渲染的粒子上的陈旧值。
       p.uvFrame = -1;
       const pr = p.age / p.life;
+      /**
+       * ColorModule 的采样/抽签：
+       *   · mode 4 RandomColor ⇒ 出生时固定的随机梯度位置（终生不变）；
+       *   · mode 2 TwoColors ⇒ 逐粒子二选一 min/max 常量色；
+       *   · 其余（0/1/3）⇒ 按归一化寿命 pr 采样梯度。
+       */
+      const colorSampleT =
+        colorMode === 4 ? mixFor(p.vmix, MIX_COLOR_RANDOM) : pr;
+      const colorPickMin = colorMode === 2 && mixFor(p.vmix, MIX_ALPHA) < 0.5;
       /**
        * `raodong_add` 的 `vs_TEXCOORD1.x` = `Custom1.x`（见构造函数 uniforms 注释）。
        * CustomDataModule 关闭时 Unity 不产出该流 ⇒ 0；开启时取 `vector0_0` 曲线。
@@ -4136,6 +4314,43 @@ export class ParticleAnimator {
         ca *= ma;
       }
       /**
+       * ── P0 Color over Lifetime RGB（2026-12-21）──
+       * `ColorModule.gradient` 的 RGB 键按 `colorMode` 处理后**逐通道乘进** `startColor`：
+       *   · mode 2 TwoColors ⇒ 与 alpha 同抽签（`colorPickMin`）二选一常量色；
+       *   · mode 4 RandomColor ⇒ 出生固定的随机梯度点（`colorSampleT`）；
+       *   · mode 1/3/0 ⇒ 沿归一化寿命 `pr` 采样；mode 3 的 min 侧与 alpha 共用
+       *     `mixFor(p.vmix, MIX_ALPHA)`。
+       * alpha 仍走下方 `alphaAt` → `aAlpha`，避免重复相乘。
+       */
+      if (colKeysMax) {
+        if (colorMode === 2) {
+          const pickKeys =
+            colorPickMin && colKeysMin && colKeysMin.length
+              ? colKeysMin
+              : colKeysMax;
+          const cw = sampleGradient(pickKeys, undefined, pr);
+          cr *= cw[0];
+          cg *= cw[1];
+          cb *= cw[2];
+        } else {
+          const ucol = colorMode === 4 ? colorSampleT : pr;
+          const hiw = sampleGradient(colKeysMax, undefined, ucol);
+          let mr = hiw[0];
+          let mg = hiw[1];
+          let mb = hiw[2];
+          if (colorMode !== 4 && colKeysMin) {
+            const lo = sampleGradient(colKeysMin, undefined, ucol);
+            const cmix = mixFor(p.vmix, MIX_ALPHA);
+            mr += (lo[0] - mr) * cmix;
+            mg += (lo[1] - mg) * cmix;
+            mb += (lo[2] - mb) * cmix;
+          }
+          cr *= mr;
+          cg *= mg;
+          cb *= mb;
+        }
+      }
+      /**
        * ★ 丝带粒子的 `startSize = 0` 是**正常值**（宽度来自 `widthOverTrail`，不是粒子尺寸），
        *   所以 quad 的尺寸守卫对它们必须**放行** —— 否则 `hw = 0` 会把整条效果静默跳过。
        */
@@ -4143,12 +4358,19 @@ export class ParticleAnimator {
       if (!useTrail && (hw <= 0.01 || hh <= 0.01)) {
         continue;
       }
-      const al = alphaAt(
-        alKeys,
-        pr,
-        alKeysMin,
-        mixFor(p.vmix, MIX_ALPHA)
-      );
+      let al: number;
+      if (colorMode === 2 && alphaOn) {
+        const pickKeys =
+          colorPickMin && alKeysMin && alKeysMin.length ? alKeysMin : alKeys;
+        al = alphaAt(pickKeys, pr, undefined, 0);
+      } else {
+        al = alphaAt(
+          alKeys,
+          colorMode === 4 ? colorSampleT : pr,
+          alKeysMin,
+          mixFor(p.vmix, MIX_ALPHA)
+        );
+      }
       if (al <= 0.003) {
         continue;
       }
@@ -4603,10 +4825,8 @@ export class ParticleAnimator {
       const ox = this.rMode === 1 ? stretchedBaseX : this.pvX * sX2;
       const oy = this.rMode === 1 ? stretchedBaseY : this.pvY * sY2;
       /** 逐轴镜像：用出生抽签的 `p.vmix` 判定（**不**额外消耗 rng ⇒ 既有抽签序列零回归） */
-      const flipU =
-        this.rFlipX > 0 && mixFor(p.vmix, MIX_FLIP_X) < this.rFlipX;
-      const flipV =
-        this.rFlipY > 0 && mixFor(p.vmix, MIX_FLIP_Y) < this.rFlipY;
+      const flipU = this.rFlipX > 0 && mixFor(p.vmix, MIX_FLIP_X) < this.rFlipX;
+      const flipV = this.rFlipY > 0 && mixFor(p.vmix, MIX_FLIP_Y) < this.rFlipY;
       const meshUse =
         this.rMode === 4 && !!(this.rMeshPos && this.rMeshUv && this.rMeshIdx);
       if (meshUse) {
@@ -4896,6 +5116,8 @@ export class ParticleAnimator {
     this.burstFired = {};
     this.emittedInBatch = 0;
     this.batchCount = 1;
+    // startDelay 随机档每次重播重新抽样（数值档无副作用、不消耗 rng）
+    this.startDelayVal = this.sampleStartDelay();
     // 先按当前（空）状态刷一次顶点，保证"这一帧就是空的"
     this.buildGeometry();
     const want = typeof rePrewarm === 'boolean' ? rePrewarm : this.cfg.prewarm;
@@ -4917,6 +5139,11 @@ export class ParticleAnimator {
    *   要表达"别重播"就必须有一个**不碰状态**的入口，故单开这一个方法。
    */
   public ensureStarted = (): void => {
+    // 从停止态第一次起播时抽样随机 startDelay（与 restart() 同语义）；
+    // 已经开跑时重复调用不碰状态/不消耗 rng。
+    if (!this.started) {
+      this.startDelayVal = this.sampleStartDelay();
+    }
     this.started = true;
   };
 
@@ -4939,6 +5166,8 @@ export class ParticleAnimator {
     this.burstFired = {};
     this.emittedInBatch = 0;
     this.batchCount = 1;
+    // 停止后清掉旧的随机延时（0 = 未抽样）；下次 ensureStarted()/restart() 会重新抽样
+    this.startDelayVal = 0;
     this.buildGeometry();
   };
 
