@@ -28,11 +28,13 @@ import {
 import {
   DEFAULT_FRAME_DESIGN_SIZE,
   effectiveViewRectOf,
+  frameBoundsOfBaseLayer,
   fullFrameRect,
   isFullFrameRect,
   normalizeFrameRect,
   panFrameRect,
   projectFrameRectToViewport,
+  resolveFrameRectForViewport,
   scaleFrameRect,
   sameFrameRect,
 } from './frameGeometry';
@@ -44,11 +46,13 @@ import {
 export {
   DEFAULT_FRAME_DESIGN_SIZE,
   effectiveViewRectOf,
+  frameBoundsOfBaseLayer,
   fullFrameRect,
   isFullFrameRect,
   normalizeFrameRect,
   panFrameRect,
   projectFrameRectToViewport,
+  resolveFrameRectForViewport,
   scaleFrameRect,
   sameFrameRect,
 };
@@ -187,6 +191,8 @@ type FitResult = {
   viewRect: FrameRect;
   /** 自由取景时用户选中的显示矩形（设计 px）；自适应模式 = 原始设计画布 */
   displayRect: FrameRect;
+  /** 本帧生效的最大画幅矩形（最底层 texture 的完整覆盖，设计画布 px；y 可为负） */
+  frameBounds: FrameRect;
   /**
    * `displayRect` 在视口中的归一化矩形（`u0/v0/u1/v1`，0~1，左上原点）。
    * `contain` 时在 `[0,1]²` 内（外侧是留边）；`cover` 时可能超出 `[0,1]`（被视口裁切）。
@@ -240,6 +246,8 @@ export type FitBase = {
   cov: { x: number; y: number; w: number; h: number; z: number }[];
   z: number;
   hasTextureBase: boolean;
+  /** 最底层 texture 的世界矩形（宽高已乘 scale）；无 texture 底色层时 `null` */
+  baseLayer: { x: number; y: number; w: number; h: number; z: number } | null;
 };
 
 /**
@@ -255,7 +263,14 @@ export type FitBase = {
  * 兜底取**设计深度** `|z| = |height| / (2·tan(fovDesign/2))`（负 z，相机朝 −z 看）：
  * 在该平面上、设计态 fov 下可见高恰为 `height`（1 世界单位 = 1 设计像素），
  * 且 `designFrameRectAtZ(fallbackZ)` 正好回到 `width × height` 设计画幅 ——
- * 与 `designFrame` / `designFitOf` 的换算口径一致。`bottom` 取 0（无底色层可锚定）。
+ * 与 `designFrame` / `designFitOf` 的换算口径一致。
+ *
+ * ★ `bottom = −height/2`（2026-12-20 修）：等价于一张**恰好铺满设计画幅**的虚拟底色层
+ *   （世界 y=0 对齐设计画布中心，`designCamY=0`）。此前写 `bottom=0` 会让自适应取景
+ *   把相机整体抬高 `halfH`（`camY = halfH + bottom > 0 ? … : 0`）—— 对 **0 个 texture
+ *   层的工程**（Akaset_S4 是 3 Spine + 11 粒子）导致相机 y 随视口比例被抬高，且抬高量
+ *   在不同深度层上按透视放大，画面上看就是"整体偏上/构图下移"（20:9 下实测偏 ~167 设计px）。
+ *   真正有 texture 底色层的工程不进入本兜底，行为逐位不变。
  *
  * ⚠️ `video` / `spine` / `particle` 仍**不参与** `base` 的 z/bottom 选取
  *   （保持「base 只从 texture 里挑」的既有口径）；`video` 只进 `cov` 做覆盖检测。
@@ -270,6 +285,7 @@ export const computeFitBase = (
   const list = meshes || [];
   let zMin = Infinity;
   let bottom = 0;
+  let baseLayer: FitBase['baseLayer'] = null;
   const cov: FitBase['cov'] = [];
   for (let i = 0; i < list.length; i++) {
     const m = list[i] as TextureMeshConfig | VideoMeshConfig;
@@ -291,6 +307,13 @@ export const computeFitBase = (
     if (m.type === 'texture' && m.position.z < zMin) {
       zMin = m.position.z;
       bottom = m.position.y - h / 2;
+      baseLayer = {
+        x: m.position.x,
+        y: m.position.y,
+        w,
+        h,
+        z: m.position.z,
+      };
     }
   }
   const hasTextureBase = isFinite(zMin);
@@ -305,9 +328,11 @@ export const computeFitBase = (
         ? safeHeight / (2 * tanHalf)
         : safeHeight / 2;
     zMin = -(isFinite(designDepth) && designDepth > 0 ? designDepth : 1);
-    bottom = 0;
+    // 虚拟底色层铺满设计画幅：底边在设计画布下缘（世界 y = −height/2），中心对齐 y=0
+    bottom = -safeHeight / 2;
+    baseLayer = null;
   }
-  return { bottom, cov, z: zMin, hasTextureBase };
+  return { bottom, cov, z: zMin, hasTextureBase, baseLayer };
 };
 
 /**
@@ -337,6 +362,8 @@ export type FitViewMetrics = {
   viewRect: FrameRect;
   /** 自由取景显示矩形（设计 px）；自适应模式 = 原始设计画布 */
   displayRect: FrameRect;
+  /** 最大画幅矩形（最底层 texture 的完整覆盖，设计 px；y 可为负） */
+  frameBounds: FrameRect;
   /** 显示矩形在视口里的归一化矩形（contain 在 [0,1] 内；cover 可能超出） */
   contentRect: { u0: number; v0: number; u1: number; v1: number };
   /** 是否处于关闭自适应 / 自由取景模式 */
@@ -366,7 +393,7 @@ export type FitViewMetrics = {
  * 检测做目标区域裁剪，并在 `contain` 留边处盖不透明边条。
  */
 export const computeFitView = (
-  base: Pick<FitBase, 'z' | 'bottom'>,
+  base: Pick<FitBase, 'z' | 'bottom'> & Partial<Pick<FitBase, 'baseLayer'>>,
   opts: {
     fitAspect: 'width' | 'height';
     fovDesign: number;
@@ -382,8 +409,10 @@ export const computeFitView = (
     fitAdaptive?: boolean;
     /** 关闭自适应时的留边/填充策略，缺省 `'contain'` */
     frameFill?: FrameFillMode;
-    /** 关闭自适应时选中的设计画布矩形，缺省 / 非法 = 整张画布 */
+    /** 关闭自适应时选中的显示矩形（设计画布 px）；缺省/非法 = 最大画幅内的屏幕比例默认取景 */
     frameRect?: FrameRect | null;
+    /** 最大画幅矩形（设计画布 px，可为负 y）；缺省由 `base.baseLayer` 推算 */
+    frameBounds?: FrameRect;
     /** 自适应模式的相机 x / 设计画布中心 x（`config.cameraX`），缺省 0 */
     cameraX?: number;
   }
@@ -415,6 +444,19 @@ export const computeFitView = (
     designHalfH + base.bottom > 0 ? designHalfH + base.bottom : 0;
   /** 设计画布 1 像素 = 基准深度平面上的世界单位数（x/y 同一套均匀缩放） */
   const pxWorld = designH > 0 ? (2 * designHalfH) / designH : 1;
+  /**
+   * 最大画幅 = 最底层 texture 的完整覆盖（S9 为 1700×1558，y 从 −630 起）；
+   * 自由取景在它里面选，不再被设计画幅 `[0,W]×[0,H]` 截断。
+   */
+  const frameBounds =
+    opts.frameBounds ??
+    frameBoundsOfBaseLayer(
+      base.baseLayer,
+      designW,
+      designH,
+      fovDesign,
+      designCenterX
+    );
 
   let fov: number;
   let tanHalfFov: number;
@@ -454,10 +496,18 @@ export const computeFitView = (
       viewRect = fullFrameRect(designW, designH);
     }
   } else {
-    // ── 关闭自适应：按设计画幅 / 自由取景矩形 + 留边或填充策略 ──
-    displayRect =
-      normalizeFrameRect(opts.frameRect, designW, designH) ??
-      fullFrameRect(designW, designH);
+    // ── 关闭自适应：在最大画幅内按屏幕比例锁定矩形（只平移/缩放） ──
+    // `resolveFrameRectForViewport`：raw 为空 ⇒ 最大画幅内能放下的最大屏幕比例矩形，
+    // 锚在设计画布中心并夹回最大画幅内；已有矩形比例不同 ⇒ 以中心/宽度为准锁定比例。
+    displayRect = resolveFrameRectForViewport(
+      opts.frameRect,
+      frameBounds,
+      a,
+      designW / 2,
+      designH / 2,
+      designW,
+      designH
+    );
     viewRect = effectiveViewRectOf(displayRect, frameFill, a);
     const vcx = viewRect.x + viewRect.w / 2;
     const vcy = viewRect.y + viewRect.h / 2;
@@ -478,6 +528,7 @@ export const computeFitView = (
     halfHD: baseDepth * tanHalfDesign,
     viewRect,
     displayRect,
+    frameBounds,
     contentRect: projectFrameRectToViewport(displayRect, viewRect),
     freeFrame,
     frameFill,
@@ -780,6 +831,7 @@ export const initScene = (configs: Configs) => {
         rh: vh,
         viewRect: view.viewRect,
         displayRect: view.displayRect,
+        frameBounds: view.frameBounds,
         contentRect: view.contentRect,
         freeFrame: view.freeFrame,
         frameFill: view.frameFill,

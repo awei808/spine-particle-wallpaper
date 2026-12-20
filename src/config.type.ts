@@ -20,7 +20,8 @@
 /**
  * 设计画布像素坐标系里的矩形（原点左上，单位 = `config.width` × `config.height`）。
  *
- * 用于自由取景（TODO §1.4 N1）的显示范围 `frameRect`：始终在设计画布内。
+ * 用于自由取景（TODO §1.4 N1）的显示范围 `frameRect`：坐标仍相对设计画布，
+ * 但允许落在**最大画幅**（最底层 texture 的完整覆盖，S9 为 y ∈ [-630, 928]）内。
  */
 export type FrameRect = { x: number; y: number; w: number; h: number };
 
@@ -180,8 +181,9 @@ export type Configs = {
    * 是否启用自适应取景（TODO §1.4 N1）。缺省 **true** = 现有 `fitAspect`
    * （按宽/按高）行为，逐位不变。
    *
-   * `false` ⇒ 关闭 `fitAspect` 自适应：按**设计画幅**（或下方 `frameRect` 选中的
-   * 画布矩形）展示，非设计比例窗口按 `frameFill` 留边/裁切铺满，绝不拉伸变形。
+   * `false` ⇒ 关闭 `fitAspect` 自适应：在**最大画幅**（最底层 texture 的完整覆盖）内
+   * 按**当前屏幕比例**取景（只允许平移/缩放，比例锁定，不做自由拉伸）；`frameRect`
+   * 缺省时取最大画幅内能放下的最大屏幕比例矩形并锚定设计画布中心。
    * 该字段通常由设置覆盖层 `fitAdaptive` 写入（localStorage `wb.swe.settings.v1`），
    * `config.json` 也可写一份默认值。
    */
@@ -190,15 +192,25 @@ export type Configs = {
    * 关闭自适应后的留边/填充策略（缺省 `'contain'`）。
    * - `'contain'`：完整显示选中画布矩形，非设计比例窗口在多余一侧留黑边（不透明边条）；
    * - `'cover'`：保持比例放大铺满窗口，裁掉超出窗口的部分（无黑边）。
+   * ★ 自由取景矩形已按屏幕比例锁定（见 `frameRect`），此时两者结果相同；保留字段
+   *   只为兼容旧配置/旧覆盖层。
    */
   frameFill?: FrameFillMode;
   /**
-   * 自由取景选中的设计画布矩形（左上原点、`config.width × config.height` px）。
-   * 缺省 `undefined` = 整张设计画布 `[0,0,w,h]`。非法值/越界部分由
-   * `frameGeometry.normalizeFrameRect` 归一化+夹回画布内。
+   * 自由取景选中的显示矩形（设计画布 px；允许落在最大画幅的负 y 区域）。
+   * 缺省 `undefined` / `null` = 默认取景（最大画幅内的最大屏幕比例矩形，锚设计中心）。
+   * 非法值/越界部分由 `frameGeometry.normalizeFrameRect` 夹回最大画幅内；
+   * 实际渲染/面板显示还会经 `resolveFrameRectForViewport` 锁定到当前屏幕比例。
    * **仅在 `fitAdaptive === false` 时生效**。
    */
   frameRect?: FrameRect;
+  /**
+   * 自由取景选择器的**最大画幅缩略图**（`assets/` 下的文件名，如 `Asuna_S9_Scene.png`）。
+   * 应是一张按最大画幅完整渲染/合成的图片（S9 为 1700×1558）；面板把它铺在
+   * 「画面调整 → 位置大小选择」的预览 map 底层，供用户对着画面选区域。
+   * 缺省 / 文件不存在 ⇒ 预览 map 保持原渐变底色。
+   */
+  frameThumbnail?: string;
   /** 触摸热区配置。缺省 = 启用 + 不显示 + 用 `touch.ts` 的内置兜底区。 */
   touch?: TouchConfig;
   /**
@@ -2226,8 +2238,10 @@ export type TextureMeshConfig = MeshConfig & {
    *
    * 用户诉求是「按宽 = 完整看设计画幅」，这与「上下遮幅盖住纵向超出部分」直接冲突
    * ⇒ 取 `'width'` 时把带本标记的层**整体剔除**：不建 mesh、不加载贴图、也不参与露黑检测。
+   * 自由取景（`fitAdaptive === false`）同理：最大画幅超出设计画幅（S6 为 1700×1131），
+   * 保留上下遮幅会在最大画幅底部盖出一条黑带，所以同样整体剔除。
    *
-   * ⚠️ 对 `'height'`（缺省）**零影响** —— 上下两条本来就不显示，左右两条在超宽屏下照常生效。
+   * ⚠️ 对 `'height'` 且自适应（缺省）**零影响** —— 上下两条本来就不显示，左右两条在超宽屏下照常生效。
    * ⚠️ 老工程不带本字段 ⇒ 行为完全不变。
    */
   limitEdge?: 'top' | 'bottom' | 'left' | 'right';

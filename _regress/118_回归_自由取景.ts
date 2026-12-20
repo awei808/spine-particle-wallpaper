@@ -1,4 +1,4 @@
-// 回归 118：自由取景（TODO §1.4 N1）—— 关闭 fitAspect 自适应 / 画布矩形平移缩放 / 持久化
+// 回归 118：自由取景（TODO §1.4 N1）—— 关闭 fitAspect 自适应 / 最大画幅内锁定屏幕比例 / 仅平移缩放 / 持久化
 //
 // 跑法（仓库根目录，不需要浏览器）：
 //   npx ts-node --transpile-only _regress/118_回归_自由取景.ts [config.json 路径]
@@ -6,15 +6,16 @@
 // 覆盖：
 //   A. 默认自适应零回归：computeFitView 不传新选项时 fov/halfH/camY/halfHD 与旧公式逐位一致
 //   B. 关闭自适应（contain/cover）在各视口比例下：
-//      - viewRect 比例恒等于视口比例；displayRect 按均匀缩放映射到 contentRect（无变形）
-//      - contain 完整显示 + 留边（contentRect 在视口内）；cover 铺满 + 裁切（contentRect 覆盖视口）
+//      - 自由取景范围 = **最大画幅**（最底层 texture 的完整覆盖，S9 1700×1558，y 可负）
+//      - 选中矩形始终锁定为当前屏幕比例（只平移/缩放，不自由拉伸）；
+//        缺省 = 最大画幅内最大屏幕比例矩形（锚设计中心）；displayRect 始终夹回最大画幅
 //      - 真实 S9 config：所有 texture/video 覆盖层盖住实际展示区（无露黑）
-//      - 自定义 frameRect（平移/缩放/越界）同样无变形/无露黑、越界被夹回设计画布
+//      - 自定义 frameRect（平移/缩放/越界）同样无变形/无露黑、越界被夹回最大画幅
 //   C. 对齐：designRectToViewport / designPointToViewport / normalizeZones（热区）与
 //      resolveAnchor（字幕锚点）在同一 viewRect 下投影一致；并与相机世界投影同解
 //      designFrame.rectAtZ（原始设计画幅）vs visibleRectAtZ（当前可见范围）区分开
 //   D. 持久化：settingsStore 覆盖层读写 / applyOverrides / readView / sameView / 恢复默认
-//   E. 面板：关闭自适应开关、留边填充切换、缩放/平移/全幅按钮、恢复默认取景（DOM 桩）
+//   E. 面板：关闭自适应开关、最大画幅缩略图、缩放/平移/最大取景按钮、比例锁定、恢复默认取景（DOM 桩）
 //
 // ⚠️ `100_dom_stub` 必须**第一个** import：它要在 src/* 求值前装好 DOM / localStorage。
 import { byId, click, StubEl } from './100_dom_stub';
@@ -30,9 +31,11 @@ import {
   effectiveViewRectOf,
   normalizeFrameRect,
   panFrameRect,
+  resolveFrameRectForViewport,
   scaleFrameRect,
   type FitViewMetrics,
 } from '../src/initScene';
+import { maxFrameRectOf } from '../src/frameGeometry';
 import { Configs, FrameFillMode, FrameRect } from '../src/config.type';
 import {
   designPointToViewport,
@@ -111,6 +114,13 @@ const designHalfHBase = baseDepth * tanHalfDesign;
 const designCamY =
   designHalfHBase + base.bottom > 0 ? designHalfHBase + base.bottom : 0;
 const pxWorld = (2 * designHalfHBase) / H;
+/** 最大画幅（S9 为 1700×1558，y 起点约 −629.6）—— 自由取景允许的完整范围 */
+const FB: FrameRect = maxFrameRectOf(cfg);
+const inBounds = (r: FrameRect, b: FrameRect = FB, eps = 1e-4): boolean =>
+  r.x >= b.x - eps &&
+  r.y >= b.y - eps &&
+  r.x + r.w <= b.x + b.w + eps &&
+  r.y + r.h <= b.y + b.h + eps;
 
 const ASPECTS: { name: string; vw: number; vh: number }[] = [
   { name: 'design', vw: 1700, vh: 750 },
@@ -292,11 +302,57 @@ console.log('\n── A. 默认自适应零回归（fitAdaptive 缺省 true） �
 console.log('\n── B. 关闭自适应：no-distortion / no-leak / 自定义取景 ──');
 {
   const rects: { label: string; rect: FrameRect | null }[] = [
-    { label: '全幅', rect: null },
-    { label: '居中 600×300', rect: { x: 300, y: 100, w: 600, h: 300 } },
+    { label: '默认最大取景', rect: null },
+    { label: '居中 600×300（旧比例）', rect: { x: 300, y: 100, w: 600, h: 300 } },
     { label: '靠右下 500×300', rect: { x: 1000, y: 350, w: 500, h: 300 } },
-    { label: '左上 400×400', rect: { x: 0, y: 0, w: 400, h: 400 } },
+    { label: '上方负 y 区 400×400', rect: { x: 0, y: -500, w: 400, h: 400 } },
   ];
+  {
+    check(
+      near(FB.w, W, 5e-3) &&
+        Math.abs(FB.h - 1558) < 0.05 &&
+        Math.abs(FB.y + 629.6) < 0.2 &&
+        base.baseLayer !== null,
+      'B0 最大画幅 = 最底层 texture 的完整覆盖（S9 ≈ 1700×1558，y≈−629.6）',
+      JSON.stringify(FB)
+    );
+    const def = fitFree(1920, 1080, 'contain', null);
+    check(
+      inBounds(def.displayRect) &&
+        near(def.displayRect.w / def.displayRect.h, 16 / 9, 1e-9) &&
+        near(def.displayRect.w, FB.w, 1e-3) &&
+        near(def.displayRect.h, FB.w / (16 / 9), 1e-3) &&
+        near(
+          def.displayRect.y + def.displayRect.h / 2,
+          H / 2,
+          1e-3
+        ),
+      'B0b 默认取景 = 最大画幅内最大屏幕比例矩形（锚设计画布中心）',
+      JSON.stringify(def.displayRect)
+    );
+    const oldRatio = fitFree(1920, 1080, 'cover', {
+      x: 300,
+      y: 100,
+      w: 600,
+      h: 300,
+    });
+    check(
+      near(oldRatio.displayRect.w / oldRatio.displayRect.h, 16 / 9, 1e-9) &&
+        inBounds(oldRatio.displayRect) &&
+        near(
+          oldRatio.displayRect.x + oldRatio.displayRect.w / 2,
+          600,
+          1e-6
+        ) &&
+        near(
+          oldRatio.displayRect.y + oldRatio.displayRect.h / 2,
+          250,
+          1e-6
+        ),
+      'B0c 旧非屏幕比例 frameRect ⇒ 保持中心/宽度并锁定为当前屏幕比例',
+      JSON.stringify(oldRatio.displayRect)
+    );
+  }
   ['contain', 'cover'].forEach((fillRaw) => {
     const fill = fillRaw as FrameFillMode;
     let distortionOk = true;
@@ -311,19 +367,28 @@ console.log('\n── B. 关闭自适应：no-distortion / no-leak / 自定义�
         const tag = fill + '/' + name + '/' + label;
         if (
           v.freeFrame !== true ||
-          !near(v.viewRect.w / v.viewRect.h, vw / vh, 1e-9)
+          !near(v.viewRect.w / v.viewRect.h, vw / vh, 1e-9) ||
+          !near(disp.w / disp.h, vw / vh, 1e-9)
         ) {
           distortionOk = false;
-          detail = tag + ' viewRect aspect=' + v.viewRect.w / v.viewRect.h;
+          detail = tag + ' viewRect/display aspect=' + disp.w / disp.h;
         }
-        if (
-          disp.x < -1e-9 ||
-          disp.y < -1e-9 ||
-          disp.x + disp.w > W + 1e-9 ||
-          disp.y + disp.h > H + 1e-9
-        ) {
+        if (!inBounds(disp)) {
           contentOk = false;
           detail = tag + ' displayRect 越界 ' + JSON.stringify(disp);
+        }
+        /** 比例已锁定 ⇒ displayRect 比例 = 视口比例，映射后 contentRect 必须铺满整屏 */
+        if (
+          !near(cr.u0, 0, 1e-9) ||
+          !near(cr.v0, 0, 1e-9) ||
+          !near(cr.u1, 1, 1e-9) ||
+          !near(cr.v1, 1, 1e-9)
+        ) {
+          contentOk = false;
+          detail =
+            tag +
+            ' contentRect 未铺满视口（比例锁定后不应留边/裁切） ' +
+            JSON.stringify(cr);
         }
         /** 均匀缩放判定：x/y 两个方向的"屏幕 px / 设计 px"必须相等（无变形） */
         const sx = ((cr.u1 - cr.u0) * vw) / disp.w;
@@ -332,61 +397,12 @@ console.log('\n── B. 关闭自适应：no-distortion / no-leak / 自定义�
           distortionOk = false;
           detail = tag + ' sx=' + sx + ' sy=' + sy;
         }
-        /** contain 必须完整显示在视口内（留边）；cover 必须覆盖整个视口（裁切） */
-        if (fill === 'contain') {
-          if (
-            cr.u0 < -1e-9 ||
-            cr.v0 < -1e-9 ||
-            cr.u1 > 1 + 1e-9 ||
-            cr.v1 > 1 + 1e-9
-          ) {
-            contentOk = false;
-            detail =
-              tag + ' contain contentRect 超出视口 ' + JSON.stringify(cr);
-          }
-          const vpAspect = vw / vh;
-          const dispAspect = disp.w / disp.h;
-          const mismatch = Math.abs(vpAspect - dispAspect) > 1e-6;
-          const hasBars = cr.u1 - cr.u0 < 1 - 1e-6 || cr.v1 - cr.v0 < 1 - 1e-6;
-          if (mismatch !== hasBars) {
-            contentOk = false;
-            detail =
-              tag +
-              ' 留边判定 mismatch=' +
-              mismatch +
-              ' hasBars=' +
-              hasBars +
-              ' cr=' +
-              JSON.stringify(cr);
-          }
-        } else {
-          if (
-            cr.u0 > 1e-9 ||
-            cr.v0 > 1e-9 ||
-            cr.u1 < 1 - 1e-9 ||
-            cr.v1 < 1 - 1e-9
-          ) {
-            contentOk = false;
-            detail =
-              tag + ' cover contentRect 未铺满视口 ' + JSON.stringify(cr);
-          }
-        }
-        /** 无露黑：图层覆盖并集必须盖住实际展示区（contain 为 contentRect；cover 为整屏） */
+        /** 无露黑：图层覆盖并集必须盖住整屏（比例锁定后 contain/cover 都是整屏） */
         const cov = coverageNdc(v);
-        let tL = -1;
-        let tR = 1;
-        let tB = -1;
-        let tT = 1;
-        if (fill === 'contain') {
-          const u0 = Math.max(0, Math.min(1, cr.u0));
-          const u1 = Math.max(0, Math.min(1, cr.u1));
-          const v0 = Math.max(0, Math.min(1, cr.v0));
-          const v1 = Math.max(0, Math.min(1, cr.v1));
-          tL = u0 * 2 - 1;
-          tR = u1 * 2 - 1;
-          tB = 1 - v1 * 2;
-          tT = 1 - v0 * 2;
-        }
+        const tL = -1;
+        const tR = 1;
+        const tB = -1;
+        const tT = 1;
         // NDC 1e-4 远小于引擎的 0.5 CSS px 阈值（1080 高约 1e-3 量级），只放过浮点舍入
         const eps = 1e-4;
         if (
@@ -410,37 +426,37 @@ console.log('\n── B. 关闭自适应：no-distortion / no-leak / 自定义�
     });
     check(
       distortionOk,
-      'B1.' + fill + ' 2 比例规则 × 4 矩形：无变形（sx==sy）',
+      'B1.' + fill + ' 2 比例规则 × 4 矩形：无变形（sx==sy）+ 比例锁定屏幕',
       detail
     );
     check(
       contentOk,
-      'B2.' + fill + ' contain 留边完整 / cover 铺满裁切',
+      'B2.' + fill + ' 比例锁定：displayRect 在最大画幅内且铺满整屏（无留边/裁切）',
       detail
     );
     check(leakOk, 'B3.' + fill + ' 真实 S9 图层覆盖展示区，无露黑', detail);
   });
   {
-    /** contain 具体留边数字（16:9 全幅）：上下留边、左右铺满；cover 则左右裁切 */
+    /** 锁定后 contain/cover 完全等价；最大画幅测试跨比例 */
     const c = fitFree(1920, 1080, 'contain', null);
     const cov = fitFree(1920, 1080, 'cover', null);
     check(
-      near(c.contentRect.u0, 0, 1e-9) &&
-        near(c.contentRect.u1, 1, 1e-9) &&
-        c.contentRect.v0 > 0.05 &&
-        c.contentRect.v1 < 0.95,
-      'B4 contain 16:9 全幅：上下留边、左右铺满',
-      JSON.stringify(c.contentRect)
+      near(c.displayRect.w, cov.displayRect.w, 1e-9) &&
+        near(c.displayRect.h, cov.displayRect.h, 1e-9) &&
+        near(c.displayRect.x, cov.displayRect.x, 1e-9) &&
+        near(c.displayRect.y, cov.displayRect.y, 1e-9),
+      'B4 比例锁定时 contain / cover 结果完全一致',
+      JSON.stringify(c.displayRect)
     );
     check(
-      cov.contentRect.u0 < -0.05 &&
-        cov.contentRect.u1 > 1.05 &&
-        near(cov.contentRect.v0, 0, 1e-9) &&
-        near(cov.contentRect.v1, 1, 1e-9),
-      'B5 cover 16:9 全幅：上下铺满、左右裁切',
-      JSON.stringify(cov.contentRect)
+      near(c.contentRect.u0, 0, 1e-12) &&
+        near(c.contentRect.u1, 1, 1e-12) &&
+        near(c.contentRect.v0, 0, 1e-12) &&
+        near(c.contentRect.v1, 1, 1e-12),
+      'B5 16:9 默认取景：整屏铺满（不再上下留边）',
+      JSON.stringify(c.contentRect)
     );
-    /** 设计比例窗口下 contain/cover 完全重合，无留边/无裁切 */
+    /** 设计比例窗口下仍是整幅无变形 */
     const cd = fitFree(1700, 750, 'contain', null);
     const cv = fitFree(1700, 750, 'cover', null);
     check(
@@ -487,6 +503,45 @@ console.log('\n── B. 关闭自适应：no-distortion / no-leak / 自定义�
         near(back.h, H, 1e-6),
       'B10 缩放可逆（1→0.8→1.25 回全幅）',
       JSON.stringify(back)
+    );
+  }
+  {
+    /** 最大画幅边界：越界夹回 FB、平移/缩放保持矩形比例（只平移/缩放） */
+    const n = normalizeFrameRect(
+      { x: -100, y: -500, w: 600, h: 300 },
+      W,
+      H,
+      FB
+    );
+    check(
+      !!n &&
+        inBounds(n) &&
+        near(n.x, FB.x, 1e-3) &&
+        near(n.y, -500, 1e-6) &&
+        near(n.w, 500, 1e-2) &&
+        near(n.h, 300, 1e-6),
+      'B11 越界矩形夹回最大画幅内（支持负 y，保留矩形原始比例）',
+      JSON.stringify(n)
+    );
+    const baseRect = resolveFrameRectForViewport(
+      null,
+      FB,
+      16 / 9,
+      W / 2,
+      H / 2,
+      W,
+      H
+    );
+    const zoomed = scaleFrameRect(baseRect, 0.8, W, H, FB);
+    const panned = panFrameRect(zoomed, 99999, -99999, W, H, FB);
+    check(
+      near(zoomed.w / zoomed.h, 16 / 9, 1e-9) &&
+        near(panned.w / panned.h, 16 / 9, 1e-9) &&
+        near(panned.w, zoomed.w, 1e-9) &&
+        near(panned.h, zoomed.h, 1e-9) &&
+        inBounds(panned),
+      'B12 缩放/平移（带最大画幅边界）保持屏幕比例且不越界',
+      JSON.stringify(panned)
     );
   }
 }
@@ -835,19 +890,31 @@ console.log('\n── D. 持久化（wb.swe.settings.v1 覆盖层） ──');
     'D8 覆盖层 frameRect:null 可把 config 默认矩形覆盖回整张画布'
   );
 
+  const fullRect: FrameRect = { x: 0, y: 0, w: W, h: H };
   const fullCfg = {
     ...rawCfg,
-    frameRect: { x: 0, y: 0, w: W, h: H },
+    frameRect: { ...fullRect },
   } as Configs;
   const fullOv = applyOverrides(fullCfg, {
-    frameRect: { x: 0, y: 0, w: W, h: H },
+    frameRect: { ...fullRect },
   });
+  const fullRv = readView(fullCfg).frameRect;
+  const fullOvRv = readView(fullOv).frameRect;
   check(
     fullCfg.frameRect !== undefined &&
-      fullOv.frameRect === undefined &&
-      readView(fullCfg).frameRect === null &&
-      readView(fullOv).frameRect === null,
-    'D9b config/覆盖层里的全幅 frameRect 与 null 归一为同一状态'
+      !!fullOv.frameRect &&
+      !!fullRv &&
+      !!fullOvRv &&
+      fullRv.x === 0 &&
+      fullRv.y === 0 &&
+      fullRv.w === W &&
+      fullRv.h === H &&
+      fullOvRv.x === 0 &&
+      fullOvRv.y === 0 &&
+      fullOvRv.w === W &&
+      fullOvRv.h === H,
+    'D9b 合法 frameRect 原样保留（不再把整张设计画布折叠成 null）',
+    JSON.stringify(fullRv)
   );
 
   /** 恢复默认：清空覆盖层 + RESET_OVERRIDES ⇒ 回到默认自适应 */
@@ -912,6 +979,8 @@ console.log('\n── E. 设置面板 DOM（DOM 桩） ──');
     animations: [],
     view: readView(rawCfg),
     frameDesign: { width: W, height: H },
+    frameBounds: FB,
+    frameThumbnail: 'Asuna_S9_Scene.png',
     eventTable: [],
     eventState: { schema: 1, enabled: {} },
     eventDefaults: {},
@@ -934,22 +1003,27 @@ console.log('\n── E. 设置面板 DOM（DOM 桩） ──');
   );
 
   click(cbAdaptive);
+  const thumb = byId('wb-set-frame-thumb');
   check(
     (cbAdaptive as any).checked === false &&
       editor?.style.display === 'block' &&
       fitRow?.style.display === 'none' &&
       !!byId('wb-set-frame-map') &&
       !!byId('wb-set-frame-box') &&
-      !!byId('wb-set-frame-viewport'),
-    'E2 关闭自适应：显示预览 map（蓝框 + 黄虚线）+ 隐藏对齐基准'
+      !!byId('wb-set-frame-viewport') &&
+      !!thumb &&
+      String(thumb.getAttribute('src')).indexOf('Asuna_S9_Scene.png') >= 0,
+    'E2 关闭自适应：显示最大画幅预览 map（缩略图 + 蓝框）+ 隐藏对齐基准',
+    thumb ? String(thumb.getAttribute('src')) : 'no-thumb'
   );
 
-  /** 放大一档（scale 0.8）⇒ 蓝框/读数更新，保存后草稿矩形落盘 */
+  /** 放大一档（scale 0.8）⇒ 蓝框/读数更新，比例锁定为 16:9，保存后草稿矩形落盘 */
   click(byId('wb-set-frame-zoom-in'));
   const infoZoom = info?.textContent ?? '';
   check(
-    infoZoom.indexOf('缩放 1.25×') >= 0 && infoZoom.indexOf('留边') >= 0,
-    'E3 点击 ＋：预览读数实时更新（缩放 1.25× + 留边策略）',
+    infoZoom.indexOf('缩放 1.25×') >= 0 &&
+      infoZoom.indexOf('比例锁定 1.78:1') >= 0,
+    'E3 点击 ＋：预览读数实时更新（缩放 1.25× + 比例锁定屏幕）',
     infoZoom
   );
   click(byId('wb-set-save'));
@@ -958,22 +1032,24 @@ console.log('\n── E. 设置面板 DOM（DOM 桩） ──');
     p1.fitAdaptive === false &&
       p1.frameFill === 'contain' &&
       !!p1.frameRect &&
-      near(p1.frameRect.x, 170, 1e-6) &&
-      near(p1.frameRect.y, 75, 1e-6) &&
-      near(p1.frameRect.w, 1360, 1e-6) &&
-      near(p1.frameRect.h, 600, 1e-6),
-    'E4 保存携带 fitAdaptive/frameFill/frameRect（放大后居中 1360×600）',
+      near(p1.frameRect.w, 1360, 1e-3) &&
+      near(p1.frameRect.h, 765, 1e-3) &&
+      near(p1.frameRect.x + p1.frameRect.w / 2, 850, 1e-3) &&
+      near(p1.frameRect.y + p1.frameRect.h / 2, 375, 1e-3) &&
+      near(p1.frameRect.w / p1.frameRect.h, 16 / 9, 1e-9) &&
+      inBounds(p1.frameRect),
+    'E4 保存携带 fitAdaptive/frameFill/frameRect（放大后居中 1360×765，比例 16:9）',
     JSON.stringify(p1.frameRect)
   );
 
-  /** 切换到 cover（填充裁切） */
+  /** 切换到 cover（填充裁切）；锁定比例下只影响存档字段，不改变实际取景 */
   const coverBtn = findOpt(fillSeg, 'cover');
   click(coverBtn);
   const infoCover = info?.textContent ?? '';
   check(
-    infoCover.indexOf('填充裁切') >= 0 &&
+    infoCover.indexOf('比例锁定') >= 0 &&
       info?.getAttribute('data-wb-opt') !== 'contain',
-    'E5 选择「填充」：草稿与预览读数切换为填充裁切',
+    'E5 选择「填充」：草稿切为 cover（比例锁定下预览/实际取景不变）',
     infoCover
   );
   click(byId('wb-set-frame-right'));
@@ -983,12 +1059,15 @@ console.log('\n── E. 设置面板 DOM（DOM 桩） ──');
     p2.frameFill === 'cover' &&
       p2.frameRect &&
       p2.frameRect.x > p1.frameRect.x &&
-      near(p2.frameRect.w, 1360, 1e-6),
-    'E6 平移按钮：frameRect.x 增大且尺寸不变；保存填充策略',
+      near(p2.frameRect.w, 1360, 1e-3) &&
+      near(p2.frameRect.h, 765, 1e-3) &&
+      near(p2.frameRect.w / p2.frameRect.h, 16 / 9, 1e-9) &&
+      inBounds(p2.frameRect),
+    'E6 平移按钮：frameRect.x 增大且尺寸/比例不变；保存填充策略',
     JSON.stringify(p2.frameRect)
   );
 
-  /** 全幅 */
+  /** 最大取景（默认最大画幅内按屏幕比例适配） */
   click(byId('wb-set-frame-full'));
   click(byId('wb-set-save'));
   const p3 = saved[saved.length - 1];
@@ -996,7 +1075,7 @@ console.log('\n── E. 设置面板 DOM（DOM 桩） ──');
     p3.frameRect === null &&
       p3.fitAdaptive === false &&
       p3.frameFill === 'cover',
-    'E7 点击「全幅」：frameRect 回 null（整张设计画布），其余设置保留'
+    'E7 点击「最大取景」：frameRect 回 null（默认最大取景），其余设置保留'
   );
 
   /** 恢复默认取景（草稿级；仍要点保存） */

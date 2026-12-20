@@ -862,7 +862,10 @@ def cmd_project(args: argparse.Namespace) -> int:
         raise PipelineError(f"缺少 --root（或环境变量 {ENV_ROOT}），且 raw 未记录 resource_root")
     root = Path(root_raw)
     profile = load_profile(slug, profiles_dir=_profiles_dir(args), override_path=getattr(args, "override", None))
-    if not profile.get("config") and isinstance(raw_doc.get("profile"), dict):
+    # ★ 只有**没有** per-skin override 文件时才回落到 raw 里记录的 profile；
+    #   否则没有 `config` 段的 override（如 Colcher_S2 / Akaset_S4 的 canvas 校准）会被
+    #   raw 里的旧默认 profile 整份覆盖掉（`_override_path` 由 load_profile 标记）。
+    if not profile.get("_override_path") and isinstance(raw_doc.get("profile"), dict):
         profile = raw_doc["profile"]
     out = Path(args.out).expanduser() if args.out else (REPO_ROOT / "build" / "wallpapers" / slug)
     asset_map = _resolve_asset_map(root, args)

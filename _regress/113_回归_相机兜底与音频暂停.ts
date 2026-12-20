@@ -68,10 +68,11 @@ console.log('A. P1-7：无 texture 底色层 ⇒ base.z 有限设计深度兜底
     'z=' + bEmpty.z + ' expect=' + -expectDepth
   );
   assert(
-    'A1 空 meshes：hasTextureBase=false / bottom=0 / cov=[]',
+    'A1 空 meshes：hasTextureBase=false / bottom=-height/2（虚拟底色层）/ cov=[]',
     bEmpty.hasTextureBase === false &&
-      bEmpty.bottom === 0 &&
-      bEmpty.cov.length === 0
+      near(bEmpty.bottom, -H / 2, 1e-9) &&
+      bEmpty.cov.length === 0,
+    'bottom=' + bEmpty.bottom
   );
   /**
    * ★ 2026-12-17 复核（覆盖缺口）：直接调用生产纯函数 `computeFitView`
@@ -95,7 +96,7 @@ console.log('A. P1-7：无 texture 底色层 ⇒ base.z 有限设计深度兜底
       isFinite(vH.camY) &&
       isFinite(vH.halfHD) &&
       near(vH.halfH, H / 2, 1e-3) &&
-      near(vH.camY, H / 2, 1e-3) &&
+      near(vH.camY, 0, 1e-3) &&
       near(vH.halfHD, H / 2, 1e-3),
     'halfH=' + vH.halfH + ' camY=' + vH.camY + ' halfHD=' + vH.halfHD
   );
@@ -132,8 +133,11 @@ console.log('A. P1-7：无 texture 底色层 ⇒ base.z 有限设计深度兜底
     'z=' + bNoTex.z
   );
   assert(
-    'A2 video 只进 cov（1 层覆盖），不参与 z/bottom 锚定',
-    bNoTex.cov.length === 1 && bNoTex.bottom === 0 && bNoTex.cov[0].z === -2000
+    'A2 video 只进 cov（1 层覆盖），不参与 z/bottom 锚定（bottom=-height/2）',
+    bNoTex.cov.length === 1 &&
+      near(bNoTex.bottom, -H / 2, 1e-9) &&
+      bNoTex.cov[0].z === -2000,
+    'bottom=' + bNoTex.bottom
   );
 
   // A3: 有 texture 时保持既有口径：取 z 最小（最负）的 texture，忽略更低 z 的 video

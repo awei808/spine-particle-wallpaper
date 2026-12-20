@@ -109,6 +109,7 @@ import {
   IdleSequenceController,
 } from './idleSequence';
 import { createSettingsPanel, SettingsPanel } from './settingsPanel';
+import { maxFrameRectOf } from './frameGeometry';
 import { createDisclaimer, DisclaimerModal } from './disclaimer';
 import { createArchive, ArchivePanel } from './archive';
 import {
@@ -470,27 +471,34 @@ const main = async () => {
   }
   eventsFile.issues.forEach((it) => console.warn('[events] ' + it.detail));
   /**
-   * ★ `'width'` 基准下剔除「黑遮幅」（`limitEdge` 标记的层）。
+   * ★ `'width'` 基准或**自由取景**下剔除「黑遮幅」（`limitEdge` 标记的层）。
    *
    * 遮幅钉在世界坐标上，职责是盖住「超出设计画幅的部分」—— 这在**按高**下是对的
    * （纵向恒 = 设计高，永不超出；只有超宽屏时左右两条生效）。
    * 但 `'width'` 把可见高放大成 `1700 / A`：窄视口（16:10, A=1.6）下 1062.5 > 750，
    * **纵向超出设计画幅** ⇒ 下遮幅侵入可见区，画面底部出现 **104px 大黑带**
    * （1920×1200 实测；摘掉该层后 → 0）。
+   * 自由取景同样进入"最大画幅"（最底层 texture 的完整覆盖，S6 为 1700×1131），
+   * 已超出设计画幅的 1700×750 ⇒ `'height'` 工程（如 Freesia_S6）的下遮幅会盖住
+   * 最大画幅底部一条黑带（缩略图与默认取景都会中招）。
    *
-   * 用户诉求是「按宽 = 完整看设计画幅」⇒ 直接剔除这些层。
+   * 用户诉求是「按宽 / 自由取景 = 完整看画布」⇒ 直接剔除这些层。
    * 放在这里（`Scene.initScene` 之前）是为了让它们连**露黑检测**也不参与 ——
    * 否则遮幅会以"自己盖黑了自己"的方式把 `detectLeak` 骗过去，报"未露黑"。
    *
-   * 详见 `config.type.ts` 的 `limitEdge`。缺省（`'height'`）与老工程都不受影响。
+   * 详见 `config.type.ts` 的 `limitEdge`。缺省（`'height'` 且自适应）与老工程不受影响。
    */
-  if (configs.fitAspect === 'width' && configs.meshes) {
+  if (
+    (configs.fitAspect === 'width' || configs.fitAdaptive === false) &&
+    configs.meshes
+  ) {
     const kept = configs.meshes.filter(
       (m) => !('limitEdge' in m && m.limitEdge)
     );
     if (kept.length !== configs.meshes.length) {
       console.info(
-        '[fit] 按宽基准：已剔除 %d 个黑遮幅层（limitEdge）',
+        '[fit] %s：已剔除 %d 个黑遮幅层（limitEdge）',
+        configs.fitAdaptive === false ? '自由取景' : '按宽基准',
         configs.meshes.length - kept.length
       );
       configs.meshes = kept;
@@ -2902,6 +2910,10 @@ const main = async () => {
         view: readView(configs),
         /** 自由取景预览/坐标换算用的设计画布尺寸（缺省回落 1700×750） */
         frameDesign: { width: configs.width, height: configs.height },
+        /** 最大画幅（最底层 texture 的完整覆盖）；自由取景选择器与渲染共用同一口径 */
+        frameBounds: maxFrameRectOf(configs),
+        /** 最大画幅缩略图（`assets/` 下文件名）；铺在选择器预览 map 底层 */
+        frameThumbnail: configs.frameThumbnail,
         /**
          * ★ 本壁纸的「壁纸独立设置」声明（`config.wallpaperSettings`，详见 `config.type.ts`）。
          *

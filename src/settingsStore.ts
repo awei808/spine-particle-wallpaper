@@ -59,7 +59,7 @@ import {
 } from './config.type';
 import {
   DEFAULT_FRAME_DESIGN_SIZE,
-  isFullFrameRect,
+  maxFrameRectOf,
   normalizeFrameRect,
   sameFrameRect,
 } from './frameGeometry';
@@ -746,20 +746,18 @@ export const applyOverrides = (cfg: Configs, o: SettingsOverrides): Configs => {
   }
   if (o.frameRect !== undefined) {
     if (o.frameRect === null) {
-      // `null` = 显式回到"整张设计画布"（覆盖 config.json 里可能写的默认矩形）
+      // `null` = 显式回到默认取景（覆盖 config.json 里可能写的默认矩形）
       out.frameRect = undefined;
     } else {
       const size = designSizeOf(cfg);
       const normalized = normalizeFrameRect(
         o.frameRect,
         size.width,
-        size.height
+        size.height,
+        maxFrameRectOf(cfg)
       );
-      /** 全幅矩形与 `null` 是同一状态：统一归一成缺省，避免面板/存档两种表示打架 */
-      out.frameRect =
-        normalized && !isFullFrameRect(normalized, size.width, size.height)
-          ? normalized
-          : undefined;
+      /** 非法 / 完全越界 ⇒ 回落到默认取景（`null`） */
+      out.frameRect = normalized ?? undefined;
     }
   }
 
@@ -973,7 +971,7 @@ export const readView = (cfg: Configs): SettingsView => ({
   /** ★ 缺省 `'contain'`（留边完整显示；仅关闭自适应后生效） */
   frameFill: cfg.frameFill === 'cover' ? 'cover' : 'contain',
   /**
-   * 自由取景矩形：非法/越界按 `normalizeFrameRect` 夹回画布内；`null` = 整张画布。
+   * 自由取景矩形：非法/越界按 `normalizeFrameRect` 夹回最大画幅内；`null` = 默认取景。
    * 归一化保证面板显示值 == 保存/渲染实际使用的值。
    */
   frameRect: (() => {
@@ -981,15 +979,12 @@ export const readView = (cfg: Configs): SettingsView => ({
       return null;
     }
     const size = designSizeOf(cfg);
-    const normalized = normalizeFrameRect(
+    return normalizeFrameRect(
       cfg.frameRect,
       size.width,
-      size.height
+      size.height,
+      maxFrameRectOf(cfg)
     );
-    return normalized &&
-      !isFullFrameRect(normalized, size.width, size.height)
-      ? normalized
-      : null;
   })(),
   /**
    * ★ 缺省 `gravity`（= 沿用解包 `startRotation` 的 −15°），**不是** `game`。

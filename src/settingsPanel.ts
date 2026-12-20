@@ -121,9 +121,10 @@ import {
   DEFAULT_FRAME_DESIGN_SIZE,
   effectiveViewRectOf,
   fullFrameRect,
-  isFullFrameRect,
   normalizeFrameRect,
   panFrameRect,
+  resolveFrameRectForViewport,
+  sameFrameRect,
   scaleFrameRect,
 } from './frameGeometry';
 import {
@@ -178,6 +179,16 @@ export type SettingsPanelOptions = {
    * 缺省回落 1700×750（与 `frameGeometry.DEFAULT_FRAME_DESIGN_SIZE` 一致）。
    */
   frameDesign?: { width: number; height: number };
+  /**
+   * **最大画幅**（最底层 texture 的完整覆盖，设计画布 px，y 可为负）。
+   * 自由取景的预览 map / 平移缩放 / 归一化都用它；缺省回落整张设计画布。
+   */
+  frameBounds?: FrameRect;
+  /**
+   * 最大画幅缩略图（`assets/` 下文件名，如 `Asuna_S9_Scene.png`）。
+   * 铺在自由取景预览 map 的底层；缺省不显示缩略图。
+   */
+  frameThumbnail?: string;
   /**
    * 本壁纸的「壁纸独立设置」声明（对应 `config.wallpaperSettings`，见 `config.type.ts`）。
    *
@@ -856,6 +867,37 @@ export const createSettingsPanel = (
     options.frameDesign.height > 0
       ? options.frameDesign.height
       : DEFAULT_FRAME_DESIGN_SIZE.height;
+
+  /**
+   * 最大画幅（自由取景允许的完整范围）。
+   * 调用方传 `maxFrameRectOf(config)`；单测/老调用不传 ⇒ 整张设计画布（保持旧行为）。
+   */
+  const frameBounds: FrameRect = (() => {
+    const b = options.frameBounds;
+    if (
+      b &&
+      typeof b.x === 'number' &&
+      isFinite(b.x) &&
+      typeof b.y === 'number' &&
+      isFinite(b.y) &&
+      typeof b.w === 'number' &&
+      isFinite(b.w) &&
+      b.w > 0 &&
+      typeof b.h === 'number' &&
+      isFinite(b.h) &&
+      b.h > 0
+    ) {
+      return { x: b.x, y: b.y, w: b.w, h: b.h };
+    }
+    return fullFrameRect(frameDesignW, frameDesignH);
+  })();
+
+  /** 当前屏幕（视口）长宽比 —— 自由取景矩形的锁定比例直接读它 */
+  const viewportAspectNow = (): number => {
+    const vw = window.innerWidth > 0 ? window.innerWidth : frameDesignW;
+    const vh = window.innerHeight > 0 ? window.innerHeight : frameDesignH;
+    return vw > 0 && vh > 0 ? vw / vh : frameDesignW / frameDesignH;
+  };
 
   // ★ 先初始化 UI 缩放变量（幂等）：下面所有 px 都依赖它
   initUiScale();
@@ -2861,17 +2903,18 @@ export const createSettingsPanel = (
   fitAspectRow.id = 'wb-set-fitaspect-row';
 
   /**
-   * 自由取景（TODO §1.4 N1）：关闭 `fitAspect` 自适应，按设计画幅/选中画布矩形显示。
+   * 自由取景（TODO §1.4 N1）：关闭 `fitAspect` 自适应，在**最大画幅**内取景。
    *
-   * 全部零键盘自绘：开关、分段按钮、可拖预览 map + 小按钮（平移/缩放/全幅/恢复默认）。
-   * map 里的蓝色框 = 选中显示矩形 `frameRect`（缺省整张设计画布），黄色虚线框 =
-   * 当前窗口比例 + 留边/填充策略算出的实际取景范围（与 `initScene.computeFitView`
-   * 共用 `frameGeometry` 同一套公式）。
+   * 全部零键盘自绘：开关、可拖预览 map + 小按钮（平移/缩放/最大取景/恢复默认）。
+   * map 底层铺最大画幅缩略图（`config.frameThumbnail`）；蓝色框 = 选中显示矩形
+   * `frameRect`。矩形比例直接读取当前屏幕比例并**锁定**（只允许平移/缩放，
+   * 不再自由拉伸），且限制在最大画幅内（最底层 texture 的完整覆盖）。
    */
   const cbFitAdaptive = createToggle(
     'wb-set-fit-adaptive',
-    '开启自适应取景（关闭后按设计画幅显示）',
-    '关闭后不再用「画面对齐基准」自动缩放，而是按设计画幅/自定义矩形显示；可在下方平移、缩放、框选要显示的画布范围。'
+    '开启自适应取景（关闭后按最大画幅自由取景）',
+    '关闭后不再用「画面对齐基准」自动缩放，而是按最大画幅内的屏幕比例矩形显示；' +
+      '可在下方拖动、等比缩放要显示的画面范围（只平移/缩放，比例锁定为当前屏幕）。'
   );
 
   const frameEditor = createEl('div', '', pages.view);
@@ -2885,24 +2928,27 @@ export const createSettingsPanel = (
     ] as const,
     true
   );
-  addRow(
+  const frameFillRow = addRow(
     '非设计比例窗口',
     selFrameFill.el,
-    '「留边」= 选中画布按原比例居中完整显示，外侧用不透明黑边补足（不是露黑）；' +
-      '「填充」= 等比放大铺满窗口并裁掉超出部分（无黑边、无变形）。',
+    '「留边」= 选中矩形按原比例居中完整显示，外侧用不透明黑边补足（不是露黑）；' +
+      '「填充」= 等比放大铺满窗口并裁掉超出部分（无黑边、无变形）。' +
+      '自由取景矩形已按当前屏幕比例锁定，两种策略结果相同；控件保留隐藏仅兼容旧配置。',
     frameEditor,
     true
   );
+  // 比例锁定后 contain/cover 结果完全相同 ⇒ 不占版面；仍保留 DOM/存档字段兼容旧覆盖层
+  frameFillRow.style.display = 'none';
 
   /**
-   * 预览 map（宽高比 = 设计画布；用 100% 宽 + padding-top 维持比例，兼容旧 CEF）。
+   * 预览 map（宽高比 = **最大画幅**；用 100% 宽 + padding-top 维持比例，兼容旧 CEF）。
    * ★ padding-top 的百分比相对**包含块宽度**解析 ⇒ 必须外层先限宽（shell）、
    *   内层撑比例，否则宽面板会把高度按面板全宽算出、比例失真。
    */
   const frameMapShell = createEl(
     'div',
     'position:relative;width:100%;max-width:' +
-      uiPx(408) +
+      uiPx(360) +
       ';margin-top:' +
       uiPx(6) +
       ';box-sizing:border-box',
@@ -2911,7 +2957,7 @@ export const createSettingsPanel = (
   const frameMapWrap = createEl(
     'div',
     'position:relative;width:100%;padding-top:' +
-      ((frameDesignH / frameDesignW) * 100).toFixed(4) +
+      ((frameBounds.h / frameBounds.w) * 100).toFixed(4) +
       '%;box-sizing:border-box',
     frameMapShell
   );
@@ -2928,14 +2974,43 @@ export const createSettingsPanel = (
       'border-radius:' + uiPx(6),
       'background:linear-gradient(135deg,rgba(74,144,226,0.12),rgba(255,255,255,0.03))',
       'overflow:hidden',
-      'cursor:crosshair',
+      'cursor:grab',
       'touch-action:none',
     ].join(';'),
     frameMapWrap
   );
   frameMap.id = 'wb-set-frame-map';
   frameMap.title =
-    '拖蓝框内 = 平移；拖右下角小方块 = 自由框选；拖蓝框外 = 重新框选。黄虚线 = 当前窗口实际取景范围。';
+    '拖蓝框内 = 移动；拖右下角小方块 = 等比缩放（比例锁定为当前屏幕）；' +
+    '缩略图 = 最大画幅完整范围。';
+  /** 最大画幅缩略图（铺满 map 底层；可选，缺省保持渐变底色） */
+  const rawThumb = (options.frameThumbnail || '').trim();
+  if (rawThumb) {
+    const thumbName = rawThumb.replace(/^\.?\//, '');
+    const thumb = createEl(
+      'img',
+      [
+        'position:absolute',
+        'left:0',
+        'top:0',
+        'width:100%',
+        'height:100%',
+        'object-fit:fill',
+        'display:block',
+        'pointer-events:none',
+        'user-select:none',
+        'z-index:0',
+      ].join(';'),
+      frameMap
+    );
+    thumb.id = 'wb-set-frame-thumb';
+    thumb.setAttribute('alt', '');
+    thumb.setAttribute('draggable', 'false');
+    thumb.setAttribute(
+      'src',
+      /^assets\//i.test(thumbName) ? './' + thumbName : './assets/' + thumbName
+    );
+  }
   const frameViewportBox = createEl(
     'div',
     [
@@ -2943,6 +3018,7 @@ export const createSettingsPanel = (
       'box-sizing:border-box',
       'border:' + uiPx(1) + ' dashed #ffd166',
       'pointer-events:none',
+      'z-index:1',
     ].join(';'),
     frameMap
   );
@@ -2955,6 +3031,7 @@ export const createSettingsPanel = (
       'border:' + uiPx(1) + ' solid #4a90e2',
       'background:rgba(74,144,226,0.20)',
       'pointer-events:none',
+      'z-index:2',
     ].join(';'),
     frameMap
   );
@@ -2993,37 +3070,65 @@ export const createSettingsPanel = (
     frameEditor
   );
 
-  /** 当前草稿的显示矩形（缺省/非法 = 整张设计画布） */
-  const displayRectNow = (): FrameRect =>
-    normalizeFrameRect(draft.frameRect, frameDesignW, frameDesignH) ??
-    fullFrameRect(frameDesignW, frameDesignH);
+  /** 最大画幅内的**默认取景**：最大屏幕比例矩形，锚设计中心并夹回最大画幅内 */
+  const defaultRectNow = (): FrameRect =>
+    resolveFrameRectForViewport(
+      null,
+      frameBounds,
+      viewportAspectNow(),
+      frameDesignW / 2,
+      frameDesignH / 2,
+      frameDesignW,
+      frameDesignH
+    );
 
-  /** 把矩形按设计画布百分比贴到 map 上（越界由 map overflow:hidden 裁掉） */
-  const setMapBox = (el: HTMLElement, r: FrameRect) => {
-    el.style.left = ((r.x / frameDesignW) * 100).toFixed(4) + '%';
-    el.style.top = ((r.y / frameDesignH) * 100).toFixed(4) + '%';
-    el.style.width = ((r.w / frameDesignW) * 100).toFixed(4) + '%';
-    el.style.height = ((r.h / frameDesignH) * 100).toFixed(4) + '%';
+  /** 当前草稿的显示矩形（空/非法 ⇒ 默认最大取景；比例始终锁定当前屏幕） */
+  const displayRectNow = (): FrameRect => {
+    const norm = normalizeFrameRect(
+      draft.frameRect,
+      frameDesignW,
+      frameDesignH,
+      frameBounds
+    );
+    return resolveFrameRectForViewport(
+      norm,
+      frameBounds,
+      viewportAspectNow(),
+      frameDesignW / 2,
+      frameDesignH / 2,
+      frameDesignW,
+      frameDesignH
+    );
   };
 
-  /** 刷新自由取景预览（蓝框 + 黄虚线圈 + 读数）。不触发重载，纯草稿预览。 */
+  /** 把矩形按最大画幅百分比贴到 map 上（越界由 map overflow:hidden 裁掉） */
+  const setMapBox = (el: HTMLElement, r: FrameRect) => {
+    el.style.left =
+      (((r.x - frameBounds.x) / frameBounds.w) * 100).toFixed(4) + '%';
+    el.style.top =
+      (((r.y - frameBounds.y) / frameBounds.h) * 100).toFixed(4) + '%';
+    el.style.width = ((r.w / frameBounds.w) * 100).toFixed(4) + '%';
+    el.style.height = ((r.h / frameBounds.h) * 100).toFixed(4) + '%';
+  };
+
+  /** 刷新自由取景预览（缩略图上的蓝框 + 读数）。不触发重载，纯草稿预览。 */
   const paintFrameEditor = () => {
     const rect = displayRectNow();
     setMapBox(frameBox, rect);
-    const vw = window.innerWidth > 0 ? window.innerWidth : frameDesignW;
-    const vh = window.innerHeight > 0 ? window.innerHeight : frameDesignH;
-    const vpAspect = vw > 0 && vh > 0 ? vw / vh : frameDesignW / frameDesignH;
+    const vpAspect = viewportAspectNow();
     const eff = effectiveViewRectOf(rect, draft.frameFill, vpAspect);
     setMapBox(frameViewportBox, eff);
     const val = draft.fitAdaptive ? 'none' : 'block';
     frameBox.style.display = val;
-    frameViewportBox.style.display = val;
-    const isFull = isFullFrameRect(rect, frameDesignW, frameDesignH);
+    // 矩形已锁定屏幕比例 ⇒ 实际取景范围与蓝框完全重合，黄虚线不再重复绘制
+    frameViewportBox.style.display = 'none';
+    const def = defaultRectNow();
+    const isDefault = sameFrameRect(rect, def, 1e-4);
     frameInfo.textContent =
-      '设计画布 ' +
-      frameDesignW +
+      '最大画幅 ' +
+      Math.round(frameBounds.w) +
       '×' +
-      frameDesignH +
+      Math.round(frameBounds.h) +
       ' · 选中 ' +
       Math.round(rect.x) +
       ',' +
@@ -3032,19 +3137,33 @@ export const createSettingsPanel = (
       Math.round(rect.w) +
       '×' +
       Math.round(rect.h) +
-      (isFull
-        ? '（全幅）'
-        : '（缩放 ' + (frameDesignW / rect.w).toFixed(2) + '×）') +
-      ' · ' +
-      (draft.frameFill === 'cover' ? '填充裁切' : '留边') +
-      ' · 黄虚线=本窗口取景范围';
+      (isDefault
+        ? '（默认最大取景）'
+        : '（缩放 ' + (def.w / rect.w).toFixed(2) + '×）') +
+      ' · 比例锁定 ' +
+      vpAspect.toFixed(2) +
+      ':1（拖框内平移 / 拖右下角等比缩放）';
   };
 
-  /** 写回草稿矩形（全幅归一成 `null`，与默认值同形；非法/空 = null） */
+  /** 写回草稿矩形：夹回最大画幅并锁定为当前屏幕比例；非法/空 = null（默认取景） */
   const setDraftFrameRect = (r: FrameRect | null) => {
-    const n = normalizeFrameRect(r, frameDesignW, frameDesignH);
-    draft.frameRect =
-      !n || isFullFrameRect(n, frameDesignW, frameDesignH) ? null : n;
+    const n = normalizeFrameRect(
+      r,
+      frameDesignW,
+      frameDesignH,
+      frameBounds
+    );
+    draft.frameRect = n
+      ? resolveFrameRectForViewport(
+          n,
+          frameBounds,
+          viewportAspectNow(),
+          frameDesignW / 2,
+          frameDesignH / 2,
+          frameDesignW,
+          frameDesignH
+        )
+      : null;
     paintFrameEditor();
   };
 
@@ -3064,17 +3183,36 @@ export const createSettingsPanel = (
 
   makeFrameTool('wb-set-frame-zoom-out', '－', '缩小选区（显示更大范围）', () =>
     setDraftFrameRect(
-      scaleFrameRect(draft.frameRect, 1.25, frameDesignW, frameDesignH)
+      scaleFrameRect(
+        displayRectNow(),
+        1.25,
+        frameDesignW,
+        frameDesignH,
+        frameBounds
+      )
     )
   );
   makeFrameTool('wb-set-frame-zoom-in', '＋', '放大选区（显示更近）', () =>
     setDraftFrameRect(
-      scaleFrameRect(draft.frameRect, 0.8, frameDesignW, frameDesignH)
+      scaleFrameRect(
+        displayRectNow(),
+        0.8,
+        frameDesignW,
+        frameDesignH,
+        frameBounds
+      )
     )
   );
   const panDraft = (dx: number, dy: number) =>
     setDraftFrameRect(
-      panFrameRect(draft.frameRect, dx, dy, frameDesignW, frameDesignH)
+      panFrameRect(
+        displayRectNow(),
+        dx,
+        dy,
+        frameDesignW,
+        frameDesignH,
+        frameBounds
+      )
     );
   makeFrameTool('wb-set-frame-left', '←', '向左平移显示范围', () =>
     panDraft(-frameDesignW * 0.05, 0)
@@ -3088,14 +3226,17 @@ export const createSettingsPanel = (
   makeFrameTool('wb-set-frame-down', '↓', '向下平移显示范围', () =>
     panDraft(0, frameDesignH * 0.05)
   );
-  makeFrameTool('wb-set-frame-full', '全幅', '恢复整张设计画布', () =>
-    setDraftFrameRect(null)
+  makeFrameTool(
+    'wb-set-frame-full',
+    '最大取景',
+    '恢复默认最大取景（最大画幅内按当前屏幕比例取最大矩形，锚设计中心）',
+    () => setDraftFrameRect(null)
   );
   const btnFrameReset = createEl('button', BTN_TINY, frameTools);
   btnFrameReset.id = 'wb-set-frame-reset';
   btnFrameReset.textContent = '恢复默认取景';
   btnFrameReset.title =
-    '恢复默认取景（开启自适应 + 留边 + 整张设计画布）；仍要点底部「保存并应用」生效。';
+    '恢复默认取景（开启自适应 + 留边 + 默认最大取景）；仍要点底部「保存并应用」生效。';
   btnFrameReset.addEventListener('click', () => {
     draft.fitAdaptive = true;
     draft.frameFill = 'contain';
@@ -3104,15 +3245,15 @@ export const createSettingsPanel = (
   });
 
   /**
-   * map 拖拽：蓝框内平移 / 右下角小方块自由缩放 / 蓝框外重新框选。
+   * map 拖拽：蓝框内平移 / 右下角小方块等比缩放（比例锁定当前屏幕）。
+   * **不再支持蓝框外自由框选**（自由拉伸会让矩形比例与屏幕不符，导致留边/裁切）。
    * 与滑块同一套 `bindDrag`（mouse + pointer 双绑定，document 捕获阶段跟踪）。
    */
   let frameDrag: {
-    mode: 'pan' | 'resize' | 'draw';
+    mode: 'pan' | 'resize' | 'none';
     startX: number;
     startY: number;
     startRect: FrameRect;
-    moved: boolean;
   } | null = null;
   const mapPointOf = (
     clientX: number,
@@ -3129,11 +3270,19 @@ export const createSettingsPanel = (
     if (!(r.width > 0) || !(r.height > 0)) {
       return null;
     }
-    const x = ((clientX - r.left) / r.width) * frameDesignW;
-    const y = ((clientY - r.top) / r.height) * frameDesignH;
+    const x =
+      frameBounds.x + ((clientX - r.left) / r.width) * frameBounds.w;
+    const y =
+      frameBounds.y + ((clientY - r.top) / r.height) * frameBounds.h;
     return {
-      x: Math.min(frameDesignW, Math.max(0, x)),
-      y: Math.min(frameDesignH, Math.max(0, y)),
+      x: Math.min(
+        frameBounds.x + frameBounds.w,
+        Math.max(frameBounds.x, x)
+      ),
+      y: Math.min(
+        frameBounds.y + frameBounds.h,
+        Math.max(frameBounds.y, y)
+      ),
       left: r.left,
       top: r.top,
       width: r.width,
@@ -3149,10 +3298,14 @@ export const createSettingsPanel = (
           return;
         }
         const cur = displayRectNow();
-        const hx = p.left + ((cur.x + cur.w) / frameDesignW) * p.width;
-        const hy = p.top + ((cur.y + cur.h) / frameDesignH) * p.height;
+        const hx =
+          p.left +
+          (((cur.x + cur.w - frameBounds.x) / frameBounds.w) * p.width);
+        const hy =
+          p.top +
+          (((cur.y + cur.h - frameBounds.y) / frameBounds.h) * p.height);
         const tol = 12;
-        const mode: 'pan' | 'resize' | 'draw' =
+        const mode: 'pan' | 'resize' | 'none' =
           Math.abs(x - hx) <= tol && Math.abs(y - hy) <= tol
             ? 'resize'
             : p.x >= cur.x &&
@@ -3160,17 +3313,16 @@ export const createSettingsPanel = (
               p.y >= cur.y &&
               p.y <= cur.y + cur.h
             ? 'pan'
-            : 'draw';
+            : 'none';
         frameDrag = {
           mode,
           startX: p.x,
           startY: p.y,
           startRect: cur,
-          moved: false,
         };
       },
       move: (x, y) => {
-        if (!frameDrag) {
+        if (!frameDrag || frameDrag.mode === 'none') {
           return;
         }
         const p = mapPointOf(x, y);
@@ -3178,15 +3330,6 @@ export const createSettingsPanel = (
           return;
         }
         const d = frameDrag;
-        if (d.mode === 'draw' && !d.moved) {
-          if (
-            Math.abs(p.x - d.startX) < 1e-6 &&
-            Math.abs(p.y - d.startY) < 1e-6
-          ) {
-            return;
-          }
-          d.moved = true;
-        }
         if (d.mode === 'pan') {
           setDraftFrameRect(
             panFrameRect(
@@ -3194,49 +3337,33 @@ export const createSettingsPanel = (
               p.x - d.startX,
               p.y - d.startY,
               frameDesignW,
-              frameDesignH
-            )
-          );
-        } else if (d.mode === 'resize') {
-          const minW = Math.min(frameDesignW, 8);
-          const minH = Math.min(frameDesignH, 8);
-          const w = Math.max(
-            minW,
-            Math.min(frameDesignW - d.startRect.x, p.x - d.startRect.x)
-          );
-          const h = Math.max(
-            minH,
-            Math.min(frameDesignH - d.startRect.y, p.y - d.startRect.y)
-          );
-          setDraftFrameRect(
-            normalizeFrameRect(
-              { x: d.startRect.x, y: d.startRect.y, w, h },
-              frameDesignW,
-              frameDesignH
+              frameDesignH,
+              frameBounds
             )
           );
         } else {
-          const minW = Math.min(frameDesignW, 8);
-          const minH = Math.min(frameDesignH, 8);
-          let xa = Math.min(d.startX, p.x);
-          let xb = Math.max(d.startX, p.x);
-          let ya = Math.min(d.startY, p.y);
-          let yb = Math.max(d.startY, p.y);
-          if (xb - xa < minW) {
-            xb = Math.min(frameDesignW, xa + minW);
-            xa = Math.max(0, xb - minW);
-          }
-          if (yb - ya < minH) {
-            yb = Math.min(frameDesignH, ya + minH);
-            ya = Math.max(0, yb - minH);
-          }
-          setDraftFrameRect(
-            normalizeFrameRect(
-              { x: xa, y: ya, w: xb - xa, h: yb - ya },
-              frameDesignW,
-              frameDesignH
-            )
+          // 右下角手柄：等比缩放，左上角固定；比例 = 当前屏幕比例
+          const a = viewportAspectNow();
+          const maxW = Math.min(frameBounds.w, frameBounds.h * a);
+          const wantW = Math.max(
+            p.x - d.startRect.x,
+            (p.y - d.startRect.y) * a
           );
+          const minW = Math.min(maxW, Math.max(8, 8 * a));
+          const roomW = Math.min(
+            frameBounds.x + frameBounds.w - d.startRect.x,
+            (frameBounds.y + frameBounds.h - d.startRect.y) * a,
+            maxW
+          );
+          const cap = Math.max(1e-6, roomW);
+          const w = Math.min(cap, Math.max(minW, wantW));
+          const h = w / a;
+          setDraftFrameRect({
+            x: d.startRect.x,
+            y: d.startRect.y,
+            w,
+            h,
+          });
         }
       },
       up: () => {
@@ -3827,17 +3954,25 @@ export const createSettingsPanel = (
     fitAspectRow.style.display = draft.fitAdaptive ? '' : 'none';
     frameEditor.style.display = draft.fitAdaptive ? 'none' : 'block';
     selFrameFill.value = draft.frameFill;
-    // 非法/越界矩形在刷控件时归一化（显示值 == 保存/渲染值）
+    // 非法/越界矩形在刷控件时夹回最大画幅，并锁定到当前屏幕比例（显示值 == 保存/渲染值）
     if (draft.frameRect) {
       const norm = normalizeFrameRect(
         draft.frameRect,
         frameDesignW,
-        frameDesignH
+        frameDesignH,
+        frameBounds
       );
-      draft.frameRect =
-        norm && !isFullFrameRect(norm, frameDesignW, frameDesignH)
-          ? norm
-          : null;
+      draft.frameRect = norm
+        ? resolveFrameRectForViewport(
+            norm,
+            frameBounds,
+            viewportAspectNow(),
+            frameDesignW / 2,
+            frameDesignH / 2,
+            frameDesignW,
+            frameDesignH
+          )
+        : null;
     }
     paintFrameEditor();
     /**
