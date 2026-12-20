@@ -1,7 +1,7 @@
 /**
  * 75 · 回归：**P5-a「Sub Emitters · config 结构」**
  *
- * ## 本轮钉的是什么（`docx/TODO.md` §2.11 / `docx/RESEARCH_…` §4.16）
+ * ## 本轮钉的是什么（`docs/TODO.md` §1.5 / `docs/design/RESEARCH_粒子系统复刻参考.md` §4.16）
  *
  * P5 拆了三段，**本轮只做 P5-a**：把 config 结构定死、写成类型与校验器、留档；
  * **引擎还没消费这两个字段**（P5-b 才接线：出生/死亡事件出口 + 继承注入 + 实例池）。

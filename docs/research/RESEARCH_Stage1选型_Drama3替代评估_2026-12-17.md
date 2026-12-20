@@ -1,7 +1,7 @@
 # 调研：Drama-3 是否为 IndexTTS 2.5 前端演播的最佳选择（Stage 1 选型）
 
 > 日期：2026-12-17
-> 前置文档：`docx/RESEARCH_IndexTTS2.5_Drama3接入评估_2026-12-17.md`、`docx/RESEARCH_TTS合成通道接入_2026-10-20.md`
+> 前置文档：`docs/research/RESEARCH_IndexTTS2.5_Drama3接入评估_2026-12-17.md`、`docs/research/RESEARCH_TTS合成通道接入_2026-10-20.md`
 > 背景：网盘中 `soultide_57_loras_voices_guide.zip`（1.6G，2026-11-30 22:06）为 57 套 LoRA + 参考干声 + 指南；UP 工作流为 `Stage1 演播模型 → Stage2 IndexTTS 2.5 S2Mel-VC（CAM++ 锁音色）`。用户判断显存/内存主要花在 Drama-3 上，要求核查是否有更好的 Stage 1；运行时本地/云端服务确认可做，但**另开分支、不合 main、只发布接口、权重由用户自取**。
 > 信息口径：2026-12-17 联网核对官方模型卡/技术报告/第三方榜单；未本地实测任何模型。
 

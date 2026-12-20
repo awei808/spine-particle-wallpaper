@@ -1,7 +1,7 @@
 /**
  * 73 · 回归：**P3「补渲染侧」**（ParticleSystemRenderer）
  *
- * ## 钉的是什么（`docx/TODO.md` §2.9 / `docx/RESEARCH_粒子系统复刻参考.md` §4.12~§4.13）
+ * ## 钉的是什么（`docs/TODO.md` §1.5 / `docs/design/RESEARCH_粒子系统复刻参考.md` §4.12~§4.13）
  *
  *   ① **renderMode 五档**（官方 Renderer module 逐字）：
  *      · `0 Billboard`   *"The particle always faces the Camera."*      ⇒ 轴对齐（现状）

@@ -373,7 +373,7 @@ def extract_spine_unit(
 
     Both asset-side steps are deliberate differences from the game's original
     PMA pipeline; see tools/asset_pipeline/README.md §“Spine 图集直通 alpha RGB
-    外扩（与游戏实现的差异）” and docx/ISSUE_Spine图集灰线_2026-12-19.md.
+    外扩（与游戏实现的差异）” and docs/reports/ISSUE_Spine图集灰线_2026-12-19.md.
     """
     out_dir.mkdir(parents=True, exist_ok=True)
     skel_raw = read_skel_bytes(store, info)

@@ -118,18 +118,29 @@ scripts/           Offline CLIs (voiceManifest.ts, validateEvents.ts, migrateEve
                     inside WE's own CEF instead of a normal browser; packEngine.ts =
                     `npm run pack`; deployPages.ts = `npm run deploy:pages`)
 _regress/          Regression scripts (run with ts-node); 83~90 = custom-event system
+docs/              Project documentation (Chinese): README.md = index, TODO.md = only
+                    backlog, design/ = current design truth, reports/ = closed
+                    investigations, research/ = evaluations, archive/ = closed docs
 public/audio-check.html  Audio-format self-test page (canPlayType + real decode +
                     a MediaRecorder-generated AAC/MP4 round-trip) — used to answer
                     "can WE's CEF decode m4a" without needing an m4a sample
 ```
 
+## Documentation
+
+- `docs/README.md` — the docs index (what is current truth, what is history, how to add/move docs).
+- `docs/TODO.md` — the only open TODO list.
+- References in code comments / cross-folder docs must use repo-root-relative paths
+  (`docs/design/<PLAN_file>.md`, `docs/TODO.md`); do not point to the old `docx/` path.
+
 ## Setup & build — read this before running anything
 
 > **Deploying to Wallpaper Engine?** The former authoritative procedure for the three
-> shipped skins — `docs/02_部署与发布.md` → 「三个壁纸工程的标准部署」 (source→target paths,
-> the `21_` full-sync commands, festival voice file locations, the "new year has no voice
-> line" rule) — was **lost in the 2026-12 cleanup** of `D:\手游文件夹\灵魂潮汐`, together
-> with the unpacked resources, generator/verification scripts and source project trees.
+> shipped skins — the external project's deployment doc (`02_部署与发布.md`, not in this repo) → 「三个壁纸工程的标准部署」
+> (source→target paths, the `21_` full-sync commands, festival voice file locations, the
+> "new year has no voice line" rule; **not part of this repository**) — was **lost in the
+> 2026-12 cleanup** of the external source-asset working copy, together with the unpacked
+> resources, generator/verification scripts and source project trees.
 > What is left locally:
 >
 > - deployed WE projects under `<WE>/projects/myprojects/`: `星见亚砂-盛夏游乐场9.21`
@@ -174,7 +185,7 @@ Voice lines, trigger conditions, and several runtime switches are driven entirel
 copy `config.example.json` to `config.json`, edit, reload.
 
 **Since 2026-10-19 `assets/events.jsonc` is the only truth** (see
-`PLAN_事件配置文件_2026-10-19.md`). Events — built-in and custom alike — live in that one
+`docs/design/PLAN_事件配置文件_2026-10-19.md`). Events — built-in and custom alike — live in that one
 JSONC file, so authors get comments, diffs and offline validation; `config.json` keeps only
 environment parameters (subtitle styling, hit zones, volumes…). `subtitle.dialogues` is a
 **legacy field**: the engine ignores it (and `src/eventsFile.ts` has no fallback), the
@@ -225,7 +236,7 @@ half-capable editor is exactly what produced the "state the engine cannot see" b
 ```
 
 Field semantics live in `config.type.ts` (`DialogueEntry`) and
-`PLAN_自定义事件系统_2026-10-18.md`; the file format itself is documented **inside**
+`docs/design/PLAN_自定义事件系统_2026-10-18.md`; the file format itself is documented **inside**
 `public/assets/events.jsonc` (header comment block — keep it there, it is the only doc an
 author ever opens).
 

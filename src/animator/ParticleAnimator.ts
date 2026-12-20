@@ -1484,7 +1484,7 @@ export class ParticleAnimator {
    *   `uvTimeMode = 0`（按寿命曲线）、`uvSingleRow = false`（整表）、
    *   `uvStart = null`（起始帧 0）。
    * 依据（官方逐字 + Cocos 逐行 + 全包普查）见 `config.type.ts` 的 `uv` / `noise` 段
-   * 与 `docx/RESEARCH_粒子系统复刻参考.md` §4.14 / §4.15。
+   * 与 `docs/design/RESEARCH_粒子系统复刻参考.md` §4.14 / §4.15。
    * ══════════════════════════════════════════════════════════════════════════ */
 
   /** `octaveCount`（≥1）与两层叠层的振幅/频率倍率（缺省 0.5 / 2.0，= Unity 模板值） */
@@ -1526,7 +1526,7 @@ export class ParticleAnimator {
    * 全部**缺省 = 与 P3 之前逐位一致**：`rMode = 0`(Billboard)、单位半轴 = 屏幕轴、
    * 枢轴 = 0、`rRoll = true`、无 mesh、`fudgeToZ = 0`。
    * 依据（官方逐字 + Cocos 逐行）见 `config.type.ts` 的 `renderer` 段与
-   * `docx/RESEARCH_粒子系统复刻参考.md` §4.12/§4.13。
+   * `docs/design/RESEARCH_粒子系统复刻参考.md` §4.12/§4.13。
    * ══════════════════════════════════════════════════════════════════════════ */
 
   /** Render Mode：0 Billboard / 1 Stretched / 2 Horizontal / 3 Vertical / 4 Mesh / 5 None */
@@ -2690,7 +2690,7 @@ export class ParticleAnimator {
      * ── `m_Scale` / `m_Position` / `m_Rotation` 的通用折算（2026-10-16，P1「position/rotation 偏移」）──
      *
      * `m_Scale` 的 x/y 分量（config 的 `boxX/boxY`）：**各轴缩放**，官方 tooltip
-     * "Scale the emission shape" ⇒ 取样点被它逐轴放大（`docx/RESEARCH…` §4.2）。
+     * "Scale the emission shape" ⇒ 取样点被它逐轴放大（`docs/design/RESEARCH…` §4.2）。
      * ⚠️ 缺省 / 非有限 ⇒ 1；**显式 0 保留压扁语义**（Unity 实测：S9 `niao` 的
      * `m_Scale=(1,0,1)` 会把本地 Y 压成 0；旧实现 `>0 ? : 1` 把 0 当 1）。
      * ⚠️ Box(`type = 5`) 是**例外**：它的 `boxX/boxY` 是盒体**全长**，在它自己的分支里消费
@@ -2757,7 +2757,7 @@ export class ParticleAnimator {
        *      半径 R 的**整圆盘**（`(x,y)` 的投影区域与整球一致）；均匀球面/半球面/圆盘的
        *      投影密度也都取 `radiusThickness` 的支撑区间 `[R(1−t), R]`。⇒ 位置口径**无差别**，
        *      差别只在"方向"（下条），而 2D 下 z 分量被丢弃 ⇒ 连方向也一致。
-       *      （本引擎的 ρ 口径见 `docx/TODO.md` §2.1：`ρ = R(1 − t + t·√u)`。）
+       *      （本引擎的 ρ 口径见 `src/config.type.ts` 的 `radiusThickness` 注释：`ρ = R(1 − t + t·√u)`。）
        *   ③ 因此当年"Sphere / Hemisphere 落到锥形兜底分支"是**纯粹的错路**：位置碰巧同式，
        *      但会额外吃到锥形的方向发散（`angle` 对球/半球根本不在 UI 里，
        *      是序列化残留）与锥形的轴向位移。全包普查：`Sphere` 启用 1163 支、`Hemisphere` 535 支
@@ -2784,7 +2784,7 @@ export class ParticleAnimator {
        *      best used with burst emissions."*
        *     ⚠️ 本支**沿用**既有实现"均布时不看 `radiusThickness`、直接落在圆周上"
        *     （`chexiang` 的 config 没带 `radiusThickness` ⇒ 引擎缺省 1，若改成按厚度铺开
-       *      **摩天轮 10 节轿厢就会散进圆面**、已验收画面被破坏）⇒ 刻意保留，见 `docx/TODO.md`。
+       *      **摩天轮 10 节轿厢就会散进圆面**、已验收画面被破坏）⇒ 刻意保留，见 `src/config.type.ts` 的 `shape` 注释。
        *   · 其余（**0 = Random** 等）⇒ 在**弧内随机**取角；半径由 `radiusThickness` 决定
        *     （0 = 只从外缘、1 = 铺满）。官方原文 *"Radius Thickness: The proportion of the
        *     volume that emits particles. A value of 0 emits particles from the outer surface…
@@ -2976,7 +2976,7 @@ export class ParticleAnimator {
        *   Scale            = "Change the size of the emitter shape" ⇒ 形状尺寸的乘子
        *   "The particles diverge in proportion to their distance from the cone's center line."
        *
-       * ★ 三方实现交叉证实的几何（`docx/RESEARCH_粒子系统复刻参考.md` §4.1/§4.3）：
+       * ★ 三方实现交叉证实的几何（`docs/design/RESEARCH_粒子系统复刻参考.md` §4.1/§4.3）：
        *   Cocos `shape-module.ts#coneEmit()` / feng3d `ParticleSystemShapeCone.ts` /
        *   LayaAir `ConeShape.ts` 三者一致 —— **底面是 XY 平面内的圆盘（或 `arc` 扇形）**，
        *   锥轴沿 ±Z（只在 `ConeVolume` 里沿轴再取一段位移）。
@@ -3039,7 +3039,7 @@ export class ParticleAnimator {
        *    等于把锥当成"顶点在发射器、底面在 `Length` 处"的**反向锥** ——
        *    实际是"近盘已有 `radius`、再往外张开"的截锥。两者在 `t = 0` 处差别最大
        *    （旧：半径 0 的一点；正：半径 `radius` 的整盘）。
-       *    连带影响与实测见 `docx/TODO.md` §2.5 / 本轮报告（S9 `niao` 一支）。
+       *    连带影响与实测见 `docs/TODO.md` §1.5 / 本轮报告（S9 `niao` 一支）。
        *
        * 体积内均匀取点：截面积 `A(t) = π·rad(t)²`、`rad(t) = R + k·t`（`k = tan(angle)`）
        * ⇒ 密度 ∝ `rad(t)²` ⇒ 反解闭式
@@ -3151,7 +3151,7 @@ export class ParticleAnimator {
        * 按 `radius` 走"近盘圆盘 + `angle` 方向发散"，与 Cone(Base) 完全同式。
        *
        * 正确性只对 **4 Cone / 8 ConeVolume** 成立；下列形状（全包普查给出的启用支数）
-       * **尚未实现**、会被当成圆盘，属**已知缺口**（`docx/TODO.md` §2.5 的后续批次）：
+       * **尚未实现**、会被当成圆盘，属**已知缺口**（`docs/TODO.md` §1.5 的后续批次）：
        *   `17 Donut`(56) / `16 BoxEdge`(73) / `15 BoxShell`(32) / `18 Rectangle`(19) /
        *   `6 Mesh`(18) / `20 SpriteRenderer`(2)。
        * 之所以不在这里顺手改路由：它们各有自己的几何（Donut 还要 `donutRadius`、

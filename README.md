@@ -299,6 +299,7 @@ src/
   probe.ts / probeHud.ts   Debug probe
   animator/                texture / spine / video / particle layers
 _regress/                  Regression scripts (ts-node)
+docs/                      Project documentation (Chinese; index at docs/README.md)
 scripts/voiceManifest.ts   Voice manifest and reference check (npm run voice-manifest)
 public/assets/             Assets and config.json (assets are gitignored)
 ```

@@ -3,7 +3,7 @@
 > 调研日期：2026-12-17
 > 视频：https://www.bilibili.com/video/BV1J91Rz9E8m/ （UP：kongbai---空白，2026-11-30 发布，时长 05:34，播放 2269）
 > 方法：未听音频，逐帧读取视频画面（PPT/演示页）文字 + 联网核对模型公开资料 + 读本仓库语音管线源码
-> 关联文档：`docx/RESEARCH_TTS合成通道接入_2026-10-20.md`（本文档是它在"具体模型/具体工作流"层面的后续）
+> 关联文档：`docs/research/RESEARCH_TTS合成通道接入_2026-10-20.md`（本文档是它在"具体模型/具体工作流"层面的后续）
 
 ---
 
@@ -121,7 +121,7 @@ assets/events.jsonc           ← 事件唯一来源（text / textTime / voice�
 - 语音支持格式：`subtitle.audio.extOrder` 缺省 `["ogg","mp3","wav","m4a"]`；配置路径 `./assets/voice/`
 - 字幕时长 = `min(textTime, 动画时长)`，与音频实际长度无关（`index.ts:1071-1082`）
 - 离线校验工具已存在：`scripts/voiceManifest.ts`（事件表引用 vs 目录文件）、`scripts/validateEvents.ts`
-- 仓库已有前置调研 `docx/RESEARCH_TTS合成通道接入_2026-10-20.md`，其结论与本文一致：**TTS 的正确位置是离线工具链，不是运行时模块**；面板目前只有"事件开关"，没有新建事件/输入文本入口
+- 仓库已有前置调研 `docs/research/RESEARCH_TTS合成通道接入_2026-10-20.md`，其结论与本文一致：**TTS 的正确位置是离线工具链，不是运行时模块**；面板目前只有"事件开关"，没有新建事件/输入文本入口
 
 ### 3.2 三种接入形态判定
 
@@ -136,7 +136,7 @@ assets/events.jsonc           ← 事件唯一来源（text / textTime / voice�
 1. **输入**：从 `assets/events.jsonc` 取 `text && !voice` 的条目（**绝不覆盖已有原 CV 录音**；现有皮肤 18 条里 17 条已有原声，TTS 只用于补齐缺口与新增无 CV 角色）
 2. **Stage 1**：文本加方括号导演指令（如 `[yawning]`、`[crying quietly]`）→ Drama-3 出"带演技的干声"；用 `--target-seconds` 控时长
 3. **Stage 2**：以角色参考干声（`voices/<Pack>.wav`，可用游戏原语音切片）→ IndexTTS 2.5 + 对应角色 LoRA（日语用 lora_scale 0.85–1.0，中文 0.60–0.80；`duration_factor 0.5–2.0` 复核语速）→ 22.05kHz wav
-4. **转码落盘**：ffmpeg（`C:/Users/19342/.workbuddy/binaries/python/envs/default/Lib/site-packages/imageio_ffmpeg/binaries/ffmpeg-win-x86_64-v7.1.exe`）转 `ogg-opus` 24k 左右单声道 → `public/assets/voice/<Name>.ogg`
+4. **转码落盘**：ffmpeg（本机 `imageio_ffmpeg` 自带二进制，路径按环境变量/参数传入）转 `ogg-opus` 24k 左右单声道 → `public/assets/voice/<Name>.ogg`
 5. **回写**：`events.jsonc` 对应条目补 `voice` 与该句 `textTime`（按生成音频时长，且 ≤ 所属动画时长，否则字幕先消失、音被下个动作硬切）
 6. **校验**：`npx ts-node --transpile-only scripts/voiceManifest.ts` 应报 0 缺失；`validateEvents.ts` 通过；WE 里逐条试听确认字幕/语音同步
 7. **显存调度**：两阶段串行 —— 跑完 Stage 1 停服/卸载，再起 Stage 2（这是 UP 主在 24GB 卡上能跑通的关键）

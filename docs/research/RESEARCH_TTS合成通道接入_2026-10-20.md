@@ -76,7 +76,7 @@ assets/voice/: 12 个 ogg，合计 684 KB（原 CV 录音）
 
 ### 1.5 ⚠️ 面板其实**不能新建事件**（与 TODO 记载不符）
 
-`docx/TODO.md` §1 写「S9 面板 v1（ok 2026-10-18）：新建 / 停用 / 删除」，但当前副本：
+`docs/TODO.md` §1 写「S9 面板 v1（ok 2026-10-18）：新建 / 停用 / 删除」，但当前副本：
 
 - `src/eventBuilder.ts` —— **文件不存在**
 - `settingsPanel.ts` 里搜不到 `wb.swe.events.v1` 的读写
@@ -147,7 +147,7 @@ scripts/ttsGenerate.ts
 ### 2.5 D. 浏览器内跑模型 —— 否决
 
 onnxruntime-web + VITS/piper：模型 60~200 MB，单次推理数百 ms~数秒，**常驻 CPU**。
-WE 对壁纸有帧率限制与"全屏时暂停"机制，壁纸抢 CPU/GPU 会直接影响游戏帧数——这跟本项目"Spine 渲染已经很吃 GPU"（见 `docx/REPORT_GPU渲染归属_2026-10-20.md`）的现状正面冲突。
+WE 对壁纸有帧率限制与"全屏时暂停"机制，壁纸抢 CPU/GPU 会直接影响游戏帧数——这跟本项目"Spine 渲染已经很吃 GPU"（见 `docs/reports/REPORT_GPU渲染归属_2026-10-20.md`）的现状正面冲突。
 分发体积从 ~十几 MB 涨到 200 MB+，也不现实。
 
 ---

@@ -3,7 +3,7 @@
  *
  * ## 钉的是什么
  *
- * `docx/TODO.md` §2.5 的 **P1「补形状族：Sphere / Hemisphere / ConeVolume(8) 的轴向、Edge、
+ * `docs/TODO.md` §1.5 的 **P1「补形状族：Sphere / Hemisphere / ConeVolume(8) 的轴向、Edge、
  * position/rotation 偏移」** 落在 `ParticleAnimator.spawn()`：
  *
  *   ① `Sphere(0)` / `SphereShell(1)` / `Hemisphere(2)` / `HemisphereShell(3)` 与 `Circle(10)`

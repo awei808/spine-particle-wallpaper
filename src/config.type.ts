@@ -73,7 +73,7 @@ export type Configs = {
    * ★ 想显著降 CPU 请**优先降 `dpr`**（实测 −71%~−97%），MSAA 与 dpr 是**相乘**关系
    *   （两者都在放大填充率），只关一个另一个仍在放大。两者一起关 ≈ 帧成本降一个数量级。
    *
-   * 依据：`docx/_archive/2026-10/REPORT_WE_CPU占用归因_2026-10-19.md`，脚本 `_regress/37_`、`38_`。
+   * 依据：`docs/archive/2026-10/REPORT_WE_CPU占用归因_2026-10-19.md`，脚本 `_regress/37_`、`38_`。
    */
   antialias?: boolean;
   /**
@@ -106,7 +106,7 @@ export type Configs = {
    * WE 的暂停规则只认「全屏 / 最大化 / 获得焦点」三种（`config.json` 的 `playback*`）。
    * 用户把编辑器放成**窗口化**时，壁纸既没全屏也没最大化 ⇒ WE 永远不暂停，
    * 壁纸就以满帧跑、和编辑器抢核心。
-   * 真机实测（`docx/_archive/2026-10/REPORT_WE_CPU_定量实测`）：稳态 0.76~1.14 核、周期性爆发
+   * 真机实测（`docs/archive/2026-10/REPORT_WE_CPU_定量实测`）：稳态 0.76~1.14 核、周期性爆发
    * 3~4.5 核（整机 90~99%）；把帧率压到 30 后中位数砍半、爆发消失。
    *
    * - `20`：推荐值。呼吸/待机动画看不出差别，CPU 明显下降
@@ -752,7 +752,7 @@ export type PointerTrailConfig = {
  * （热区那边已明确删掉 `DEFAULT_TOUCH_ZONES`）。好处是改文案、调时长**免重建 bundle**。
  */
 /* ══════════════════════════════════════════════════════════════════════
- * 自定义事件系统（2026-10-18，`docx/PLAN_自定义事件系统_2026-10-18.md`）
+ * 自定义事件系统（2026-10-18，`docs/design/PLAN_自定义事件系统_2026-10-18.md`）
  *
  * 口径只有一处真相：**一张事件表**。2026-10-19 起它的**文件**是 `assets/events.jsonc`
  * （见 `eventsFile.ts`）；`subtitle.dialogues` 已退场（引擎不读，迁移器会删掉它）。
@@ -2595,7 +2595,7 @@ export type ParticleMeshConfig = MeshConfig & {
    *
    * ★ P2（2026-10-16）补齐 `z` / `orbital` / `orbitalOffset` / `radial` / `space`；
    *   全部新字段**可选且缺省视为"关闭/零"** ⇒ 旧 config 逐位无影响。
-   *   语义依据见 `docx/RESEARCH_粒子系统复刻参考.md` §5（`_p2_` 那几条）。
+   *   语义依据见 `docs/design/RESEARCH_粒子系统复刻参考.md` §5（`_p2_` 那几条）。
    */
   velocity: {
     enabled: boolean;
@@ -2726,7 +2726,7 @@ export type ParticleMeshConfig = MeshConfig & {
   /**
    * ── P3「渲染侧」：`ParticleSystemRenderer`（2026-10-17）──────────────────
    *
-   * 依据 = Unity 官方手册 Renderer module **逐字**（`docx/RESEARCH…` §4.12）：
+   * 依据 = Unity 官方手册 Renderer module **逐字**（`docs/design/RESEARCH…` §4.12）：
    *   · Billboard *"The particle always faces the Camera."*
    *   · Stretched Billboard *"faces the Camera but with various scaling applied"* ＋
    *     手册 2021.2+ 的硬补充：*"particles are aligned to face the Camera **and also
@@ -3023,7 +3023,7 @@ export type ParticleMeshConfig = MeshConfig & {
    * shader 用第二张噪声贴图 `_Raodong_tex` 的 `.xy` 扰动主贴图采样 UV，并独立旋转/漂移
    * 噪声 UV；遮罩只取 `_mask` 的蓝通道 `.z`，最后做主贴图灰度点积后加色（`out.a = 1`）。
    * 完整公式见 `ParticleAnimator.ts` 的 `raodong_add` 分支与
-   * `docx/REPORT_Akaset_S4水流层次不足排查_2026-12-20.md`。
+   * `docs/reports/REPORT_Akaset_S4水流层次不足排查_2026-12-20.md`。
    *
    * 仅当 `blend === 'add'` 且存在本字段时启用新着色路径；缺省（旧工程）逐位不变。
    * 非 add 的 `raodong_alphablended` 暂走原 `UVliudong_Blended` 路径。
@@ -3108,7 +3108,7 @@ export type ParticleMeshConfig = MeshConfig & {
      * **未实现**（落到"锥形兜底"，即被当成圆盘；全包普查给出的启用支数）：
      *   `17 Donut`(56) / `16 BoxEdge`(73) / `15 BoxShell`(32) / `18 Rectangle`(19) /
      *   `6 Mesh`(18) / `13-14 MeshRenderer/SkinnedMeshRenderer`(0) / `19-20 Sprite*`(2)
-     *   —— 见 `ParticleAnimator.spawn()` 末尾的兜底分支注释与 `docx/TODO.md` §2.5。
+     *   —— 见 `ParticleAnimator.spawn()` 末尾的兜底分支注释与 `docs/TODO.md` §1.5。
      *
      * ★ 全形状共用一套采样口径：位置取在**发射器本地平面内**（`φ` 由 `arc` 限定、
      *   `ρ` 由 `radiusThickness` 定），再按 `m_Scale` / `m_Rotation` / `m_Position`
@@ -3136,7 +3136,7 @@ export type ParticleMeshConfig = MeshConfig & {
      * 单位与 `radius` 同为**发射器本地量**（引擎里再乘 `localScale × unitScale`）。
      *
      * **`m_Scale` 各轴缩放（2026-10-16 起对全部形状生效）**：官方 tooltip
-     * "Scale the emission shape" ⇒ 采样点被逐轴放大（`docx/RESEARCH…` §4.2）。
+     * "Scale the emission shape" ⇒ 采样点被逐轴放大（`docs/design/RESEARCH…` §4.2）。
      * 施加顺序严格按 Unity 的 `TRS`（`ShapeModuleUI.OnShapeToolGUI`）：
      * **先各轴缩放 → 再绕 Z 旋转 → 最后加平移**（旧写法把节点旋角折进方位角，
      * 等价于"缩放最外层"，仅在等比时与 `TRS` 同意）。
@@ -3176,7 +3176,7 @@ export type ParticleMeshConfig = MeshConfig & {
      * Unity `ShapeModule.radiusThickness`：发射粒子的体积比例。
      *   **0 = 只从外表面**发射、**1 = 从整个体积**发射。
      *
-     * ★ 分布口径（2026-10-16 定案，见 `docx/TODO.md` §2.1）：`ρ = R·(1 − th + th·√u)`，
+     * ★ 分布口径（2026-10-16 定案，见 `docs/design/RESEARCH_粒子系统复刻参考.md` §4.1）：`ρ = R·(1 − th + th·√u)`，
      *   `u = rand()` ⇒ **面积均匀**（`th = 1` 时圆盘内单位面积粒子数相同）。
      *   Circle 的随机分支与 Cone / ConeVolume 分支**已经是同一个式子**
      *   （`ParticleAnimator.ts` 两处），故本轮"修锥形"**不需要**再统一口径。
@@ -3400,7 +3400,7 @@ export type ParticleMeshConfig = MeshConfig & {
    *    但类型即契约：数据层可以照此产出，校验器 `src/subEmitterConfig.ts` 会拦住
    *    引用缺失 / 自引用 / 成环 / 枚举非法；`_regress/75_回归_子发射器结构.ts` 钉住这些规则。
    *
-   * ## 依据（官方逐字，见 `docx/RESEARCH_粒子系统复刻参考.md` §4.16）
+   * ## 依据（官方逐字，见 `docs/design/RESEARCH_粒子系统复刻参考.md` §4.16）
    *
    * · 模块作用：*"additional particle emitters that are **created at a particle's position
    *   at certain stages of its lifetime**"*
@@ -3474,7 +3474,7 @@ export type ParticleMeshConfig = MeshConfig & {
  * P5 · 子发射器的触发时机（官方 `ParticleSystemSubEmitterType`）。
  *
  * ⚠️ `'collision'` / `'trigger'` 依赖的 **Collision / Trigger 模块本工程明确不复刻**
- * （见 `docx/TODO.md` §2.4）⇒ 这两个值**声明合法但引擎只警告忽略**，
+ * （见 `docs/design/RESEARCH_粒子系统复刻参考.md` §4.16）⇒ 这两个值**声明合法但引擎只警告忽略**，
  * 绝不静默吞掉（否则 config 里写着"有碰撞子发射器"而实际什么都不发生）。
  */
 export type SubEmitterTrigger =

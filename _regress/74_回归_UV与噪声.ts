@@ -1,7 +1,7 @@
 /**
  * 74 · 回归：**P4「UV / Noise 细节」**
  *
- * ## 钉的是什么（`docx/TODO.md` §2.10 / `docx/RESEARCH_粒子系统复刻参考.md` §4.14~§4.15）
+ * ## 钉的是什么（`docs/TODO.md` §1.5 / `docs/design/RESEARCH_粒子系统复刻参考.md` §4.14~§4.15）
  *
  *  ① **UV · timeMode 三档**（官方 `ParticleSystemAnimationTimeMode`）：
  *     · `0 Lifetime`（缺省）逐字 *"Sample frames using an Animation Curve over the

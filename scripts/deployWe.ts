@@ -2,7 +2,7 @@
  * 把 `dist/` 同步成一个 **Wallpaper Engine 本地项目**，供真机验收。
  *
  * ```bash
- * # 目标目录用参数 / 环境变量传，不写死本机路径（见 agents.md）
+ * # 目标目录用参数 / 环境变量传，不写死本机路径（见 AGENTS.md）
  * npx ts-node --transpile-only scripts/deployWe.ts "<WE>\projects\myprojects\<项目名>"
  * WE_PROJECT_DIR="<...>" npx ts-node --transpile-only scripts/deployWe.ts
  * npx ts-node --transpile-only scripts/deployWe.ts --name 自定义事件_验收

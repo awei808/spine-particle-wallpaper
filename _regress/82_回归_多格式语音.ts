@@ -7,7 +7,7 @@
 // 以什么方式失败"，比准备 4 份真音频可靠得多。
 //
 // ⚠️ 编号跳过 78~81：留给并行工作线（77 已归触摸热区）。自定义事件的 S1~S9 从 83 起，
-//   见 docx/PLAN_自定义事件系统_2026-10-18.md §10。
+//   见 docs/design/PLAN_自定义事件系统_2026-10-18.md §10。
 import {
   buildVoiceCandidates,
   normalizeExtOrder,

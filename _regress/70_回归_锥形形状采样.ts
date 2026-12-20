@@ -3,7 +3,7 @@
  *
  * ## 钉的是什么
  *
- * 2026-10-16 的 P0「修锥形」（`docx/TODO.md` §2.5 / `docx/RESEARCH_粒子系统复刻参考.md` §8）
+ * 2026-10-16 的 P0「修锥形」（`docs/TODO.md` §1.5 / `docs/design/RESEARCH_粒子系统复刻参考.md` §8）
  * 把 `ParticleAnimator.spawn()` 的锥形分支从"沿垂直于锥轴的一条线放点"改成
  * **XY 平面内按 `arc` 取方位角、按 `radiusThickness` 取半径、按 `m_Scale`（`boxX/boxY`）
  * 各轴缩放**。旧实现的三条硬伤与三方实现证据见该分支的长注释（此处不复述）。

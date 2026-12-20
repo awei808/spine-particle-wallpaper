@@ -3,9 +3,9 @@
 > 最后更新：2026-12-20
 > 本文件只保留**尚未完成 / 未优先处理**的事项；已完成的审查修复与落地记录已从本文件移除
 > （历史见 git；自定义事件系统、事件文件化等旧记录归档在
-> `docx/_archive/2026-10/TODO_落地记录_2026-10-21.md`）。
-> 设计真相：`PLAN_自定义事件系统_2026-10-18.md`、`PLAN_事件配置文件_2026-10-19.md`、
-> `RESEARCH_粒子系统复刻参考.md`。
+> `docs/archive/2026-10/TODO_落地记录_2026-10-21.md`）。
+> 设计真相：`docs/design/PLAN_自定义事件系统_2026-10-18.md`、`docs/design/PLAN_事件配置文件_2026-10-19.md`、
+> `docs/design/RESEARCH_粒子系统复刻参考.md`；完整文档索引见 `docs/README.md`。
 
 ## 1. 待办
 
@@ -103,12 +103,10 @@
 | P2 | `emission_rateOverDistance` | 6 / 2 | 按移动距离发射（rateOverDistance） |
 | P2 | `uv_singleRow` | 11 / 3 | TextureSheet Single Row：引擎已有部分实现，复核/补测试 |
 
-### 1.6 文档 / 环境
+### 1.6 环境
 
-- `src/` 里仍有注释引用已不存在的 `docx/TODO.md §2.x`（粒子分布/锥形/碰撞模块等），需改指
-  `RESEARCH_粒子系统复刻参考.md` 或 `config.type.ts`；涉及 `ParticleAnimator.ts` / `config.type.ts` / `subEmitterConfig.ts`。
 - 本地环境：`public/assets/` 为本地开发素材（gitignored）；`demo/S9_盛夏游乐场/` 为唯一入库演示工程；
-  原 `D:\手游文件夹\灵魂潮汐` 清理后外置生成器/录制脚本已丢失。
+  原外置生成器/录制脚本所在素材目录清理后已丢失。
 
 ## 2. 已知限制
 
@@ -119,8 +117,10 @@
 | 春节日期要手动追加 | `when.dates` 不做农历换算，每年向数组追加一行 |
 | WE 约束 | 无键盘/滚轮；原生表单控件在 CEF 可能崩；大面积 `backdrop-filter` 崩溃率高；rAF 在 WE 暂停时冻结而 `Date.now()` 继续 |
 
-## 3. 归档去向
+## 3. 文档去向
 
-- 历史 TODO / 过程记录：`docx/_archive/2026-10/TODO_落地记录_2026-10-21.md` 及 git 历史
-- 分析报告：`docx/_archive/`
-- 当前文档：本清单 + 两份 PLAN（事件字段 / 事件文件格式）+ 触摸热区 PLAN + `RESEARCH_粒子系统复刻参考.md`
+- 文件索引与维护规则：`docs/README.md`
+- 现行设计：`docs/design/`（事件字段 / 事件文件格式 / 触摸热区 / 批量管线 / 粒子系统参考）
+- 已完成报告与审查：`docs/reports/`
+- 调研评估：`docs/research/`
+- 历史归档与快照：`docs/archive/`（含 `docs/archive/2026-10/TODO_落地记录_2026-10-21.md`）

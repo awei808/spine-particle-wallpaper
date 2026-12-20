@@ -305,6 +305,7 @@ src/
   probe.ts / probeHud.ts  调试探针
   animator/               texture / spine / video / particle 四种层
 _regress/                 回归脚本（ts-node）
+docs/                     项目文档（中文索引：docs/README.md）
 scripts/voiceManifest.ts  语音清单与引用校验（npm run voice-manifest）
 public/assets/            素材与 config.json（素材已 gitignore）
 ```

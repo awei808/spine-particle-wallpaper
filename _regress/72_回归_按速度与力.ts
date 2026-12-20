@@ -4,7 +4,7 @@
  *
  * ## 钉的是什么
  *
- * `docx/TODO.md` §2.5 / `docx/RESEARCH_粒子系统复刻参考.md` §8 的 **P2**：
+ * `docs/TODO.md` §1.5 / `docs/design/RESEARCH_粒子系统复刻参考.md` §8 的 **P2**：
  *
  *   ① `VelocityModule.z` —— 2D 下**不产生屏幕位移**，只进入速度大小 `|v|`；
  *   ② `VelocityModule.orbitalX/Y/Z` —— **弧度/秒**，绕 `orbitalOffset` 中心**旋转位置**

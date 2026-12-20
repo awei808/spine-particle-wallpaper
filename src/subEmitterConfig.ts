@@ -39,7 +39,7 @@
  * | `target !== 本 mesh` | 自引用 ⇒ 无限递归。实测全包有 **9 条**这种脏数据 |
  * | **不能成环** | `SubModuleUI` 有 `CheckCircularReferences`（弹窗并**移除该引用**） |
  * | `trigger` ∈ 5 档 | 官方枚举 `ParticleSystemSubEmitterType` |
- * | `'collision'` / `'trigger'` ⇒ **警告**（本项目明确不复刻这两个模块） | `docx/TODO.md` §2.4 |
+ * | `'collision'` / `'trigger'` ⇒ **警告**（本项目明确不复刻这两个模块） | `docs/design/RESEARCH_粒子系统复刻参考.md` §4.16 |
  * | `inherit` 里每一项 ∈ 5 位 | 官方枚举 `ParticleSystemSubEmitterProperties`（5 位） |
  * | `'death'` / `'manual'` / `'collision'` / `'trigger'` ⇒ 子系统**必须只有 burst**（`rateOverTime == 0`），否则警告 | 手册逐字：*"Collision, Trigger, Death and Manual events can only use burst emission"* |
  * | `probability` ∈ [0,1] | 官方 UI tooltip（比例） |
@@ -65,7 +65,7 @@ import {
 const TRIGGERS = ['birth', 'death', 'collision', 'trigger', 'manual'];
 /** 官方 5 个继承位（`SubEmitterInherit`） */
 const INHERITS = ['color', 'size', 'rotation', 'lifetime', 'duration'];
-/** 依赖**本工程明确不复刻**的模块的触发档（Collision / Trigger 模块，见 TODO §2.4） */
+/** 依赖**本工程明确不复刻**的模块的触发档（Collision / Trigger 模块，见 `docs/design/RESEARCH_粒子系统复刻参考.md` §4.16） */
 const UNIMPLEMENTED_TRIGGERS = ['collision', 'trigger'];
 /** 手册规定"只能用 burst 发射"的四档 */
 const BURST_ONLY_TRIGGERS = ['collision', 'trigger', 'death', 'manual'];

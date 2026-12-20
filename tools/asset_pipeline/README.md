@@ -3,7 +3,7 @@
 把「游戏原始资源（`灵魂潮汐-resource/Android`）→ 批量解包/解码 → Wallpaper Engine
 Web 壁纸工程（`config.json` + `events.jsonc` + assets）」整理成可重复、可增量、可验收的
 工程化管线。方案真相见
-[`docx/PLAN_批量解包到WE壁纸工程化方案_2026-12-17.md`](../../docx/PLAN_批量解包到WE壁纸工程化方案_2026-12-17.md)。
+[`docs/design/PLAN_批量解包到WE壁纸工程化方案_2026-12-17.md`](../../docs/design/PLAN_批量解包到WE壁纸工程化方案_2026-12-17.md)。
 
 当前进度：**P0 完成；P1 S9 端到端闭环已跑通（2026-12-19）；P2 S6/S8 批量生成已跑通（2026-12-19）；
 已解包资源缓存（`unpack` → `work/extracted/<slug>/`）已接入（2026-12-20）**。
@@ -275,7 +275,7 @@ profile 开关（`profiles/overrides/<slug>.json` 顶层，或 `calibration` 下
 
 验证：`python -m unittest discover -s tools/asset_pipeline/tests -t .`（84 个）；golden：S6 / S8 PASS，
 S9 仅剩下文「P1 验证结果」列出的两处已知 spine 差异。修复明细与前后对比见
-`docx/REPORT_批量管线审查修复_2026-12-19.md`。
+`docs/reports/REPORT_批量管线审查修复_2026-12-19.md`。
 
 ## P1 验证结果（2026-12-19，源 0.49.11 / 5407）
 
@@ -368,7 +368,7 @@ S9 产物：`build/wallpapers/Asuna_S9/`（含 `assets/`、`project_manifest.jso
 
 ## 已知与游戏实现的差异：Spine 图集资产端两步预处理（2026-12-19）
 
-> 完整分析见 [`docx/ISSUE_Spine图集灰线_2026-12-19.md`](../../docx/ISSUE_Spine图集灰线_2026-12-19.md)。
+> 完整分析见 [`docs/reports/ISSUE_Spine图集灰线_2026-12-19.md`](../../docs/reports/ISSUE_Spine图集灰线_2026-12-19.md)。
 
 游戏源 AB 的 Spine 图集是 **Unity ETC2_RGBA8 压缩的 PMA（预乘 alpha）**，Unity 直接按 PMA 采样/混合；
 壁纸运行时统一走直通 alpha 混合（`SrcAlpha / OneMinusSrcAlpha`）。为了在不改运行时混合的前提下修掉

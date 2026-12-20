@@ -52,7 +52,7 @@ CustomData / Renderer（+ Burst、顶层 ParticleSystem）。
 |---|---|---|---|---|
 | Main（life/speed/size/rotation/color/gravity…） | ✅ 大部分（缺 rotation3D / flipRotation / randomizeRotationDirection / cullingMode / ringBufferMode / emitterVelocityMode） | ✅ | ✅ | ✅ |
 | Emission + Burst | ✅ | ✅ | ✅ | ✅ |
-| **Shape** | ✅ Box / Circle / Sphere / Hemisphere / Edge / Cone / ConeVolume（2026-10-16 P1 补齐，含 `m_Position`/`m_Rotation`/`m_Scale` 的 `TRS` 施加）；⚠️ 仍缺 Donut / Rectangle / BoxShell / BoxEdge / Mesh / Sprite*（落到锥形兜底，见 `TODO.md` §2.7） | ✅ 6 形状 | ✅ Box/Circle/Cone/Sphere/Hemisphere（+ Edge/Volume 语义） | ✅ 5 形状 |
+| **Shape** | ✅ Box / Circle / Sphere / Hemisphere / Edge / Cone / ConeVolume（2026-10-16 P1 补齐，含 `m_Position`/`m_Rotation`/`m_Scale` 的 `TRS` 施加）；⚠️ 仍缺 Donut / Rectangle / BoxShell / BoxEdge / Mesh / Sprite*（落到锥形兜底，见 `docs/TODO.md` §1.5） | ✅ 6 形状 | ✅ Box/Circle/Cone/Sphere/Hemisphere（+ Edge/Volume 语义） | ✅ 5 形状 |
 | Velocity over Lifetime | ✅ **P2 已补齐**（z / orbital XYZ / orbitalOffset / radial / space）；⚠️ z 在 2D 下不产生屏幕位移（只进 `\|v\|`） | ⚠️ 无 orbital/radial（只有 MinMaxCurveVector3） | ✅ | ✅ |
 | Limit Velocity over Lifetime | ⚠️ 仅 magnitude（缺 separateAxis/inWorldSpace 与 per-axis、drag） | ✅ | ✅ | ❌ |
 | Force over Lifetime | ✅ **P2**（加速度、`space` 两档；`randomized` 逐帧重抽未实现） | ✅ | ✅ | ❌ |
@@ -68,7 +68,7 @@ CustomData / Renderer（+ Burst、顶层 ParticleSystem）。
 | **Noise** | ✅ **P4 已补齐**（`octaves`/`octaveMultiplier`/`octaveScale` 势场 fBm 叠层、`scrollSpeed`、`sizeAmount`、`rotationAmount`、`separateAxes`+`strengthY/Z`）；⚠️ 仍缺 `quality`(Low/Medium 的跨轴复用手法未公开) / `remap*`（全包无一启用） | ✅ | ✅ | ❌ |
 | Collision | ❌ | ❌ | ❌ | ❌ |
 | Trigger | ❌ | ❌ | ❌ | ❌ |
-| **Sub Emitters** | ⚠️ **P5-a 已定结构**（`meshes[].subEmitters[]` 按 name 引用 + `subOnly`，类型与校验器已落地，见 `docx/TODO.md` §2.11）；**引擎未接线**（P5-b 才实现"实例化 + 继承 + 池"） | ✅（模块文件齐备，实现程度待核） | ❌ | ❌ |
+| **Sub Emitters** | ⚠️ **P5-a 已定结构**（`meshes[].subEmitters[]` 按 name 引用 + `subOnly`，类型与校验器已落地，见 `docs/TODO.md` §1.5）；**引擎未接线**（P5-b 才实现"实例化 + 继承 + 池"） | ✅（模块文件齐备，实现程度待核） | ❌ | ❌ |
 | Lights | ❌ | ❌ | ❌ | ❌ |
 | **Trail** | ⚠️ 仅丝带（textureMode=Stretch），无宽/色 over trail 之外的模式 | ✅ 字段齐 | ✅ `ParticleTrailMode` | ❌ |
 | **UV / Texture Sheet Animation** | ✅ **P4 已补齐**（`timeMode` 三档 Lifetime/Speed/FPS + `fps` + `speedRange`、`startFrame`、`animationType=SingleRow` + `rowMode` 三档 + `rowIndex`、`flipU/flipV` 作为已废弃别名并入 `renderer.flip`）；⚠️ 仍缺 `uvChannelMask`（全包全是 −1 ⇒ 无信息可表达）/ `mode=Sprites`（本作无一使用） | ✅ | ✅ `texture-animation.ts` | ✅ |
@@ -126,7 +126,7 @@ p   = emitDir·t + (cos phi, sin phi) · ρ · (boxX, boxY)                     
 
 并**移交了两处旧权宜**：① S8 的 `radius` 预乘 150 已撤（改由引擎乘 `m_Scale`）；
 ② `arc = 230°` 不再是"整圆近似"。验证：`_regress/70_回归_锥形形状采样.ts`
-（S9 18/18、S8 13/13）+ 同参数截图/粒子真值对比（见 `docx/TODO.md` §2.0 的表）。
+（S9 18/18、S8 13/13）+ 同参数截图/粒子真值对比（见 `docs/TODO.md` §1.5 的表）。
 
 ### 4.2 `ShapeModule.scale` 会乘到形状采样点上（⇒ **半径 = radius × scale**）
 - **Cocos** `shape-module.ts`：`constructMat()` = `Mat4.fromRTS(quat, position, scale)`，
@@ -641,7 +641,7 @@ InheritEverything "When spawning new particles, inherit all available properties
 
 **方案 A**：定义仍在扁平的 `meshes[]` 里、父 mesh 用 `name` 引用、被引用方加 `subOnly: true`；
 **本轮只做 P5-a**（类型 + 校验器 + 回归 + 留档，引擎不接线）；实例池形态定为
-"**每实例一个独立 `ParticleAnimator`**"（P5-b 时按此实现）。详见 `docx/TODO.md` §2.11。
+"**每实例一个独立 `ParticleAnimator`**"（P5-b 时按此实现）。详见 `docs/TODO.md` §1.5。
 
 ## 5. 可直接读的关键文件（取文件命令已备）
 
@@ -668,7 +668,7 @@ gh api repos/Unity-Technologies/UnityCsReference/contents/Modules/ParticleSystem
 1. **`radiusThickness` 的半径分布** —— ✅ **已定案（2026-10-16）：保持 √u（面积均匀）**。
    三份实现不一致 —— Cocos / feng3d = **线性** `ρ ∈ [R(1−th), R]`；LayaAir 内圆 = **√u**；
    **本引擎两处分支（Circle 随机 / Cone）本来就都是 √u** ⇒ 本轮"统一口径"这项工作**无需做**
-   （复查结论见 `docx/TODO.md` §2.1）。理由：Unity 手册对该字段的表述是
+   （复查结论见 `src/config.type.ts` 的 `radiusThickness` 注释）。理由：Unity 手册对该字段的表述是
    "proportion of the **volume**"，对圆盘而言"体积"= 面积 ⇒ √u 更贴合字面。
    留档：若将来拿到 Unity 实录帧的分布统计与此不符，再改。
 2. **`angle` 的方向发散** —— ✅ **已定案（2026-10-16）**：Unity 的方向含 z 分量（锥轴 = ±Z），
@@ -704,23 +704,23 @@ gh api repos/Unity-Technologies/UnityCsReference/contents/Modules/ParticleSystem
 
 1. **P0 修锥形** ✅ **2026-10-16 已完成**：方位角 + `arc` + `m_Scale` 乘子（本轮"水平线"问题的根因）。
    `radiusThickness` 分布口径的"顺带统一"复查结论：**无需改动**（两处本来就是同一式子，见 §6.1）。
-   落地与验证见 `docx/TODO.md` §2.0。
+   落地与验证见 `_regress/70_回归_锥形形状采样.ts`。
 2. **P1 补形状族** ✅ **2026-10-16 已完成**：Sphere / Hemisphere（+ obsolete 的 shell 变体）与 Circle
    合流成"圆盘族"、方向 = 径向；`SingleSidedEdge`（+ `CircleEdge`）线段 + 本地 +Y 方向；
    `m_Scale` / `m_Position` / `m_Rotation` 提升为**全形状通用**并按 Unity `TRS` 顺序施加；
    `ConeVolume` 的轴向几何修正为"近盘在原点、沿轴张开"的截锥。
-   落地与验证见 `docx/TODO.md` §2.7；本节 §4.4/§4.5 收录新增的三条权威依据。
+   落地与验证见 `_regress/71_回归_形状族补充.ts`；本节 §4.4/§4.5 收录新增的三条权威依据。
 3. **P2 补"按速度"与力** ✅ **2026-10-16 已完成**：Velocity 的 z/orbital/radial（+ offset/space）、
    Force、ColorBySpeed、SizeBySpeed、RotationBySpeed、InheritVelocity。
-   依据见本节 §4.7~§4.11；落地与验证见 `docx/TODO.md` §2.8 与 `_regress/72_回归_按速度与力.ts`（33 断言）。
+   依据见本节 §4.7~§4.11；落地与验证见 `_regress/72_回归_按速度与力.ts`（33 断言）。
 4. **P3 补渲染侧** ✅ **2026-10-17 已完成**：renderMode 5 种（+ None）、alignment 五档、
    pivot、sortingFudge、flip、allowRoll、min·maxParticleSize、Mesh 顶点集。
-   依据见本节 §4.12 / §4.13；落地与验证见 `docx/TODO.md` §2.9 与 `_regress/73_回归_渲染侧.ts`（34 断言）。
+   依据见本节 §4.12 / §4.13；落地与验证见 `_regress/73_回归_渲染侧.ts`（34 断言）。
 5. **P4 补 UV/Noise 细节** ✅ **2026-10-17 已完成**：UV 的 `timeMode` 三档 + `fps` + `speedRange` +
    `startFrame` + `animationType=SingleRow`/`rowMode`/`rowIndex` + `flipU·flipV`（并入 `renderer.flip`）；
    Noise 的 `octaves`/`octaveMultiplier`/`octaveScale`（势场 fBm 叠层，**逐层步长随频率自适应**）、
    `scrollSpeed`、`sizeAmount`、`rotationAmount`、`separateAxes`/`strengthY/Z`。
-   依据见本节 §4.14 / §4.15；落地与验证见 `docx/TODO.md` §2.10 与 `_regress/74_回归_UV与噪声.ts`（65 断言）。
+   依据见本节 §4.14 / §4.15；落地与验证见 `_regress/74_回归_UV与噪声.ts`（65 断言）。
 6. **P5（可选）SubEmitters** —— ✅ **结构已定案（2026-10-17，P5-a 已交付）**：定义仍在 `meshes[]`、父侧写 `subEmitters: [{target, trigger, inherit, probability, instances, instanceMaxNum}]`、被引用方加 `subOnly: true`；落地了 `src/config.type.ts` 的类型 + `src/subEmitterConfig.ts` 校验器 + `_regress/75_回归_子发射器结构.ts`（37 断言）。依据见本节 §4.16，设计与全包普查见 `_work_SubEmitters/DESIGN_P5子发射器config结构_2026-10-17.md`。
    ⬜ **P5-b**（引擎实现：出生/死亡事件出口 + 继承注入 + 实例池 + `subOnly`）与 **P5-c**（找真皮肤验收）按用户 2026-10-17 的决定**留到真要用到时再做** —— 本工程三个产物 0 用例。
 7. **明确不复刻**：Collision / Trigger / Lights / ExternalForces / LifetimeByEmitterSpeed（留档说明）。

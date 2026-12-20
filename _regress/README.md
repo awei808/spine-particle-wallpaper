@@ -75,7 +75,7 @@ npx ts-node --transpile-only _regress/<脚本名>.ts [参数...]
 | `114_回归_清理项与资源释放.ts` | **无**（DOM 替身 + 可选 `WK_CONFIG`：静态断言 subEmitter 校验已接线 / 死导出已删 / pagehide 非 bfcache 才 disposeAll 且覆盖 11 个体 / 自动播放句柄释放 / render 停帧闸门；运行时 bgmPlayer/audioMaster/settingsPanel/触摸排队 dispose 摘监听与 flashTimer；pointerTrail 空帧不标脏 + 区间上传；丝带环形缓冲上限与新旧顺序） | `WK_CONFIG`（可选） | `public/assets/config.json` 或 demo S9 |
 | `115_回归_Unity粒子语义修正.ts` | **无**（Unity 2022.3.62f2 实测对照：dampen `(1-d)^(30dt)`、限速钳总速度含 VOL + by-speed 读钳后速度、重力不乘 localScale、TwoCurves 逐粒子双曲线、锥形 `tan(dev)=tan(angle)·ρ/ρ_max`、m_Scale 显式 0、S9 qiqiu/niao 的 `nodeQuat` 3D 投影与 `niao.shape.boxY=0`） | `WK_CONFIG`（可选） | `public/assets/config.json` 或 demo S9 |
 
-> ⚠️ **编号先看现状再取号**：`docx/PLAN_自定义事件系统_2026-10-18.md` §10 把自定义事件的
+> ⚠️ **编号先看现状再取号**：`docs/design/PLAN_自定义事件系统_2026-10-18.md` §10 把自定义事件的
 > S1~S9 排在 **83~88**（77 = 触摸热区、82 = 多格式语音均已落地；78~81 留给并行工作线）。
 > **83~90 已于 2026-10-18 落地**（对应 S1+S3 / S2 / S4 / S5 / S6 / S7 / S9 / S8）。
 > **91~105 已用**（91 事件文件 / 92~101 事件兼容与档案 / **102 热区对齐换算** /
