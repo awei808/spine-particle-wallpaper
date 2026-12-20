@@ -59,7 +59,7 @@ CustomData / Renderer（+ Burst、顶层 ParticleSystem）。
 | External Forces | ❌ | ❌ | ❌ | ❌ |
 | Inherit Velocity | ✅ **P2**（含官方硬守卫：Local 下整个忽略） | ✅ | ❌ | ❌ |
 | Lifetime By Emitter Speed | ❌ | ❌ | ❌ | ❌ |
-| Color over Lifetime | ⚠️ **只有 alpha**（无 rgb 梯度） | ✅ | ✅ | ✅ |
+| Color over Lifetime | ✅ **2026-12-21 P0 补全**（alpha + RGB 梯度，支持 `mode=1` Gradient / `mode=3` TwoGradients；`colorKeys`/`colorKeysMin`/`colorMix`） | ✅ | ✅ | ✅ |
 | Color by Speed | ✅ **P2**（`rate` 归一化 + 逐通道相乘，含 alpha） | ✅ | ❌ | ❌ |
 | Size over Lifetime | ✅（缺 separateAxes y/z） | ✅ | ✅ | ✅ |
 | Size by Speed | ✅ **P2**（倍率；`separateAxes` 分轴） | ✅ | ❌ | ❌ |

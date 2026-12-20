@@ -1,6 +1,6 @@
 # TODO
 
-> 最后更新：2026-12-20
+> 最后更新：2026-12-21
 > 本文件只保留**尚未完成 / 未优先处理**的事项；已完成的审查修复与落地记录已从本文件移除
 > （历史见 git；自定义事件系统、事件文件化等旧记录归档在
 > `docs/archive/2026-10/TODO_落地记录_2026-10-21.md`）。
@@ -50,9 +50,8 @@
   - 自实现 Perlin/Curl 场 + gain 校准，绝对量级不可与 Unity 逐值对齐；quality Low/Medium 未完整还原；
   - `nodeQuat`（S9 qiqiu/niao）下仍用屏幕 `p.x/p.y` 采样、力加在屏幕 x/y，未做本地 3D 坐标投影；需等噪声 3D/专项改造（优先级低）。
 - **Prewarm 非 Unity 精确语义**：当前模拟到粒子数达上限或超时（S9 qiqiu 约 4s 填满 7 颗，Unity 年龄分布更老）；保留现有近似。
-- **S6 随机 gravityModifier 被压成中值**：prefab 为 `0.1~0.15`（lizi_san）/`0.3~0.5`（touch2_huaban_2），config 写死 0.125 / 0.4；需 schema 支持随机 gravity。
 - **S6 hua01/hua02 `looping=false` 改为常驻循环**：有意适配，非严格 Unity 循环；保留（需原版实录再定）。
-- **模块只实现视觉子集**：Color over Lifetime 仅 alpha（无 RGB 梯度）、Size over Lifetime 缺分轴、CustomData 针对扫光路径；系统内粒子排序（`sortMode`）未实现。
+- **模块只实现视觉子集**：Size over Lifetime 缺分轴、CustomData 针对扫光路径；系统内粒子排序（`sortMode`）未实现。
 - **S8 配置侧待补**：S8 `trail01.velocity` 的曲线在 prefab 有非线性每键切线，当前 schema 只有首/尾斜率、`keysAt` 为线性；需扩展每键切线/Hermite 插值（`fx_touch1_glow` 等已有 config 可同步）。
 - **Cone `nodeQuat` 路径 `rho/su`、`t/su` 的 `s*u=0` 防御**（P3）：当前配置非零，加守卫即可。
 - **Unity 基准未入库**：`_regress/115` 固化公式与合成数据，Unity 探针工程/输出不在仓库（本机 `D:\Unity\exp\pprobe`）；可补 reference fixture / golden test。115 未强制 public 与 demo config 逐字段同步（public 为本地 gitignored 素材）。
@@ -62,22 +61,13 @@
 > 扫描范围：全皮肤背景/实体粒子 801 个 + 动作特效粒子 494 个（共 1295 个 ParticleSystem）。
 > 口径：扫描脚本按 prefab 原始 typetree 标出「壁纸素材用到、引擎尚未完整实现」的模块/字段。
 > 优先级：**P0** 出现广/直接视觉影响；**P1** 局部明显或模块较大；**P2** 低频/边缘/需先复核。
-> 说明：表中部分字段引擎已有近似路径（如 `startDelay` 常量、CustomData `vector0_0`、`uvSingleRow`），
-> 实现时先核对 `ParticleAnimator.ts` / 解码器是否真的未消费，再按表补齐。
+> **2026-12-21：全部 P0 项已处理并核对**（Color over Lifetime RGB、`gravityModifier` 曲线/随机、
+> `startDelay` 随机已实现；`emitterVelocityMode`、Noise size/rotation、Clamp multiplyDrag 经原始
+> prefab 核对为误报/无操作，`noise` 本已实现）。详见
+> `docs/reports/REPORT_粒子系统P0补全_2026-12-21.md`；下表只保留剩余 P1/P2 待办。
 
 | 优先级 | 扫描 key | 系统数 / 皮肤数 | 说明 / 待办 |
 |---|---|---:|---|
-| P0 | `colorMode_1` | 876 / 101 | Color over Lifetime 的 Gradient 模式：当前只取 alpha，缺 RGB 颜色曲线 |
-| P0 | `colorOverLifetime_RGB` | 105 / 35 | Color over Lifetime 的非白 RGB 渐变（与上一项一起实现） |
-| P0 | `colorMode_3` | 76 / 37 | Color over Lifetime 的 TwoGradients（双渐变逐粒子选择） |
-| P0 | `emitterVelocityMode_1` | 369 / 45 | 发射器速度继承模式（部分皮肤 `InheritVelocity`/运动发射器相关）需逐项核对实现 |
-| P0 | `startDelay_nonzero_variation` | 543 / 67 | `startDelay` 随机/曲线变化区间，当前只支持常量 `scalar` |
-| P0 | `startDelay_mode0` | 539 / 67 | `startDelay` mode0 但 `scalar != minScalar`：先核对是否 residue；若为有效范围需支持 |
-| P1 | `startDelay_mode3` | 4 / 2 | `startDelay` TwoCurves 模式 |
-| P0 | `gravityModifier_twoConstants` | 227 / 45 | 随机两常量重力，当前被压成中值（`S6` 已记录同问题） |
-| P0 | `gravityModifier_curve` | 20 / 10 | 重力曲线模式 |
-| P0 | `noise_size_rotation_amount` | 232 / 74 | NoiseModule 的 `sizeAmount` / `rotationAmount` 尚未接线 |
-| P0 | `clamp_multiplyDrag` | 90 / 31 | `ClampVelocityModule.multiplyDragByParticleSize/Velocity` 的完整语义 |
 | P1 | `sizeSeparateAxes` | 55 / 27 | Size over Lifetime 分轴曲线（当前只用 X 曲线） |
 | P1 | `rotationSeparateAxes` | 54 / 19 | Rotation over Lifetime 分轴 |
 | P1 | `rotation3D` | 32 / 16 | 3D 初始旋转（当前只消费 Z 分量） |
