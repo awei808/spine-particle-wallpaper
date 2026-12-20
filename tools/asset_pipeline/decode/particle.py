@@ -18,6 +18,7 @@ def _curve(
     default_b: float = 0.0,
     *,
     extended: bool = False,
+    min_meta: bool = False,
 ) -> dict[str, Any]:
     if not isinstance(c, dict):
         out = {
@@ -52,6 +53,19 @@ def _curve(
         head = round(float(raw_a[0].get("inSlope", 0.0)), 6) if raw_a else 0.0
         tail = round(float(raw_a[-1].get("outSlope", 0.0)), 6) if raw_a else 0.0
         out.update({"pre": pre, "post": post, "headSlope": head, "tailSlope": tail})
+    if min_meta and raw_b and mode in (1, 2):
+        pre_b = int(min_curve.get("m_PreInfinity", 2) or 0)
+        post_b = int(min_curve.get("m_PostInfinity", 2) or 0)
+        head_b = round(float(raw_b[0].get("inSlope", 0.0)), 6)
+        tail_b = round(float(raw_b[-1].get("outSlope", 0.0)), 6)
+        out.update(
+            {
+                "preB": pre_b,
+                "postB": post_b,
+                "headSlopeB": head_b,
+                "tailSlopeB": tail_b,
+            }
+        )
     return out
 
 
@@ -90,6 +104,37 @@ def _alpha_keys_from_gradient_dict(grad: dict[str, Any] | None, *, prepend_hold:
     if prepend_hold and keys[0][0] > 1e-6:
         keys.insert(0, [0.0, keys[0][1]])
     return keys
+
+
+def _gradient_color_keys(grad: dict[str, Any] | None) -> list[list[Any]]:
+    """Unity `Gradient` color keys -> `[[t, [r, g, b]], ...]` (independent of alpha keys)."""
+    if not isinstance(grad, dict):
+        return []
+    n = int(grad.get("m_NumColorKeys", 0) or 0)
+    keys: list[list[Any]] = []
+    for i in range(n):
+        t_raw = grad.get(f"ctime{i}")
+        if t_raw is None:
+            continue
+        col = grad.get(f"key{i}") or {}
+        keys.append(
+            [
+                round(float(t_raw) / 65535.0, 6),
+                [
+                    round(float(col.get("r", 1.0)), 4),
+                    round(float(col.get("g", 1.0)), 4),
+                    round(float(col.get("b", 1.0)), 4),
+                ],
+            ]
+        )
+    return keys
+
+
+def _rgb_keys_nonwhite(keys: list[list[Any]]) -> bool:
+    for _t, rgb in keys:
+        if len(rgb) >= 3 and any(abs(float(v) - 1.0) > 1e-3 for v in rgb[:3]):
+            return True
+    return False
 
 
 def _color_keys(
@@ -156,6 +201,12 @@ def _start_color_gradient(sc: dict[str, Any], mode: int) -> dict[str, Any]:
 
 
 def _scalar_curve_value(c: Any, default: float = 0.0) -> float:
+    """Constant fallback approximation for a MinMaxCurve (legacy compressors).
+
+    Mirrors ``lifeMul`` / ``spawnValue`` at t=0 as closely as a scalar can:
+    mode 1 = scalar * first max key; mode 2 = average of both sides at t=0;
+    mode 3 = midpoint of min/max scalars; mode 0 = scalar.
+    """
     if not isinstance(c, dict):
         return float(default)
     mode = int(c.get("minMaxState", 0) or 0)
@@ -163,10 +214,15 @@ def _scalar_curve_value(c: Any, default: float = 0.0) -> float:
     b = float(c.get("minScalar", default))
     if mode == 3:
         return (a + b) / 2.0
-    if mode in (1, 2):
+    if mode == 1:
         keys = (c.get("maxCurve") or {}).get("m_Curve") or []
-        if keys:
-            return float(keys[0].get("value", a))
+        return a * float(keys[0].get("value", 1.0)) if keys else a
+    if mode == 2:
+        keys_a = (c.get("maxCurve") or {}).get("m_Curve") or []
+        keys_b = (c.get("minCurve") or {}).get("m_Curve") or []
+        hi = a * float(keys_a[0].get("value", 1.0)) if keys_a else a
+        lo = b * float(keys_b[0].get("value", 1.0)) if keys_b else b
+        return (hi + lo) / 2.0
     return a
 
 
@@ -365,6 +421,16 @@ def _clip_rotation_deg_per_sec(
     return {"name": str(tt.get("m_Name") or ""), "rotationDegPerSec": curves, "bundle": rel}
 
 
+def _solid_color(col: dict[str, Any] | None) -> tuple[list[float], float]:
+    col = col or {}
+    rgb = [
+        round(float(col.get("r", 1.0)), 4),
+        round(float(col.get("g", 1.0)), 4),
+        round(float(col.get("b", 1.0)), 4),
+    ]
+    return rgb, round(float(col.get("a", 1.0)), 6)
+
+
 def _color_module_cfg(
     col_m: dict[str, Any],
     extended: bool,
@@ -388,7 +454,50 @@ def _color_module_cfg(
         "alphaKeys": _alpha_keys(grad),
         "alphaSource": alpha_source,
     }
-    if extended and int(grad.get("minMaxState", 0) or 0) == 3:
+    mode = int(grad.get("minMaxState", 0) or 0)
+    if enabled and mode == 0:
+        # MinMaxGradient Color: constant maxColor (alpha + RGB); mask the stale
+        # gradient arrays that Unity keeps in the serialized object.
+        rgb, a = _solid_color(grad.get("maxColor"))
+        out["mode"] = 0
+        out["alphaKeys"] = [[0.0, a], [1.0, a]]
+        if _rgb_keys_nonwhite([[0.0, rgb]]):
+            out["colorKeys"] = [[0.0, rgb], [1.0, rgb]]
+    elif enabled and mode == 2:
+        # MinMaxGradient TwoColors: per-particle pick of minColor/maxColor
+        # (constant over lifetime); encoded as paired constant keys + mode 2.
+        max_rgb, max_a = _solid_color(grad.get("maxColor"))
+        min_rgb, min_a = _solid_color(grad.get("minColor"))
+        out["mode"] = 2
+        out["alphaKeys"] = [[0.0, max_a], [1.0, max_a]]
+        out["alphaKeysMin"] = [[0.0, min_a], [1.0, min_a]]
+        out["alphaMix"] = True
+        if _rgb_keys_nonwhite([[0.0, max_rgb]]) or _rgb_keys_nonwhite([[0.0, min_rgb]]):
+            out["colorKeys"] = [[0.0, max_rgb], [1.0, max_rgb]]
+            out["colorKeysMin"] = [[0.0, min_rgb], [1.0, min_rgb]]
+            out["colorMix"] = True
+    elif enabled:
+        # Gradient / TwoGradients (1/3) and RandomColor (4) are all backed by
+        # maxGradient (plus minGradient for mode 3); RGB keys are only emitted
+        # when non-white so calibrated golden configs stay byte-identical.
+        max_col = _gradient_color_keys(grad.get("maxGradient"))
+        min_col = _gradient_color_keys(grad.get("minGradient")) if mode == 3 else []
+        if mode == 4:
+            out["mode"] = 4  # RandomColor: sampled at birth (constant over lifetime)
+        if _rgb_keys_nonwhite(max_col) or _rgb_keys_nonwhite(min_col):
+            # Keep max/min paired for mode 3; a missing side is an all-white gradient.
+            if not max_col:
+                max_col = [[0.0, [1.0, 1.0, 1.0]], [1.0, [1.0, 1.0, 1.0]]]
+            out["colorKeys"] = max_col
+            if mode == 3:
+                if not min_col:
+                    min_col = [[0.0, [1.0, 1.0, 1.0]], [1.0, [1.0, 1.0, 1.0]]]
+                out["colorKeysMin"] = min_col
+                out["colorMix"] = True
+    # P0 colorMode_3: enabled modules on legacy profiles now get TwoGradients
+    # alpha too.  Disabled legacy modules keep the old max-alpha-only path
+    # (extended profiles keep their previous behavior for golden compatibility).
+    if (enabled or extended) and mode == 3:
         out["alphaKeysMin"] = _alpha_keys_from_gradient_dict(grad.get("minGradient") or {})
         out["alphaMix"] = True
     return out
@@ -552,26 +661,88 @@ def shape_box_fields(
     return {}
 
 
-def _curve_is_zero(cfg: dict[str, Any]) -> bool:
-    """True when a decoded curve is 0 everywhere.
+def _curve_side_nonzero(
+    scalar: float,
+    keys: Any,
+    pre: Any = 0,
+    post: Any = 0,
+    head: Any = 0.0,
+    tail: Any = 0.0,
+) -> bool:
+    """True when ``scalar * curve(keys)`` is non-zero somewhere on t∈[0,1].
 
-    A constant is zero when both scalars are 0; a curve is zero when every key
-    of every curve is 0 (Unity multiplies the curve by its scalar, so an all-zero
-    curve stays zero whatever the scalar is).
+    Mirrors ``lifeMul`` in ParticleAnimator: an empty key list falls back to the
+    scalar itself; otherwise key values are multiplied by the scalar.  Linear
+    endpoint extrapolation (m_PreInfinity/m_PostInfinity = 1) can also produce
+    non-zero values inside [0,1] when the first/last key is not at 0/1.
+    """
+    if isinstance(keys, (list, tuple)) and keys:
+        for k in keys:
+            if isinstance(k, (list, tuple)) and len(k) >= 2:
+                if abs(scalar * float(k[1])) > 1e-9:
+                    return True
+        if abs(scalar) > 1e-9:
+            try:
+                first_t = float(keys[0][0])
+                last_t = float(keys[-1][0])
+            except (TypeError, ValueError, IndexError):
+                return False
+            if (
+                int(pre or 0) == 1
+                and abs(float(head or 0.0)) > 1e-9
+                and first_t > 1e-9
+            ):
+                return True
+            if (
+                int(post or 0) == 1
+                and abs(float(tail or 0.0)) > 1e-9
+                and last_t < 1.0 - 1e-9
+            ):
+                return True
+        return False
+    return abs(scalar) > 1e-9
+
+
+def _curve_is_zero(cfg: dict[str, Any]) -> bool:
+    """True when a decoded MinMaxCurve evaluates to 0 for every t.
+
+    Mode-aware (matches Unity / ParticleAnimator.lifeMul semantics):
+      * mode 0 Constant: only `a` is evaluated (`b` is a serialization residue);
+      * mode 1 Curve: `a * keysA(t)` (empty keys fall back to `a`);
+      * mode 2 TwoCurves: A side `a * keysA(t)` (or `a`) AND B side `b * keysB(t)`
+        (or `b`) — return zero only when both sides are zero;
+      * mode 3 TwoConstants: only `a` / `b` are evaluated (residual keys ignored).
     """
     a = float(cfg.get("a", 0.0) or 0.0)
     b = float(cfg.get("b", 0.0) or 0.0)
-    if int(cfg.get("mode", 0) or 0) == 0:
+    mode = int(cfg.get("mode", 0) or 0)
+    keys_a = cfg.get("keysA") or []
+    keys_b = cfg.get("keysB") or []
+    pre = cfg.get("pre", 0)
+    post = cfg.get("post", 0)
+    head = cfg.get("headSlope", 0.0)
+    tail = cfg.get("tailSlope", 0.0)
+    pre_b = cfg.get("preB", pre)
+    post_b = cfg.get("postB", post)
+    head_b = cfg.get("headSlopeB", head)
+    tail_b = cfg.get("tailSlopeB", tail)
+    if mode == 0:
+        return abs(a) < 1e-9
+    if mode == 1:
+        return not _curve_side_nonzero(a, keys_a, pre, post, head, tail)
+    if mode == 2:
+        return not _curve_side_nonzero(
+            a, keys_a, pre, post, head, tail
+        ) and not _curve_side_nonzero(b, keys_b, pre_b, post_b, head_b, tail_b)
+    if mode == 3:
         return abs(a) < 1e-9 and abs(b) < 1e-9
-    values = [
-        abs(float(k[1]))
-        for key in ("keysA", "keysB")
-        for k in (cfg.get(key) or [])
-        if isinstance(k, (list, tuple)) and len(k) >= 2
-    ]
-    if not values:
-        return abs(a) < 1e-9 and abs(b) < 1e-9
-    return max(values) < 1e-9
+    # Unknown mode: be conservative (treat any non-zero scalar/key as non-zero).
+    return (
+        abs(a) < 1e-9
+        and abs(b) < 1e-9
+        and not _curve_side_nonzero(1.0, keys_a, pre, post, head, tail)
+        and not _curve_side_nonzero(1.0, keys_b, pre_b, post_b, head_b, tail_b)
+    )
 
 
 def build_particle_model(
@@ -681,7 +852,44 @@ def build_particle_model(
         if start_color_mode != 0
         else None
     )
-    gravity_modifier = _scalar_curve_value(init.get("gravityModifier") or {}, 0.0)
+    grav_raw = init.get("gravityModifier") or {}
+    gravity_modifier = _scalar_curve_value(grav_raw, 0.0)
+    gravity_curve = None
+    if isinstance(grav_raw, dict) and int(grav_raw.get("minMaxState", 0) or 0) != 0:
+        gm_mode = int(grav_raw.get("minMaxState", 0) or 0)
+        gc = _curve(
+            grav_raw,
+            0.0,
+            0.0,
+            extended=extended or gm_mode in (1, 2),
+            min_meta=True,
+        )
+        if not _curve_is_zero(gc):
+            gravity_curve = gc
+        else:
+            # The curve genuinely evaluates to zero (e.g. scalar * all-zero keys):
+            # keep the legacy scalar fallback from reintroducing a non-zero gravity.
+            gravity_modifier = 0.0
+    start_delay_raw = ps.get("startDelay") or {}
+    start_delay_val = (
+        float(start_delay_raw.get("scalar", 0.0))
+        if isinstance(start_delay_raw, dict)
+        else 0.0
+    )
+    start_delay_curve = None
+    if isinstance(start_delay_raw, dict) and int(start_delay_raw.get("minMaxState", 0) or 0) != 0:
+        sd_mode = int(start_delay_raw.get("minMaxState", 0) or 0)
+        sdc = _curve(
+            start_delay_raw,
+            0.0,
+            0.0,
+            extended=extended or sd_mode in (1, 2),
+            min_meta=True,
+        )
+        if not _curve_is_zero(sdc):
+            start_delay_curve = sdc
+        else:
+            start_delay_val = 0.0
     scaling_mode = int(ps.get("scalingMode", raw.get("scaling_mode", 0)) or 0)
     local_scale = resolve_local_scale(raw, ps, ui_canvas_inverse_scale)
     bursts = []
@@ -974,7 +1182,7 @@ def build_particle_model(
         "startColor": start_color_list,
         "localScale": local_scale,
         "sizeScale": 1.0,
-        "startDelay": float((ps.get("startDelay") or {}).get("scalar", 0.0)),
+        "startDelay": start_delay_val,
         "nodeRotZ": node_rot_z,
         "emitDir": emit_dir,
         "cycleSec": float(ps.get("lengthInSec", 1.0)),
@@ -1027,6 +1235,10 @@ def build_particle_model(
         # Unity gravityModifier: zero is the engine default, so legacy configs
         # only gain the field when the system really has gravity.
         model["gravityModifier"] = gravity_modifier
+    if gravity_curve is not None:
+        model["gravityModifierCurve"] = gravity_curve
+    if start_delay_curve is not None:
+        model["startDelayCurve"] = start_delay_curve
     trail_cfg = _trail_config(ps)
     if trail_cfg is not None or extended or emit_trail_field:
         # TrailModule on ⇒ emit for every schema (the engine renders ribbons from
