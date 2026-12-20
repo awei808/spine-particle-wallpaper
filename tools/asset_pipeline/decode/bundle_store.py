@@ -11,6 +11,7 @@ from __future__ import annotations
 import gc
 import io
 import json
+import os
 from collections import OrderedDict
 from pathlib import Path
 from typing import Any
@@ -90,6 +91,9 @@ class BundleStore:
         self.cab_to_rel: dict[str, str] = {}
         self.rel_to_cabs: dict[str, list[str]] = {}
         self._scanned: set[str] = set()
+        # Source bundles actually opened by this store -> size/mtime fingerprint,
+        # persisted in the extracted package manifest for staleness checks.
+        self.touched_files: dict[str, dict[str, int]] = {}
         self.cache_path = Path(cache_path) if cache_path else None
         self.warnings: list[str] = []
         if self.cache_path and self.cache_path.is_file():
@@ -112,10 +116,21 @@ class BundleStore:
         except Exception:
             return str(path)
 
+    def _record_touch(self, p: Path) -> None:
+        try:
+            st = p.stat()
+        except OSError:
+            return
+        self.touched_files[self._rel(p)] = {
+            "size": int(st.st_size),
+            "mtime_ns": int(st.st_mtime_ns),
+        }
+
     def load_ephemeral(self, rel: str | Path) -> Any:
         p = self._abs(rel)
         if not p.is_file():
             raise AbReadError(f"AssetBundle not found: {p}")
+        self._record_touch(p)
         raw = p.read_bytes()
         payload = strip_bundle_prefix(raw)
         import UnityPy  # type: ignore
@@ -210,14 +225,32 @@ class BundleStore:
             return
         try:
             self.cache_path.parent.mkdir(parents=True, exist_ok=True)
-            self.cache_path.write_text(
+            cab_to_rel = dict(self.cab_to_rel)
+            rel_to_cabs = dict(self.rel_to_cabs)
+            # Merge with the on-disk copy so parallel workers do not drop each
+            # other's mappings.
+            if self.cache_path.is_file():
+                try:
+                    data = json.loads(self.cache_path.read_text(encoding="utf-8"))
+                    if isinstance(data, dict):
+                        for k, v in (data.get("cab_to_rel") or {}).items():
+                            cab_to_rel.setdefault(k, v)
+                        for k, v in (data.get("rel_to_cabs") or {}).items():
+                            rel_to_cabs.setdefault(k, v)
+                except Exception:
+                    pass
+            tmp = self.cache_path.with_name(
+                f"{self.cache_path.name}.{os.getpid()}.tmp"
+            )
+            tmp.write_text(
                 json.dumps(
-                    {"cab_to_rel": self.cab_to_rel, "rel_to_cabs": self.rel_to_cabs},
+                    {"cab_to_rel": cab_to_rel, "rel_to_cabs": rel_to_cabs},
                     ensure_ascii=False,
                     indent=1,
                 ),
                 encoding="utf-8",
             )
+            os.replace(tmp, self.cache_path)
         except Exception:
             pass
 

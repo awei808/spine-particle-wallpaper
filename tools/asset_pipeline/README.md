@@ -5,9 +5,14 @@ Web 壁纸工程（`config.json` + `events.jsonc` + assets）」整理成可重�
 工程化管线。方案真相见
 [`docx/PLAN_批量解包到WE壁纸工程化方案_2026-12-17.md`](../../docx/PLAN_批量解包到WE壁纸工程化方案_2026-12-17.md)。
 
-当前进度：**P0 完成；P1 S9 端到端闭环已跑通（2026-12-19）；P2 S6/S8 批量生成已跑通（2026-12-19）**。
+当前进度：**P0 完成；P1 S9 端到端闭环已跑通（2026-12-19）；P2 S6/S8 批量生成已跑通（2026-12-19）；
+已解包资源缓存（`unpack` → `work/extracted/<slug>/`）已接入（2026-12-20）**。
 - 已实现命令：`doctor` / `restore`（dry-run 默认，`--apply` 才写且强制 MD5） / `index`（sqlite）/
-  `catalog` / `plan` / **`extract`** / **`project`** / **`validate`** / **`batch`**。
+  `catalog` / `plan` / **`extract`** / **`project`** / **`validate`** / **`unpack`** / **`batch`**。
+- 一次 `unpack` 把选中的皮肤从源 AB 解成 `work/extracted/<slug>/`（`scene.json` + `assets/` +
+  `manifest.json`）；之后 `project` / `batch` 直接复制已解出的贴图/骨架/音频并重建
+  `config.json` / `events.jsonc`，**不再打开 AssetBundle / LuaJIT / assetMap，也不再要求 `--root`**。
+  缓存未命中或失效时 `batch` 仍可从源资源自动解包。
 - P1：S9（`Asuna_S9`）从 AB 生成到 `build/wallpapers/Asuna_S9/`（12 texture / 2 spine / 8 particle /
   10 内置事件 + 5 custom / 15 voice / 1 bgm），`validateEvents.ts --strict` 与 `voiceManifest.ts`
   均通过；golden 对比见下节「P1 验证结果」。
@@ -25,6 +30,7 @@ Web 壁纸工程（`config.json` + `events.jsonc` + assets）」整理成可重�
 tools/asset_pipeline/
   cli.py                       # 子命令解析 / 实现 / --help（不硬编码本机绝对路径）
   errors.py                    # PipelineError / DependencyError / SourceError
+  extracted.py                 # work/extracted/<slug>/ 布局 / 指纹（selected、profile、源文件）/ 有效性校验
   requirements.txt             # UnityPy + lupa + opencv-python-headless
   sources/
     resource_root.py           # version.json 清单 / 磁盘差集 / MD5 / APK 只读核对与安全补齐
@@ -34,7 +40,7 @@ tools/asset_pipeline/
     catalog.py                 # 角色/皮肤/SoulRes/controlId/slug/prefab 依赖目录
   decode/
     ab_reader.py               # iqigam 6 字节前缀 + UnityFS 校验 + 懒加载 TextAsset 索引
-    bundle_store.py            # P1：LRU(8) BundleEnv + 绕过 preload 表的快速 container 访问；P2 fallback_bundles()
+    bundle_store.py            # P1：LRU(8) BundleEnv + 绕过 preload 表的快速 container 访问；P2 fallback_bundles()；记录实际读取的源 bundle 指纹
     asset_refs.py              # PPtr 跨 CAB 解析（外链 CAB→bundle 映射，带缓存）
     asset_index.py             # work/asset-cache/index.sqlite
     prefab_walk.py             # RectTransform/组件/排序/Sprite metadata/PS/Skeleton 节点遍历；P2 flipX/spin/limitEdge
@@ -50,6 +56,7 @@ tools/asset_pipeline/
     action_effects.py          # P2 CfgSoulSpineActionTable EffectId/MarryEffectId → EffectEntity prefab → actionEffects + 粒子组
     scene_model.py             # 规范化中间模型（design 几何/z 全序/事件/BGM/actionEffects/pointer 贴图/warnings/unsupported）
     we_projector.py            # scene_model → config.json + assets/* + events.jsonc（含框架 UI skin 与 pointerTrail 来源清单）
+                               # export_scene_assets() 解包资源；project_scene(extracted_assets=...) 从缓存组装
   validate/
     golden.py                  # 与 golden config/events/assets 对比（层级/贴图/骨架/粒子/事件）
     skeleton.py                # 结构校验：文件存在、骨架动画名、voice/bgm、pointerTrail/UI skin 资源、事件非空
@@ -61,21 +68,47 @@ tools/asset_pipeline/
   tests/
     test_sources.py            # P0 离线 unittest（合成 fixture）
     test_p1_decode.py          # P1/P2 离线 unittest（曲线/梯度/事件/婚皮族/pointer/投影/校验/批量目标）
+    test_extracted.py          # 解包缓存：指纹/失效校验 + 无 store 的缓存组装
     smoke_real_sources.py      # P0 真实资源只读 smoke
     report_golden.py           # P1/P2 可重复 golden 对比摘要脚本（只打印指标，不含游戏文本）
     sync_golden_events.py      # 把部署 golden 的 events.jsonc 复制到 ignored work/golden-events/（本地生成用）
 ```
 
 输出目录约定（均已 gitignore）：`work/asset-cache/`（`index.sqlite`、`catalog.json`、
-`cab_map.json`）、`work/plans/`、`work/raw/`、`work/batch-state/`、`build/wallpapers/`。
+`cab_map.json`）、`work/plans/`、`work/raw/`、`work/extracted/`（解包后的源资源缓存，见下节）、
+`work/unpack-state/`、`work/batch-state/`、`build/wallpapers/`。
+
+## 一次解包、反复组装（`work/extracted/`）
+
+```text
+work/extracted/<slug>/
+  scene.json     # 与 work/raw/<slug>.json 同结构（已含 profile/事件/场景模型）
+  assets/        # 已解码成品：贴图 PNG、Spine .skel/.atlas/图集 PNG、粒子/pointer 贴图、voice/*.ogg、bgm/*.ogg
+  manifest.json  # 解包元数据：selected/profile/源文件指纹、exported 清单、audio_resolved、asset_warnings
+```
+
+- `unpack`：按 catalog（可 `--only`）逐个解包；已有有效缓存直接 `cached` 跳过，`--force` 重解；
+  失败/跳过写 `work/unpack-state/<slug>.json`。解包在临时目录完成后原子替换，失败不污染旧缓存。
+- `project --raw work/extracted/<slug>/scene.json --out <dir>`：自动识别同级 `manifest.json` +
+  `assets/`，直接复制二进制资源并重建 config/events，**不读 AB / LuaJIT / assetMap，不需要 `--root`**。
+- `batch`：每个目标先查 `work/extracted/<slug>/` 有效性（选定皮肤、profile/override、源文件
+  大小/mtime、pipeline 版本、音频要求）；命中则只跑 `project`+`validate`（`cached`），未命中且
+  有 `--root` 时自动解包再组装（`unpacked`）；全量命中时可不传 `--root`。`--refresh-extracted`
+  强制重解。
+- 失效规则：`pipeline_version`、皮肤 `selected`、`profiles/overrides/<slug>.json` 或其引用的
+  `customEventsFrom`/`eventOverridesFrom` 内容、实际读过的源 AB/Lua/assetMap 的 size/mtime
+  变化都会让缓存失效；源文件不存在时不视为失效（缓存可离线使用）。
+- 缓存只在本地，`work/` 已 gitignore（`.gitignore` 里也显式列了 `/work/extracted/`）；
+  不要把解包产物提交进 git。
 
 ## 环境与依赖
 
 - Python 3.12，已探测：`UnityPy 1.25.3`、`lupa 2.8 (luajit21)`、`Pillow 12.3.0`、`numpy`、`opencv-python-headless`（cv2）。
 - 依赖安装：`python -m pip install -r tools/asset_pipeline/requirements.txt`
 - ffmpeg 不在 PATH 也可用参数传入（不写死默认值）：
-  `--ffmpeg <ffmpeg.exe>` 或环境变量 `SOULTIDE_FFMPEG`。缺失时 `project` 会记录
-  `skipped_audio` 与 warning，不伪造音频。
+  `--ffmpeg <ffmpeg.exe>` 或环境变量 `SOULTIDE_FFMPEG`。缺失时 `unpack`/`project` 会记录
+  `skipped_audio` 与 warning，不伪造音频；解包缓存 `audio_resolved=false` 时，之后不带
+  `--skip-audio` 的 `batch` 会把该缓存视为音频不完整并重新解包（需 `--ffmpeg`）。
 - 游戏资源根用 `--root` 或 `SOULTIDE_RESOURCE_ROOT`；APK 用 `--apk` 或 `SOULTIDE_APK`；
   catalog 默认 `work/asset-cache/catalog.json`。
 
@@ -108,7 +141,17 @@ npx ts-node --transpile-only scripts/validateEvents.ts build/wallpapers/Asuna_S9
 npx ts-node --transpile-only scripts/voiceManifest.ts \
   build/wallpapers/Asuna_S9/assets/voice build/wallpapers/Asuna_S9/assets/config.json
 
-# 批量（失败隔离 + per-skin state 到 work/batch-state/<slug>.json）
+# 一次解包到 work/extracted/<slug>/（scene.json + assets + manifest）；之后可离线组装
+python tools/asset_pipeline/cli.py unpack --catalog work/asset-cache/catalog.json \
+  --only "星见亚砂/盛夏游乐场" --workers 1 --continue-on-error \
+  --root "<Android>" --ffmpeg "<ffmpeg.exe>" --out work/extracted
+
+# 从已解包资源组装（不需要 --root；project 自动识别 scene.json 同级的 assets/manifest）
+python tools/asset_pipeline/cli.py project \
+  --raw work/extracted/Asuna_S9/scene.json --out build/wallpapers/Asuna_S9 \
+  --shell-from "demo/S9_盛夏游乐场"
+
+# 批量（优先用 work/extracted 缓存；未命中时用 --root 自动解包；失败隔离 + state）
 python tools/asset_pipeline/cli.py batch --catalog work/asset-cache/catalog.json \
   --only "星见亚砂/盛夏游乐场" --workers 1 --continue-on-error \
   --root "<Android>" --ffmpeg "<ffmpeg.exe>" --out build/wallpapers --ts
@@ -141,14 +184,23 @@ python tools/asset_pipeline/tests/report_golden.py --project build/wallpapers/Fr
 子命令要点：
 - `extract`：读 plan + catalog + LuaJIT；解析背景 prefab（`MainCity_Dress_BG/<slug>_Background.prefab`）
   与 SoulAction entity prefab；输出 raw JSON（scene 层/骨架/粒子/事件/BGM/warnings/unsupported）。
+  加 `--assets-out <dir>` 时同时导出贴图/`.skel`/`.atlas`/PMA Spine 图/粒子贴图/voice/bgm
+  （`--ffmpeg`/`SOULTIDE_FFMPEG`，`--no-audio` 跳过音频），供 `unpack` 使用。
   仅支持 `runtime: spine`；Live2D 返回明确错误。
-- `project`：从 raw 重新读取 AB 导出贴图/`.skel`/`.atlas`/PMA Spine 图/粒子贴图/voice/bgm；
-  生成 `assets/config.json` + `assets/events.jsonc` + 可选 `--shell-from` 引擎壳。
+- `unpack`：按 catalog 批量调用 `extract --assets-out` 生成 `work/extracted/<slug>/`；先校验缓存，
+  有效则 `cached` 跳过，`--force` 强制重解；状态写 `work/unpack-state/<slug>.json`。
+- `project`：`--raw` 指向 `work/extracted/<slug>/scene.json`（同级有 `manifest.json` + `assets/`）
+  时直接复制解包资源并重建配置，**不碰源 AB、不需要 `--root`**；否则仍按旧路径从 raw 读取 AB
+  导出贴图/`.skel`/`.atlas`/PMA Spine 图/粒子贴图/voice/bgm。生成 `assets/config.json` +
+  `assets/events.jsonc` + 可选 `--shell-from` 引擎壳。
 - `validate`：结构校验（文件存在、骨架动画名、voice/bgm、事件非空）+ 可选 golden 对比 +
   可选 `--ts`（`validateEvents --strict` / `voiceManifest`）。报告默认写 `<project>/validation_report.json`。
-- `batch`：按 catalog 去重（同 slug 优先 spine）逐个跑 extract→project→validate（子进程隔离）；
-  `--only` 支持 slug/角色名；`--workers` 多线程启动独立子进程；失败/跳过/partial 都落 state；
-  `--continue-on-error` 控制失败后继续；`--ts` 每项跑 TS 校验。
+- `batch`：按 catalog 去重（同 slug 优先 spine），每个目标先查 `work/extracted/<slug>/`：
+  有效则跳过解包直接 project→validate（state 里 `extracted: cached`）；未命中/失效且有 `--root`
+  时自动解包后再组装（`extracted: unpacked`）；`--refresh-extracted` 强制重解；
+  `--extracted-dir` 可换缓存根目录；全量命中时 `--root` 可省略。`--only` 支持 slug/角色名；
+  `--workers` 多线程启动独立子进程；失败/跳过/partial 都落 state；`--continue-on-error` 控制
+  失败后继续；`--ts` 每项跑 TS 校验。
 
 ## 批量审查修复（2026-12-19，全量 110 套）
 

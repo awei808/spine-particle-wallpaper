@@ -137,12 +137,14 @@ def _export_sprite(
     name: str,
     out_dir: Path,
     crop: list[float] | None = None,
+    *,
+    skip_existing: bool = True,
 ) -> str | None:
     if not bundle_rel or not pid:
         return None
     fname = cropped_file_name(name, crop)
     dest = out_dir / fname
-    if dest.is_file():
+    if skip_existing and dest.is_file():
         return fname
     be = store.get(bundle_rel)
     obj = be.obj(int(pid))
@@ -321,32 +323,13 @@ def declare_synthesized_family(cfg: dict[str, Any], events_doc: dict[str, Any]) 
     return entry
 
 
-def project_scene(
-    scene: dict[str, Any],
-    out_dir: Path | str,
-    *,
-    store: BundleStore,
-    profile: dict[str, Any],
-    asset_map_path: Path | str | None,
-    ffmpeg_exe: str | None,
-    shell_from: Path | str | None = None,
-    resolve_audio: bool = True,
-    repo_root: Path | str | None = None,
-) -> dict[str, Any]:
-    out_dir = Path(out_dir)
-    assets_dir = out_dir / "assets"
-    assets_dir.mkdir(parents=True, exist_ok=True)
-    warnings: list[str] = list(scene.get("warnings") or [])
-    exported: dict[str, Any] = {
-        "textures": [],
-        "spines": [],
-        "particle_textures": [],
-        "theme_assets": [],
-        "audio": [],
-        "skipped_audio": [],
-    }
 
-    # ---------------- config ------------------------------------------
+def build_config_document(
+    scene: dict[str, Any],
+    profile: dict[str, Any],
+    warnings: list[str],
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Build ``config.json`` (without exporting any assets) for ``scene``."""
     template = dict(profile.get("template") or {})
     template.pop("meshes", None)
     config_override = profile.get("config") or {}
@@ -359,7 +342,6 @@ def project_scene(
     cfg.pop("minAspect", None)
     cfg.pop("maxAspect", None)
     events_doc = scene.get("events") or {"schema": 1, "events": []}
-    events = events_doc.get("events") or []
     synthesized = declare_synthesized_family(cfg, events_doc)
     if synthesized:
         warnings.append(
@@ -399,11 +381,64 @@ def project_scene(
     cfg["bgm"] = bgm
     if "pointerTrail" in cfg and cfg.get("pointerTrail") is None:
         cfg.pop("pointerTrail", None)
+    return cfg, events_doc
+
+
+def _warn_missing_pointer_trail_textures(
+    cfg: dict[str, Any], assets_dir: Path, warnings: list[str]
+) -> None:
+    pointer_trail = cfg.get("pointerTrail")
+    if isinstance(pointer_trail, dict) and pointer_trail.get("enabled"):
+        for em in pointer_trail.get("emitters") or []:
+            fname = em.get("textureFileName") if isinstance(em, dict) else None
+            if not fname:
+                continue
+            if not (assets_dir / fname).is_file():
+                warnings.append(
+                    f"pointerTrail texture {fname} missing from generated assets (source resolution failed)"
+                )
+
+
+def export_scene_assets(
+    scene: dict[str, Any],
+    assets_dir: Path | str,
+    *,
+    cfg: dict[str, Any],
+    store: BundleStore,
+    asset_map_path: Path | str | None = None,
+    ffmpeg_exe: str | None = None,
+    resolve_audio: bool = True,
+    repo_root: Path | str | None = None,
+    skip_existing: bool = True,
+) -> dict[str, Any]:
+    """Decode every binary asset ``scene`` needs from source ABs into ``assets_dir``.
+
+    Used both by the one-time ``unpack``/``extract --assets-out`` phase and by
+    the legacy source-backed ``project`` path.  Returns
+    ``{"exported": ..., "audio_resolved": bool, "warnings": [...]}``.
+    """
+    assets_dir = Path(assets_dir)
+    assets_dir.mkdir(parents=True, exist_ok=True)
+    warnings: list[str] = []
+    exported: dict[str, Any] = {
+        "textures": [],
+        "spines": [],
+        "particle_textures": [],
+        "theme_assets": [],
+        "audio": [],
+        "skipped_audio": [],
+    }
 
     # ---------------- assets: textures --------------------------------
     for t in scene.get("textures") or []:
         name = _export_sprite(
-            store, t.get("bundle"), t.get("pid"), t["texture_name"], assets_dir, crop=t.get("crop")
+            store,
+            t.get("bundle"),
+            t.get("pid"),
+            t["texture_name"],
+            assets_dir,
+            crop=t.get("crop"),
+            skip_existing=skip_existing,
         )
         if name:
             exported["textures"].append(name)
@@ -425,7 +460,14 @@ def project_scene(
             tex = meta.get(key)
             if not tex:
                 continue
-            fname = _export_texture(store, tex.get("bundle"), tex.get("pid"), tex["name"], assets_dir)
+            fname = _export_texture(
+                store,
+                tex.get("bundle"),
+                tex.get("pid"),
+                tex["name"],
+                assets_dir,
+                skip_existing=skip_existing,
+            )
             if fname:
                 if fname not in exported["particle_textures"]:
                     exported["particle_textures"].append(fname)
@@ -436,7 +478,12 @@ def project_scene(
     exported["pointer_trail_textures"] = []
     for item in scene.get("extra_textures") or []:
         fname = _export_texture(
-            store, item.get("bundle"), item.get("pid"), item.get("file_name") or item.get("name", ""), assets_dir
+            store,
+            item.get("bundle"),
+            item.get("pid"),
+            item.get("file_name") or item.get("name", ""),
+            assets_dir,
+            skip_existing=skip_existing,
         )
         if fname:
             if fname not in exported["particle_textures"]:
@@ -452,16 +499,7 @@ def project_scene(
             )
         else:
             warnings.append(f"pointerTrail source texture export failed: {item}")
-    pointer_trail = cfg.get("pointerTrail")
-    if isinstance(pointer_trail, dict) and pointer_trail.get("enabled"):
-        for em in pointer_trail.get("emitters") or []:
-            fname = em.get("textureFileName") if isinstance(em, dict) else None
-            if not fname:
-                continue
-            if not (assets_dir / fname).is_file():
-                warnings.append(
-                    f"pointerTrail texture {fname} missing from generated assets (source resolution failed)"
-                )
+    _warn_missing_pointer_trail_textures(cfg, assets_dir, warnings)
 
     # ---------------- assets: framework UI theme ----------------------
     exported["theme_assets"] = _copy_ui_theme_assets(cfg, assets_dir, repo_root, warnings)
@@ -479,6 +517,8 @@ def project_scene(
             audio_resolved = False
             warnings.append("audio assetMap unavailable; voice/bgm extraction skipped")
         else:
+            events = (scene.get("events") or {}).get("events") or []
+            bgm_scene = scene.get("bgm") or {}
             voice_dir = assets_dir / "voice"
             try:
                 voices = set()
@@ -528,6 +568,119 @@ def project_scene(
         warnings.append(
             f"{len(exported['skipped_audio'])} audio file(s) were not transcoded (see skipped_audio)"
         )
+    return {"exported": exported, "audio_resolved": audio_resolved, "warnings": warnings}
+
+
+def _copy_extracted_assets(
+    src_dir: Path, assets_dir: Path, *, resolve_audio: bool
+) -> None:
+    """Copy a cached ``extracted/<slug>/assets`` tree into a project assets dir."""
+    assets_dir.mkdir(parents=True, exist_ok=True)
+    for p in sorted(src_dir.rglob("*")):
+        if not p.is_file():
+            continue
+        rel = p.relative_to(src_dir)
+        if not resolve_audio and rel.parts and rel.parts[0] in ("voice", "bgm"):
+            continue
+        dest = assets_dir / rel
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(p, dest)
+
+
+def _normalize_extracted_exported(
+    manifest: dict[str, Any] | None,
+    *,
+    assets_dir: Path,
+    cfg: dict[str, Any],
+    repo_root: Path | str | None,
+    resolve_audio: bool,
+    warnings: list[str],
+) -> tuple[dict[str, Any], bool]:
+    manifest = manifest or {}
+    exported = dict(manifest.get("exported") or {})
+    for key in ("textures", "spines", "particle_textures", "theme_assets", "audio", "skipped_audio"):
+        if not isinstance(exported.get(key), list):
+            exported[key] = []
+    if not isinstance(exported.get("pointer_trail_textures"), list):
+        exported["pointer_trail_textures"] = []
+    # Theme skin images live in the repo (public/assets or tracked demo), so
+    # refreshing them from the repo keeps profile changes working.
+    exported["theme_assets"] = _copy_ui_theme_assets(cfg, assets_dir, repo_root, warnings)
+    _warn_missing_pointer_trail_textures(cfg, assets_dir, warnings)
+    for w in manifest.get("asset_warnings") or []:
+        if isinstance(w, str) and w not in warnings:
+            warnings.append(w)
+    if resolve_audio:
+        audio_resolved = bool(manifest.get("audio_resolved", bool(exported.get("audio"))))
+        for item in exported.get("audio") or []:
+            if isinstance(item, dict) and isinstance(item.get("file"), str):
+                item["out"] = str(assets_dir / item["file"])
+        if not audio_resolved and not exported.get("skipped_audio"):
+            warnings.append("audio was not extracted into the cached package (run unpack with --ffmpeg)")
+        elif exported.get("skipped_audio") and not any(
+            "audio file(s) were not transcoded" in w for w in warnings
+        ):
+            warnings.append(
+                f"{len(exported['skipped_audio'])} audio file(s) were not transcoded (see skipped_audio)"
+            )
+    else:
+        exported["audio"] = []
+        exported["skipped_audio"] = []
+        audio_resolved = False
+    return exported, audio_resolved
+
+
+def project_scene(
+    scene: dict[str, Any],
+    out_dir: Path | str,
+    *,
+    store: BundleStore | None = None,
+    profile: dict[str, Any],
+    asset_map_path: Path | str | None = None,
+    ffmpeg_exe: str | None = None,
+    shell_from: Path | str | None = None,
+    resolve_audio: bool = True,
+    repo_root: Path | str | None = None,
+    extracted_assets: Path | str | None = None,
+    extracted_manifest: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    out_dir = Path(out_dir)
+    assets_dir = out_dir / "assets"
+    assets_dir.mkdir(parents=True, exist_ok=True)
+    warnings: list[str] = list(scene.get("warnings") or [])
+
+    cfg, events_doc = build_config_document(scene, profile, warnings)
+    events = events_doc.get("events") or []
+
+    if extracted_assets is not None:
+        src_assets = Path(extracted_assets)
+        if not src_assets.is_dir():
+            raise PipelineError(f"extracted assets directory not found: {src_assets}")
+        _copy_extracted_assets(src_assets, assets_dir, resolve_audio=resolve_audio)
+        exported, audio_resolved = _normalize_extracted_exported(
+            extracted_manifest,
+            assets_dir=assets_dir,
+            cfg=cfg,
+            repo_root=repo_root,
+            resolve_audio=resolve_audio,
+            warnings=warnings,
+        )
+    else:
+        if store is None:
+            raise PipelineError("project_scene requires a BundleStore when not using extracted assets")
+        asset_result = export_scene_assets(
+            scene,
+            assets_dir,
+            cfg=cfg,
+            store=store,
+            asset_map_path=asset_map_path,
+            ffmpeg_exe=ffmpeg_exe,
+            resolve_audio=resolve_audio,
+            repo_root=repo_root,
+        )
+        exported = asset_result["exported"]
+        audio_resolved = bool(asset_result["audio_resolved"])
+        warnings.extend(asset_result["warnings"])
 
     # ---------------- write config/events ----------------------------
     config_path = assets_dir / "config.json"

@@ -18,6 +18,8 @@ _tmp_abtest
 
 # Python asset-pipeline: cache/output and bytecode (game assets never tracked)
 /work/
+# 解包后的源资源缓存（scene.json + assets + manifest），只留本地
+/work/extracted/
 /build/
 __pycache__/
 *.pyc
