@@ -44,14 +44,20 @@
 > S9 qiqiu/niao `nodeQuat` 位置+速度投影、逐属性独立随机系数、limit=0 零上限、以及 S9 配置补齐。
 > 以下为**仍未做/仍近似**的项，当前 S6/S8/S9 观感可接受，不阻塞发布：
 
-- **SubEmitters 未在运行时接线**（P5-b）：只做配置校验；`subOnly` 也不阻止独立发射。当前 S6/S8/S9 config 均未使用。
+- **模块近似与未覆盖字段**：
+  - `rotation3D` 以 2D 正交投影近似；Ring Buffer 的模式行为由合成回归固定，尚无 Unity runtime golden 逐值对照；SubEmitter inherit size 的父/子不同缩放组合也尚未做 Unity golden 对照。
+  - `cullingMode` 已解码并保留，但运行时没有 viewport/offscreen 判定；因此当前所有模式都连续模拟，`PauseAndCatchup` 没有暂停/补算分支。
+  - `simulationSpace='world'` 已保留；静态发射器场景可用当前世界坐标路径，运行中移动 emitter 的完整 world/local 转换未实现。
+  - CustomData stream 0 的 component 0/1 用于现有 UV/扰动路径；其他 stream/component 解码保留为 metadata，暂不影响 geometry。
+  - Trail textureMode 3/4、Trail RGB 颜色曲线仍未实现；P1 覆盖的 Tile / DistributePerSegment 与 `inheritParticleColor=false` 已实现。
+- **SubEmitter 运行边界**：已支持 Birth/Death、概率、有限实例池、递归预算/深度保护及 size/color/rotation/lifetime 继承；Manual / Collision / Trigger 无调用路径而不执行，`inherit.duration` 忽略，prewarm 期间不触发子系统。池槽在后续 LRU 复用前保持活动，因此循环子系统会继续模拟。
 - **Shape 类型缺口**：Donut / Rectangle / BoxShell / BoxEdge / Mesh / Sprite 落到锥形兜底；当前三套 config 只用 2/4/5/8/10。
 - **Noise 的近似**：
   - 自实现 Perlin/Curl 场 + gain 校准，绝对量级不可与 Unity 逐值对齐；quality Low/Medium 未完整还原；
   - `nodeQuat`（S9 qiqiu/niao）下仍用屏幕 `p.x/p.y` 采样、力加在屏幕 x/y，未做本地 3D 坐标投影；需等噪声 3D/专项改造（优先级低）。
 - **Prewarm 非 Unity 精确语义**：当前模拟到粒子数达上限或超时（S9 qiqiu 约 4s 填满 7 颗，Unity 年龄分布更老）；保留现有近似。
 - **S6 hua01/hua02 `looping=false` 改为常驻循环**：有意适配，非严格 Unity 循环；保留（需原版实录再定）。
-- **模块只实现视觉子集**：Size over Lifetime 缺分轴、CustomData 针对扫光路径；系统内粒子排序（`sortMode`）未实现。
+- 系统内粒子排序（`sortMode`）未实现。
 - **S8 配置侧待补**：S8 `trail01.velocity` 的曲线在 prefab 有非线性每键切线，当前 schema 只有首/尾斜率、`keysAt` 为线性；需扩展每键切线/Hermite 插值（`fx_touch1_glow` 等已有 config 可同步）。
 - **Cone `nodeQuat` 路径 `rho/su`、`t/su` 的 `s*u=0` 防御**（P3）：当前配置非零，加守卫即可。
 - **Unity 基准未入库**：`_regress/115` 固化公式与合成数据，Unity 探针工程/输出不在仓库（本机 `D:\Unity\exp\pprobe`）；可补 reference fixture / golden test。115 未强制 public 与 demo config 逐字段同步（public 为本地 gitignored 素材）。
@@ -64,30 +70,13 @@
 > **2026-12-21：全部 P0 项已处理并核对**（Color over Lifetime RGB、`gravityModifier` 曲线/随机、
 > `startDelay` 随机已实现；`emitterVelocityMode`、Noise size/rotation、Clamp multiplyDrag 经原始
 > prefab 核对为误报/无操作，`noise` 本已实现）。详见
-> `docs/reports/REPORT_粒子系统P0补全_2026-12-21.md`；下表只保留剩余 P1/P2 待办。
+> `docs/reports/REPORT_粒子系统P0补全_2026-12-21.md`；下表只保留剩余 P2 待办。
+
+> **2026-12-21：扫描中真实使用的 P1 粒子缺口已完成端到端处理**（解码 / 场景接线 / WE 投影 / config schema / runtime / regression 均已覆盖）；P1 清单已从待办表移出。详见
+> `docs/reports/REPORT_粒子系统P1补全_2026-12-21.md`。下表仅保留剩余 P2 项。
 
 | 优先级 | 扫描 key | 系统数 / 皮肤数 | 说明 / 待办 |
 |---|---|---:|---|
-| P1 | `sizeSeparateAxes` | 55 / 27 | Size over Lifetime 分轴曲线（当前只用 X 曲线） |
-| P1 | `rotationSeparateAxes` | 54 / 19 | Rotation over Lifetime 分轴 |
-| P1 | `rotation3D` | 32 / 16 | 3D 初始旋转（当前只消费 Z 分量） |
-| P1 | `subemitter_type_0` | 62 / 15 | SubEmitters 运行时接线（Born/普通子发射器） |
-| P1 | `SubModule_enabled_real` | 36 / 14 | 实际配置了子发射器 prefab 的 SubModule |
-| P1 | `subemitter_type_2` | 6 / 3 | SubEmitters 死亡触发类型 |
-| P1 | `ringBufferMode_1` | 34 / 13 | Ring Buffer 模式 1（Looping） |
-| P1 | `ringBufferMode_2` | 53 / 16 | Ring Buffer 模式 2（Ping-Pong） |
-| P1 | `trail_sizeAffectsWidth` | 20 / 10 | Trail 宽度受粒子尺寸影响 |
-| P1 | `trail_noInheritColor` | 16 / 11 | Trail `inheritParticleColor=false` |
-| P1 | `trail_dieWithParticles_false` | 7 / 6 | Trail `dieWithParticles=false`（粒子死后丝带继续衰减） |
-| P1 | `trail_worldSpace` | 6 / 5 | Trail `worldSpace` |
-| P1 | `trail_textureMode_2` | 5 / 5 | Trail textureMode 2（Tile） |
-| P1 | `trail_textureMode_1` | 2 / 2 | Trail textureMode 1（DistributePerSegment） |
-| P1 | `cullingMode_3` | 38 / 14 | Culling Mode = AlwaysSimulate |
-| P1 | `cullingMode_1` | 4 / 2 | Culling Mode = PauseAndCatchup |
-| P1 | `CustomDataModule_enabled_curves_single` | 15 / 8 | 单通道 CustomData 曲线：复核现有 `vector0_0` 路径是否覆盖所有组件/流 |
-| P1 | `CustomDataModule_enabled_curves_multi` | 2 / 2 | 多通道 CustomData 曲线 |
-| P1 | `CustomData_extra_streams_or_components` | 5 / 3 | CustomData 额外 stream/组件（vector0_1..、vector1_x） |
-| P1 | `moveWithTransform/worldspace` | 16 / 5 | Simulation Space = World（粒子脱离发射器移动） |
 | P2 | `shape_unimplemented_17` | 12 / 6 | Shape = Donut（当前落锥形兜底） |
 | P2 | `shape_randomDirectionAmount` | 9 / 5 | Shape 随机方向分量 |
 | P2 | `emission_rateOverDistance` | 6 / 2 | 按移动距离发射（rateOverDistance） |

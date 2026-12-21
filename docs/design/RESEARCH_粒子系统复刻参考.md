@@ -68,9 +68,9 @@ CustomData / Renderer（+ Burst、顶层 ParticleSystem）。
 | **Noise** | ✅ **P4 已补齐**（`octaves`/`octaveMultiplier`/`octaveScale` 势场 fBm 叠层、`scrollSpeed`、`sizeAmount`、`rotationAmount`、`separateAxes`+`strengthY/Z`）；⚠️ 仍缺 `quality`(Low/Medium 的跨轴复用手法未公开) / `remap*`（全包无一启用） | ✅ | ✅ | ❌ |
 | Collision | ❌ | ❌ | ❌ | ❌ |
 | Trigger | ❌ | ❌ | ❌ | ❌ |
-| **Sub Emitters** | ⚠️ **P5-a 已定结构**（`meshes[].subEmitters[]` 按 name 引用 + `subOnly`，类型与校验器已落地，见 `docs/TODO.md` §1.5）；**引擎未接线**（P5-b 才实现"实例化 + 继承 + 池"） | ✅（模块文件齐备，实现程度待核） | ❌ | ❌ |
+| **Sub Emitters** | ✅ **P5-a 结构 + P5-b 运行时已接线（2026-12-21）**（`meshes[].subEmitters[]` 按 name 引用 + `subOnly`；birth/death、概率、继承、有限实例池/预算、DAG 解析；manual/collision/trigger 不执行） | ✅（模块文件齐备，实现程度待核） | ❌ | ❌ |
 | Lights | ❌ | ❌ | ❌ | ❌ |
-| **Trail** | ⚠️ 仅丝带（textureMode=Stretch），无宽/色 over trail 之外的模式 | ✅ 字段齐 | ✅ `ParticleTrailMode` | ❌ |
+| **Trail** | ✅ 丝带 + Stretch/Tile/DistributePerSegment、sizeAffectsWidth、inheritParticleColor=false、dieWithParticles=false（detached）；⚠️ RepeatPerSegment/Static、Trail RGB 曲线、移动发射器 worldSpace 未实现 | ✅ 字段齐 | ✅ `ParticleTrailMode` | ❌ |
 | **UV / Texture Sheet Animation** | ✅ **P4 已补齐**（`timeMode` 三档 Lifetime/Speed/FPS + `fps` + `speedRange`、`startFrame`、`animationType=SingleRow` + `rowMode` 三档 + `rowIndex`、`flipU/flipV` 作为已废弃别名并入 `renderer.flip`）；⚠️ 仍缺 `uvChannelMask`（全包全是 −1 ⇒ 无信息可表达）/ `mode=Sprites`（本作无一使用） | ✅ | ✅ `texture-animation.ts` | ✅ |
 | CustomData | ⚠️ 仅 1 条曲线 + `_offon`（S9 扫光用） | ❌ | ❌ | ❌ |
 | **Renderer** | ✅ **P3 已补齐**（renderMode 5 种 + None / alignment 五档 / pivot / sortingFudge / flip / allowRoll / min·maxParticleSize / Mesh 顶点集）；⚠️ **本引擎是 2D 分层渲染 + 正视相机** ⇒ Horizontal / Vertical 会几何退化、View·World·Local·Facing 投影等价（见 §4.12）；⚠️ 仍缺 normalDirection（无光照）/ sortMode（系统内排序）/ soft particle / freeformStretching | ⚠️ 只有数据接口壳（字段齐、**无实现**，见 §4.12 末注） | ✅ 5 模式 + alignSpace + CPU/GPU | ⚠️ |
@@ -554,7 +554,7 @@ Cocos 的 `noise-module.ts` 的 `animate()` **只有位置**一项：
 `remapEnabled` **0**。
 ⇒ **octaves 是纯能力建设**；`scrollSpeed` / `sizeAmount` 才是真有用的两个。
 
-### 4.16 ★★ P5 依据：`SubEmittersModule`（2026-10-17 定结构，引擎未实现）
+### 4.16 ★★ P5 依据：`SubEmittersModule`（2026-10-17 定结构；2026-12-21 P5-b 已接线）
 
 > 全包普查（41996 个 `ParticleSystem`）与结构设计全文见
 > `_work_SubEmitters/DESIGN_P5子发射器config结构_2026-10-17.md` + `01_/02_` 两个普查脚本。
@@ -721,6 +721,6 @@ gh api repos/Unity-Technologies/UnityCsReference/contents/Modules/ParticleSystem
    Noise 的 `octaves`/`octaveMultiplier`/`octaveScale`（势场 fBm 叠层，**逐层步长随频率自适应**）、
    `scrollSpeed`、`sizeAmount`、`rotationAmount`、`separateAxes`/`strengthY/Z`。
    依据见本节 §4.14 / §4.15；落地与验证见 `_regress/74_回归_UV与噪声.ts`（65 断言）。
-6. **P5（可选）SubEmitters** —— ✅ **结构已定案（2026-10-17，P5-a 已交付）**：定义仍在 `meshes[]`、父侧写 `subEmitters: [{target, trigger, inherit, probability, instances, instanceMaxNum}]`、被引用方加 `subOnly: true`；落地了 `src/config.type.ts` 的类型 + `src/subEmitterConfig.ts` 校验器 + `_regress/75_回归_子发射器结构.ts`（37 断言）。依据见本节 §4.16，设计与全包普查见 `_work_SubEmitters/DESIGN_P5子发射器config结构_2026-10-17.md`。
-   ⬜ **P5-b**（引擎实现：出生/死亡事件出口 + 继承注入 + 实例池 + `subOnly`）与 **P5-c**（找真皮肤验收）按用户 2026-10-17 的决定**留到真要用到时再做** —— 本工程三个产物 0 用例。
+6. **P5（可选）SubEmitters** —— ✅ **P5-a 结构（2026-10-17）与 P5-b 运行时（2026-12-21）已交付**：定义仍在 `meshes[]`、父侧写 `subEmitters: [{target, trigger, inherit, probability, instances, instanceMaxNum}]`、被引用方加 `subOnly: true`；落地了 `src/config.type.ts` 的类型 + `src/subEmitterConfig.ts` 校验器/解析器 + `ParticleAnimator`/`index.ts` 运行时 + `_regress/75/123/125` 回归。依据见本节 §4.16。
+   ⬜ **P5-c**（找真皮肤验收/Unity golden 逐值对照）仍未做。
 7. **明确不复刻**：Collision / Trigger / Lights / ExternalForces / LifetimeByEmitterSpeed（留档说明）。
