@@ -100,6 +100,14 @@ export const designFrame = {
 };
 
 /**
+ * P2 culling helper: current camera visible world rect at depth `z` (delegates to
+ * `designFrame.visibleRectAtZ`; returns null before `initScene` initialisation).
+ * Kept as a named export so consumers don't have to know about the object layout.
+ */
+export const visibleRectAtZ = (z: number): DesignFrameRect | null =>
+  designFrame.visibleRectAtZ(z);
+
+/**
  * 最近一次**光标位置更新**的时刻（ms）。
  *
  * ## 为什么记在这里

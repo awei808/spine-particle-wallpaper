@@ -135,6 +135,7 @@ type SubEmitterPool = {
   inheritColor: boolean;
   inheritRotation: boolean;
   inheritLifetime: boolean;
+  inheritDuration: boolean;
   maxInstances: number;
   instanceMaxNum?: number;
   slots: SubEmitterSlot[];
@@ -154,6 +155,11 @@ type InheritedProps = {
   colorA: number;
   rot: number;
   lifeFrac: number;
+  /**
+   * P2 `InheritDuration`：父系统归一化的 `age / duration`（looping 时按周期回绕，
+   * 非循环钳 0..1）；用于子实例出生时采样 MainModule 的曲线（而不是固定在 t=0）。
+   */
+  durationFrac?: number;
 };
 
 /**
@@ -228,6 +234,8 @@ const NOISE_EPS = 0.01;
 /** 预热步长 / 时间上限（见 prewarm()） */
 const PREWARM_DT = 1 / 60;
 const PREWARM_MAX_SEC = 30;
+/** P2 culling PauseAndCatchup 最多补算的离屏秒数（防长时间隐藏后一次性重放） */
+const CATCHUP_MAX_SEC = 30;
 
 /**
  * `_mask` **空槽**的替身：1×1 白图。
@@ -554,8 +562,19 @@ function divCurlNumerical(
 
 /* ─────────────────────────── MinMaxCurve 求值 ─────────────────────────── */
 
-/** 分段线性曲线求值；keys 为空返回 1 */
-function keysAt(keys: number[][], t: number): number {
+/**
+ * 曲线段内求值；keys 为空返回 1。
+ *
+ * P2（2026-12-21）：`tangents` 可选，与 `keys` 等长的 `[[inSlope, outSlope], ...]`
+ * （Unity `Keyframe.inSlope/outSlope`，单位 = value / 归一化时间）。存在且格式
+ * 有效时按三次 Hermite 求值（端点切线 × 段宽 h）；缺省 / 畸形时退回分段线性，
+ * 旧 config 逐位不变。Unity 2022.3 `AnimationCurve` 探针已验证公式（diff ~1e-7）。
+ */
+function keysAt(
+  keys: number[][],
+  t: number,
+  tangents?: Array<[number, number]>
+): number {
   if (!keys || keys.length === 0) {
     return 1;
   }
@@ -568,6 +587,23 @@ function keysAt(keys: number[][], t: number): number {
       const b = keys[i];
       const span = b[0] - a[0];
       const k = span === 0 ? 0 : (t - a[0]) / span;
+      if (
+        tangents &&
+        Array.isArray(tangents[i - 1]) &&
+        Array.isArray(tangents[i])
+      ) {
+        const m0 = Number(tangents[i - 1][1]);
+        const m1 = Number(tangents[i][0]);
+        if (Number.isFinite(m0) && Number.isFinite(m1)) {
+          const k2 = k * k;
+          const k3 = k2 * k;
+          const h00 = 2 * k3 - 3 * k2 + 1;
+          const h10 = k3 - 2 * k2 + k;
+          const h01 = -2 * k3 + 3 * k2;
+          const h11 = k3 - k2;
+          return h00 * a[1] + h10 * m0 * span + h01 * b[1] + h11 * m1 * span;
+        }
+      }
       return a[1] + (b[1] - a[1]) * k;
     }
   }
@@ -619,7 +655,8 @@ function curveAt(
   pre = 0,
   post = 0,
   headSlope = 0,
-  tailSlope = 0
+  tailSlope = 0,
+  tangents?: Array<[number, number]>
 ): number {
   if (!keys || keys.length === 0) {
     return 1;
@@ -636,15 +673,18 @@ function curveAt(
       return first[1] + headSlope * (t - t0);
     }
     if (pre === INF_CYCLE && span > 1e-9) {
-      return keysAt(keys, t0 + modPos(t - t0, span));
+      return keysAt(keys, t0 + modPos(t - t0, span), tangents);
     }
     if (pre === INF_OSCILLATE && span > 1e-9) {
       const p = modPos(t - t0, 2 * span);
-      return keysAt(keys, t0 + (p <= span ? p : 2 * span - p));
+      return keysAt(keys, t0 + (p <= span ? p : 2 * span - p), tangents);
     }
     if (pre === INF_CYCLE_OFFSET && span > 1e-9) {
       const n = Math.floor((t - t0) / span);
-      return keysAt(keys, t0 + modPos(t - t0, span)) + n * (last[1] - first[1]);
+      return (
+        keysAt(keys, t0 + modPos(t - t0, span), tangents) +
+        n * (last[1] - first[1])
+      );
     }
     return first[1];
   }
@@ -655,20 +695,23 @@ function curveAt(
       return last[1] + tailSlope * (t - t1);
     }
     if (post === INF_CYCLE && span > 1e-9) {
-      return keysAt(keys, t0 + modPos(t - t0, span));
+      return keysAt(keys, t0 + modPos(t - t0, span), tangents);
     }
     if (post === INF_OSCILLATE && span > 1e-9) {
       const p = modPos(t - t0, 2 * span);
-      return keysAt(keys, t0 + (p <= span ? p : 2 * span - p));
+      return keysAt(keys, t0 + (p <= span ? p : 2 * span - p), tangents);
     }
     if (post === INF_CYCLE_OFFSET && span > 1e-9) {
       const n = Math.floor((t - t0) / span);
-      return keysAt(keys, t0 + modPos(t - t0, span)) + n * (last[1] - first[1]);
+      return (
+        keysAt(keys, t0 + modPos(t - t0, span), tangents) +
+        n * (last[1] - first[1])
+      );
     }
     return last[1];
   }
 
-  return keysAt(keys, t);
+  return keysAt(keys, t, tangents);
 }
 
 /**
@@ -684,7 +727,7 @@ function curveAt(
  * 两者都走 `rng.range(a,b)`：对本套大量 `mode=3` 的常量对没问题，但对 `mode=2`
  * （如 S9 `niao` 的 `sizeModule` 双曲线、S8 `trail01` 的双曲线速度）会丢失曲线。
  */
-function spawnValue(mm: ParticleMinMax, rng: Rng): number {
+function spawnValue(mm: ParticleMinMax, rng: Rng, t = 0): number {
   if (!mm) {
     return 0;
   }
@@ -697,11 +740,12 @@ function spawnValue(mm: ParticleMinMax, rng: Rng): number {
       }
       const cv = curveAt(
         mm.keysA,
-        0,
+        t,
         mm.pre,
         mm.post,
         mm.headSlope,
-        mm.tailSlope
+        mm.tailSlope,
+        mm.tangentsA
       );
       return mm.a * cv;
     }
@@ -709,7 +753,15 @@ function spawnValue(mm: ParticleMinMax, rng: Rng): number {
       const hi =
         mm.keysA && mm.keysA.length > 0
           ? mm.a *
-            curveAt(mm.keysA, 0, mm.pre, mm.post, mm.headSlope, mm.tailSlope)
+            curveAt(
+              mm.keysA,
+              t,
+              mm.pre,
+              mm.post,
+              mm.headSlope,
+              mm.tailSlope,
+              mm.tangentsA
+            )
           : mm.a;
       const preB = Number.isFinite(mm.preB as number)
         ? (mm.preB as number)
@@ -725,7 +777,7 @@ function spawnValue(mm: ParticleMinMax, rng: Rng): number {
         : mm.tailSlope;
       const lo =
         mm.keysB && mm.keysB.length > 0
-          ? mm.b * curveAt(mm.keysB, 0, preB, postB, headB, tailB)
+          ? mm.b * curveAt(mm.keysB, t, preB, postB, headB, tailB, mm.tangentsB)
           : mm.b;
       return lo + (hi - lo) * rng.next();
     }
@@ -767,14 +819,31 @@ function lifeMul(mm: ParticleMinMax, t: number, mix = 0): number {
         return mm.a;
       }
       return (
-        mm.a * curveAt(mm.keysA, t, mm.pre, mm.post, mm.headSlope, mm.tailSlope)
+        mm.a *
+        curveAt(
+          mm.keysA,
+          t,
+          mm.pre,
+          mm.post,
+          mm.headSlope,
+          mm.tailSlope,
+          mm.tangentsA
+        )
       );
     }
     case 2: {
       const hi =
         mm.keysA && mm.keysA.length > 0
           ? mm.a *
-            curveAt(mm.keysA, t, mm.pre, mm.post, mm.headSlope, mm.tailSlope)
+            curveAt(
+              mm.keysA,
+              t,
+              mm.pre,
+              mm.post,
+              mm.headSlope,
+              mm.tailSlope,
+              mm.tangentsA
+            )
           : mm.a;
       const preB = Number.isFinite(mm.preB as number)
         ? (mm.preB as number)
@@ -790,7 +859,7 @@ function lifeMul(mm: ParticleMinMax, t: number, mix = 0): number {
         : mm.tailSlope;
       const lo =
         mm.keysB && mm.keysB.length > 0
-          ? mm.b * curveAt(mm.keysB, t, preB, postB, headB, tailB)
+          ? mm.b * curveAt(mm.keysB, t, preB, postB, headB, tailB, mm.tangentsB)
           : mm.b;
       return lo + (hi - lo) * mix;
     }
@@ -848,6 +917,22 @@ function sanitizeMinMax(mm: any): ParticleMinMax | null {
     );
   };
   if (!validKeys(mm.keysA) || !validKeys(mm.keysB)) {
+    return null;
+  }
+  const validTangents = (tans: any): boolean => {
+    if (tans === undefined) return true;
+    if (!Array.isArray(tans)) return false;
+    return tans.every(
+      (p: any) =>
+        Array.isArray(p) &&
+        p.length >= 2 &&
+        typeof p[0] === 'number' &&
+        Number.isFinite(p[0]) &&
+        typeof p[1] === 'number' &&
+        Number.isFinite(p[1])
+    );
+  };
+  if (!validTangents(mm.tangentsA) || !validTangents(mm.tangentsB)) {
     return null;
   }
   for (const field of [
@@ -965,6 +1050,8 @@ const MIX_COLOR_RANDOM = 27;
 const MIX_SIZE_Y = 28;
 const MIX_ROT_X = 29;
 const MIX_ROT_Y = 30;
+/** P2: per-trail TwoGradients / TwoColors mix factor (does not consume rng) */
+const MIX_TRAIL_COLOR = 31;
 
 /** 由 `p.vmix`（salt=0 原样返回）派生的逐属性独立随机系数，返回 `[0,1)` */
 function mixFor(vmix: number, salt: number): number {
@@ -1209,6 +1296,109 @@ function shapeXform(
   return { x: r.x + offX, y: r.y + offY };
 }
 
+/* ── P2 shape helpers (BoxShell/BoxEdge thickness, Donut, culling extent) ── */
+
+function clamp01(v: any): number {
+  const n = Number(v);
+  return Number.isFinite(n) ? Math.min(1, Math.max(0, n)) : 0;
+}
+
+/** `ShapeModule.boxThickness` -> clamped `[x,y,z]` (default zero). */
+function shapeThickness(raw: any): [number, number, number] {
+  if (Array.isArray(raw)) {
+    return [clamp01(raw[0]), clamp01(raw[1]), clamp01(raw[2])];
+  }
+  if (raw && typeof raw === 'object') {
+    return [clamp01(raw.x), clamp01(raw.y), clamp01(raw.z)];
+  }
+  return [0, 0, 0];
+}
+
+/**
+ * Conservative emission-shape half extents in world units (XY) for culling an
+ * empty system (no particles yet).  Mirrors each shape's sampling bounds.
+ */
+function shapeExtentWorld(sh: any, s: number, u: number): [number, number] {
+  if (!sh || !sh.enabled) {
+    return [0, 0];
+  }
+  const su = Math.abs(s * u);
+  const t = normShapeType(Number(sh.type) || 0);
+  const scX = Math.abs(shapeScale(sh.boxX));
+  const scY = Math.abs(shapeScale(sh.boxY));
+  let ex = 0;
+  let ey = 0;
+  if (t === 5 || t === 15 || t === 16 || t === 18) {
+    ex = 0.5 * scX * su;
+    ey = 0.5 * scY * su;
+  } else if (t === 12) {
+    ex = Math.abs(Number(sh.radius) || 0) * scX * su;
+  } else if (t === 17) {
+    const r =
+      Math.abs(Number(sh.radius) || 0) + Math.abs(Number(sh.donutRadius) || 0);
+    ex = r * scX * su;
+    ey = r * scY * su;
+  } else {
+    const r = Math.abs(Number(sh.radius) || 0);
+    ex = r * scX * su;
+    ey = r * scY * su;
+    if (t === 4 || t === 8) {
+      const len = Math.abs(Number(sh.length) || 0) * su;
+      ex += len;
+      ey += len;
+    }
+  }
+  ex += Math.abs(Number(sh.offsetX) || 0) * su;
+  ey += Math.abs(Number(sh.offsetY) || 0) * su;
+  return [ex, ey];
+}
+
+/** Validate a config colour-key array `[[t,[r,g,b]],...]`; null if malformed. */
+function readColorKeys(raw: any): Array<[number, number[]]> | null {
+  if (!Array.isArray(raw) || !raw.length) {
+    return null;
+  }
+  const out: Array<[number, number[]]> = [];
+  for (const k of raw) {
+    if (!Array.isArray(k) || k.length < 2) {
+      return null;
+    }
+    const t = Number(k[0]);
+    const rgb = k[1];
+    if (!Number.isFinite(t) || !Array.isArray(rgb) || rgb.length < 3) {
+      return null;
+    }
+    const r = Number(rgb[0]);
+    const g = Number(rgb[1]);
+    const b = Number(rgb[2]);
+    if (!Number.isFinite(r) || !Number.isFinite(g) || !Number.isFinite(b)) {
+      return null;
+    }
+    out.push([t, [r, g, b]]);
+  }
+  return out;
+}
+
+/** Validate an alpha-key array `[[t,a],...]`; null if malformed. */
+function readAlphaKeys(raw: any): number[][] | null {
+  if (!Array.isArray(raw) || !raw.length) {
+    return null;
+  }
+  const out: number[][] = [];
+  for (const k of raw) {
+    if (!Array.isArray(k) || k.length < 2) {
+      return null;
+    }
+    const t = Number(k[0]);
+    const a = Number(k[1]);
+    if (!Number.isFinite(t) || !Number.isFinite(a)) {
+      return null;
+    }
+    out.push([t, a]);
+  }
+  return out;
+}
+
 /**
  * alpha 渐变求值（ColorModule.gradient 的 alphaKeys: [[t, a], ...]）。
  * 注意 t 小于首个关键帧时取**首个关键帧的值**（Unity 的渐变外推语义），
@@ -1303,6 +1493,41 @@ function sampleGradient(
   }
   const a = alphaKeys && alphaKeys.length ? alphaCurve(alphaKeys, u) : 1;
   return [r, g, b, a];
+}
+
+/**
+ * P2 trail color gradient RGB factor at `t` (defaults to white [1,1,1]).
+ * mode 2 TwoColors picks min/max by `mix < 0.5`; mode 3 lerps max/min by `mix`.
+ */
+function trailRgbAt(
+  keysMax: Array<[number, number[]]> | null,
+  keysMin: Array<[number, number[]]> | null,
+  mode: number,
+  mix: number,
+  t: number
+): [number, number, number] {
+  if (!keysMax && !keysMin) {
+    return [1, 1, 1];
+  }
+  const hi = sampleGradient(keysMax || undefined, undefined, t);
+  let mr = hi[0];
+  let mg = hi[1];
+  let mb = hi[2];
+  if (keysMin && keysMin.length) {
+    const lo = sampleGradient(keysMin, undefined, t);
+    if (mode === 2) {
+      if (mix < 0.5) {
+        mr = lo[0];
+        mg = lo[1];
+        mb = lo[2];
+      }
+    } else {
+      mr += (lo[0] - mr) * mix;
+      mg += (lo[1] - mg) * mix;
+      mb += (lo[2] - mb) * mix;
+    }
+  }
+  return [mr, mg, mb];
 }
 
 /**
@@ -1473,7 +1698,7 @@ type Particle = {
    *   否则丝带会比粒子本身滞后一个 `tstep`，看起来"脱节"。
    *   `t` = 记录时的 `systemTime`，用于按 `trail.lifetime` 淘汰。
    */
-  trail: Array<{ x: number; y: number; t: number }>;
+  trail: Array<{ x: number; y: number; t: number; u?: number }>;
   /** 环形缓冲最旧点所在下标 */
   trailHead: number;
   /** 环形缓冲有效点数（0 … `trail.maxPoints`） */
@@ -1528,6 +1753,13 @@ type Particle = {
    */
   gvy: number;
 
+  /**
+   * P2 `textureMode = 4 (Static)`：粒子从出生累计走过的世界距离，以及上一帧
+   * 位置（用来积分距离）。缺省 0；只有 trail 系统更新（非 trail 不产生开销）。
+   */
+  trailDist: number;
+  trailStepX: number;
+  trailStepY: number;
   /**
    * 本地坐标系相对世界的 Z 旋角（弧度；只有**盒形发射器**会给非 0 值）。
    *
@@ -1598,7 +1830,7 @@ type Particle = {
  * 颜色/半宽冻结为粒子最后一帧的渲染真值，后续只按点龄采样 `colorOverLifetime` alpha。
  */
 type DetachedTrail = {
-  trail: Array<{ x: number; y: number; t: number }>;
+  trail: Array<{ x: number; y: number; t: number; u?: number }>;
   head: number;
   count: number;
   /** 冻结头端（粒子最后位置 + 移除时刻） */
@@ -1615,6 +1847,10 @@ type DetachedTrail = {
   baseA: number;
   /** 冻结 raodong 额外顶点流权重（非 raodong 恒 0） */
   rdw: number;
+  /** P2 trail TwoGradients/TwoColors 固定随机系数（冻结；旧 config 不读） */
+  cmix: number;
+  /** P2 Static textureMode 头端冻结 UV（负累计行程） */
+  headU: number;
 };
 
 /* ─────────────────────── P1 配置归一化辅助 ─────────────────────── */
@@ -2040,6 +2276,23 @@ export class ParticleAnimator {
   private simSpaceExplicit = false;
   /** P1：`cullingMode`（0 Automatic / 1 PauseAndCatchup / 2 Pause / 3 AlwaysSimulate） */
   private cullingMode = 0;
+  /** P2：配置提供的发射器恒速（世界单位/秒）；缺省 0 */
+  private emitterVelX = 0;
+  private emitterVelY = 0;
+  /** P2：上一帧结束时的发射器世界位置（跟踪外部 mesh.position 变更） */
+  private lastEmitterX = 0;
+  private lastEmitterY = 0;
+  /** P2：本帧发射器位移（供 rateOverDistance 在帧内路径插值） */
+  private emitterMotionDx = 0;
+  private emitterMotionDy = 0;
+  /** P2：离屏暂停状态 / PauseAndCatchup 累计的欠账秒数 */
+  private cullingPaused = false;
+  private catchupAcc = 0;
+  /** P2：系统内粒子排序模式（0..6；0 = 开火顺序） */
+  private sortMode = 0;
+  /** P2：形状包围盒半径（空系统离屏判定用，世界单位） */
+  private shapeExtX = 0;
+  private shapeExtY = 0;
   /** P1：`SizeModule.separateAxes` 的 Y 曲线（null ⇒ Y 跟随 X，旧行为） */
   private sizeSepY: ParticleMinMax | null = null;
   /** P1：`InitialModule.rotation3D` 的 X/Y/Z 曲线（Z 回退 legacy `startRotation`） */
@@ -2057,6 +2310,8 @@ export class ParticleAnimator {
   private cdEnabled = false;
   /** rateOverTime 的发射累加器 */
   private emitAcc = 0;
+  /** P2 rateOverDistance 的发射累加器（prefab 距离 × 速率的小数部分） */
+  private emitDistAcc = 0;
   /** 已触发过的 burst，键为 `<周期序号>:<burst 序号>` */
   private burstFired: { [key: string]: boolean } = {};
   /** 当前 burst 批次内的序号 / 批次总量（Circle 的 BurstSpread 均布用） */
@@ -2084,8 +2339,19 @@ export class ParticleAnimator {
   private trailInheritColor = true;
   private trailDieWithParticles = true;
   private trailWorldSpace = false;
-  /** 0 = legacy Stretch/fallback；1 = Tile；2 = DistributePerSegment */
+  /** 0 = Stretch；1 = Tile；2 = DistributePerSegment；3 = RepeatPerSegment；4 = Static */
   private trailTextureMode = 0;
+  /** P2 trail color gradient fields (parsed from config; null/1 defaults = legacy) */
+  private trailTrailColorKeys: Array<[number, number[]]> | null = null;
+  private trailTrailColorKeysMin: Array<[number, number[]]> | null = null;
+  private trailTrailAlphaMin: number[][] | null = null;
+  private trailTrailMode = 1;
+  private trailTrailMix = false;
+  private trailLifeColorKeys: Array<[number, number[]]> | null = null;
+  private trailLifeColorKeysMin: Array<[number, number[]]> | null = null;
+  private trailLifeAlphaMin: number[][] | null = null;
+  private trailLifeMode = 1;
+  private trailLifeMix = false;
   /** `dieWithParticles=false` 的 detached 轨迹（有上限，防固定顶点缓冲溢出） */
   private detachedTrails: DetachedTrail[] = [];
   private maxDetached = 0;
@@ -2148,6 +2414,23 @@ export class ParticleAnimator {
       cullRaw <= 3
         ? cullRaw
         : 0;
+    const evRaw = (meshConfig as any).emitterVelocity;
+    if (
+      Array.isArray(evRaw) &&
+      evRaw.length >= 2 &&
+      Number.isFinite(Number(evRaw[0])) &&
+      Number.isFinite(Number(evRaw[1]))
+    ) {
+      this.emitterVelX = Number(evRaw[0]);
+      this.emitterVelY = Number(evRaw[1]);
+    }
+    const ext = shapeExtentWorld(
+      meshConfig.shape,
+      Number.isFinite(meshConfig.localScale) ? meshConfig.localScale : 1,
+      Number.isFinite(meshConfig.unitScale) ? meshConfig.unitScale : 1
+    );
+    this.shapeExtX = ext[0];
+    this.shapeExtY = ext[1];
     const simSpace: any = meshConfig.simulationSpace;
     this.simSpaceExplicit =
       simSpace === 'local' ||
@@ -2448,6 +2731,14 @@ export class ParticleAnimator {
     if (rd) {
       const rm = typeof rd.renderMode === 'number' ? rd.renderMode : 0;
       this.rMode = rm;
+      const smRaw = Number(rd.sortMode);
+      this.sortMode =
+        Number.isFinite(smRaw) &&
+        Math.floor(smRaw) === smRaw &&
+        smRaw >= 0 &&
+        smRaw <= 6
+          ? smRaw
+          : 0;
       const b = camBasis();
       const ax = renderModeAxes(rm, b);
       this.uAxX = ax[0];
@@ -2583,13 +2874,12 @@ export class ParticleAnimator {
       ? meshConfig.trail!.colorOverLifetimeAlpha ?? []
       : [];
     const trCfg = meshConfig.trail;
-    this.trailStretch = !trCfg || trCfg.textureMode === 0;
     /**
-     * P1 TrailModule flags/modes：
+     * P1/P2 TrailModule flags/modes：
      *   · 缺省值严格对应 Unity 默认（sizeAffectsWidth=false / inheritParticleColor=true /
      *     dieWithParticles=true / worldSpace=false），旧 config 逐位不变；
-     *   · textureMode 原始枚举：0 Stretch / 1 Tile / 2 DistributePerSegment
-     *     （3 RepeatPerSegment / 4 Static 尚未实现，走旧非 0 回退）。
+     *   · textureMode 原始枚举：0 Stretch / 1 Tile / 2 DistributePerSegment /
+     *     3 RepeatPerSegment / 4 Static（2026-12-21 P2 补齐 3/4）。
      */
     this.trailSizeAffectsWidth =
       this.trailOn && trCfg!.sizeAffectsWidth === true;
@@ -2599,8 +2889,30 @@ export class ParticleAnimator {
       !this.trailOn || trCfg!.dieWithParticles !== false;
     this.trailWorldSpace = this.trailOn && trCfg!.worldSpace === true;
     const tmRaw = trCfg ? Number(trCfg.textureMode) : NaN;
-    const tm = Number.isFinite(tmRaw) ? Math.floor(tmRaw) : -1;
-    this.trailTextureMode = tm === 1 ? 1 : tm === 2 ? 2 : 0;
+    const tm = Number.isFinite(tmRaw) ? Math.floor(tmRaw) : 0;
+    this.trailTextureMode = tm >= 0 && tm <= 4 ? tm : 0;
+    this.trailStretch = !trCfg || this.trailTextureMode === 0;
+    if (this.trailOn) {
+      const tAny: any = trCfg;
+      this.trailTrailColorKeys = readColorKeys(tAny.colorOverTrailColorKeys);
+      this.trailTrailColorKeysMin = readColorKeys(
+        tAny.colorOverTrailColorKeysMin
+      );
+      this.trailTrailAlphaMin = readAlphaKeys(tAny.colorOverTrailAlphaMin);
+      this.trailTrailMode = Number.isFinite(Number(tAny.colorOverTrailMode))
+        ? Math.floor(Number(tAny.colorOverTrailMode))
+        : 1;
+      this.trailTrailMix = tAny.colorOverTrailMix === true;
+      this.trailLifeColorKeys = readColorKeys(tAny.colorOverLifetimeColorKeys);
+      this.trailLifeColorKeysMin = readColorKeys(
+        tAny.colorOverLifetimeColorKeysMin
+      );
+      this.trailLifeAlphaMin = readAlphaKeys(tAny.colorOverLifetimeAlphaMin);
+      this.trailLifeMode = Number.isFinite(Number(tAny.colorOverLifetimeMode))
+        ? Math.floor(Number(tAny.colorOverLifetimeMode))
+        : 1;
+      this.trailLifeMix = tAny.colorOverLifetimeMix === true;
+    }
     /**
      * `dieWithParticles=false`：detached 轨迹与活粒子共用同一顶点缓冲 ⇒ 按上限
      * （至少 4、常规为 2×maxNumParticles）额外预留 `maxPoints × 6` 顶点槽。
@@ -2685,7 +2997,8 @@ export class ParticleAnimator {
       // 必须让 S 轴循环采样，否则 clamp 后整条丝带只显示最后一列像素；旧 mode 0 不受影响。
       const trailRepeatU =
         this.trailOn &&
-        (this.trailTextureMode === 1 || this.trailTextureMode === 2);
+        this.trailTextureMode >= 1 &&
+        this.trailTextureMode <= 4;
       t.wrapS =
         trailRepeatU || (meshConfig.uv && meshConfig.uv.wrap === 'repeat')
           ? THREE.RepeatWrapping
@@ -3031,6 +3344,8 @@ export class ParticleAnimator {
       meshConfig?.position?.y ?? 0,
       (meshConfig?.position?.z ?? -1000) + this.zShift
     );
+    this.lastEmitterX = this.mesh.position.x;
+    this.lastEmitterY = this.mesh.position.y;
     this.mesh.frustumCulled = false;
     Scene.scene?.add(this.mesh);
 
@@ -3096,7 +3411,7 @@ export class ParticleAnimator {
       const inh = b.binding.inherit;
       const inhHas = (k: string): boolean => {
         if (inh === 'all') {
-          return k !== 'duration';
+          return true;
         }
         if (Array.isArray(inh)) {
           return inh.indexOf(k as any) >= 0;
@@ -3116,6 +3431,7 @@ export class ParticleAnimator {
         inheritColor: inhHas('color'),
         inheritRotation: inhHas('rotation'),
         inheritLifetime: inhHas('lifetime'),
+        inheritDuration: inhHas('duration'),
         maxInstances,
         instanceMaxNum,
         slots,
@@ -3175,11 +3491,18 @@ export class ParticleAnimator {
       !pool.inheritSize &&
       !pool.inheritColor &&
       !pool.inheritRotation &&
-      !pool.inheritLifetime
+      !pool.inheritLifetime &&
+      !pool.inheritDuration
     ) {
       return null;
     }
     const size = pool.inheritSize ? this.parentSizeAt(p, pr) : [1, 1];
+    let durationFrac: number | undefined;
+    if (pool.inheritDuration) {
+      const cyc = Math.max(0.01, this.cfg.cycleSec);
+      const tAge = Math.max(0, this.systemTime) / cyc;
+      durationFrac = this.looping ? modPos(tAge, 1) : Math.min(1, tAge);
+    }
     return {
       sizeX: size[0],
       sizeY: size[1],
@@ -3189,6 +3512,7 @@ export class ParticleAnimator {
       colorA: pool.inheritColor ? p.sc[3] : 1,
       rot: pool.inheritRotation ? p.rot : 0,
       lifeFrac: pool.inheritLifetime ? Math.max(0, Math.min(1, 1 - pr)) : 1,
+      durationFrac,
     };
   }
 
@@ -3427,7 +3751,9 @@ export class ParticleAnimator {
     spawnAge = 0,
     birthTime = this.systemTime - spawnAge,
     subBudget?: SubEmitterBudget,
-    subDepth = 0
+    subDepth = 0,
+    spawnOffX = 0,
+    spawnOffY = 0
   ): void {
     const c = this.cfg;
     const r = this.rng;
@@ -3438,8 +3764,16 @@ export class ParticleAnimator {
      *  —— 那两者会绕过 buildGeometry() 里 `hw <= 0.01` 的守卫（`NaN <= 0.01` 为 false），
      *  把 NaN 静默写进顶点缓冲，表现为"粒子整体消失却无任何报错"。 */
     const sizeK = Number.isFinite(c.sizeScale) ? (c.sizeScale as number) : 1;
+    /**
+     * `InheritDuration`：子实例的 MainModule 曲线按父系统归一化 `age/duration`
+     * 采样；无该继承位 / 普通粒子维持旧口径（t=0，逐位不变）。
+     */
+    const mainT =
+      this.inherited && this.inherited.durationFrac !== undefined
+        ? this.inherited.durationFrac
+        : 0;
 
-    const baseLife = Math.max(0.05, spawnValue(c.startLifetime, r));
+    const baseLife = Math.max(0.05, spawnValue(c.startLifetime, r, mainT));
     /**
      * P5-b Inherit Lifetime：`1 − parent.age/parent.life` 作为寿命倍率 ——
      * 父粒子越接近死亡，子粒子寿命越短（仍受既有 0.05s 下限约束）。
@@ -3448,8 +3782,8 @@ export class ParticleAnimator {
     const life = this.inherited
       ? Math.max(0.05, baseLife * this.inherited.lifeFrac)
       : baseLife;
-    let sizeA = spawnValue(c.startSize, r);
-    let sizeB = c.size3D ? spawnValue(c.startSizeY, r) : sizeA;
+    let sizeA = spawnValue(c.startSize, r, mainT);
+    let sizeB = c.size3D ? spawnValue(c.startSizeY, r, mainT) : sizeA;
     /** P5-b Inherit Size：乘以父粒子的当前有效尺寸（世界单位；见 parentSizeAt） */
     if (this.inherited) {
       sizeA *= this.inherited.sizeX;
@@ -3491,7 +3825,8 @@ export class ParticleAnimator {
             this.startRot3D && this.startRotZ
               ? this.startRotZ
               : c.startRotation,
-            r
+            r,
+            mainT
           ) / DEG2RAD) +
       this.spriteTiltDeg +
       /* Local 对齐：无 nodeQuat 时节点绕 Z 的旋角并入图元朝向；
@@ -3514,8 +3849,8 @@ export class ParticleAnimator {
     let tyz = 0;
     let tiltOn = false;
     if (this.startRot3D || this.rotSepX || this.rotSepY) {
-      const srx = this.startRotX ? spawnValue(this.startRotX, r) : 0;
-      const sry = this.startRotY ? spawnValue(this.startRotY, r) : 0;
+      const srx = this.startRotX ? spawnValue(this.startRotX, r, mainT) : 0;
+      const sry = this.startRotY ? spawnValue(this.startRotY, r, mainT) : 0;
       const cx = Math.cos(srx);
       const sx = Math.sin(srx);
       const cy = Math.cos(sry);
@@ -3593,6 +3928,9 @@ export class ParticleAnimator {
       trail: [],
       trailHead: 0,
       trailCount: 0,
+      trailDist: 0,
+      trailStepX: 0,
+      trailStepY: 0,
       tstep: 0,
       thw: 0,
       lx: 0,
@@ -3664,6 +4002,7 @@ export class ParticleAnimator {
      */
     const scX = shapeScale(sh && sh.boxX);
     const scY = shapeScale(sh && sh.boxY);
+    const scZ = shapeScale(sh && sh.boxZ);
     const offLX = (sh && sh.offsetX) || 0;
     const offLY = (sh && sh.offsetY) || 0;
     const offX = offLX * s * u;
@@ -3792,7 +4131,7 @@ export class ParticleAnimator {
       p.y = wp.y;
       // 径向方向（本地 φ → 世界 = φ + rot）；速度量级不因形状变化
       p.localRot = rot;
-      const spd10 = spawnValue(c.startSpeed, r) * s * u * spdMul;
+      const spd10 = spawnValue(c.startSpeed, r, mainT) * s * u * spdMul;
       if (useNq) {
         // Unity 的径向方向是本地单位向量 `(cosφ, sinφ, 0)` 经节点变换后的世界投影；
         // 本地 Y 指向屏幕深度时（`nodeQuat` 场景）其屏幕分量为 0、速度幅值也随投影缩短。
@@ -3844,7 +4183,7 @@ export class ParticleAnimator {
       p.x = wp.x;
       p.y = wp.y;
       p.localRot = rot;
-      const spd12 = spawnValue(c.startSpeed, r) * s * u * spdMul;
+      const spd12 = spawnValue(c.startSpeed, r, mainT) * s * u * spdMul;
       if (useNq) {
         const d12 = dirNq(0, 1, 0); // 本地 +Y
         p.vx = d12.x * spd12;
@@ -3856,9 +4195,11 @@ export class ParticleAnimator {
         p.vx = Math.cos(a12) * spd12;
         p.vy = Math.sin(a12) * spd12;
       }
-    } else if (st === 5) {
+    } else if (st === 5 || st === 18) {
       /**
-       * Box(5)：**盒体内均匀发射**。
+       * Box(5) / Rectangle(18)：**盒体内/矩形内均匀发射**。
+       * Rectangle(18) 在 Unity 2022.3 实测与 Box 的 XY 截面同式（z=0、方向本地 +Z），
+       * 直接复用本支；`boxX/boxY` 是全长。
        *
        * ★ 为什么必须单独一支（2026-10-12，芙丽希娅蝶语吟花）：
        *   `ParticleSystemShapeType` 的数值是 **Cone = 4 / Box = 5 / Mesh = 6 /
@@ -3893,7 +4234,7 @@ export class ParticleAnimator {
         p.y = offY + off.y * s * u;
       }
       p.localRot = rot;
-      const spd = spawnValue(c.startSpeed, r) * s * u * spdMul;
+      const spd = spawnValue(c.startSpeed, r, mainT) * s * u * spdMul;
       if (useNq) {
         // Box 的默认发射方向是本地 +Z（经节点四元数投影）
         const dB = dirNq(0, 0, 1);
@@ -3903,6 +4244,137 @@ export class ParticleAnimator {
       } else {
         p.vx = Math.cos(dirAngle + rot) * spd;
         p.vy = Math.sin(dirAngle + rot) * spd;
+      }
+    } else if (st === 15 || st === 16) {
+      /**
+       * ── BoxShell(15) / BoxEdge(16)（2026-12-21 P2）──
+       *
+       * Unity 2022.3 实测定案：
+       *   · 盒体尺寸 = `m_Scale`（boxX/boxY/boxZ 为全长），中心在形状原点；
+       *   · BoxShell 在 6 个面上按**面积**加权选面；BoxEdge 在 12 条棱上按**长度**
+       *     加权选棱；`boxThickness`（0..1）把选中的轴从 ±0.5 向中心收缩（0 = 纯表面
+       *     /棱，1 = 可铺到中心）；
+       *   · 方向 = 本地 +Z（与 Box 相同），经 m_Scale 缩放后归一（非零 z 尺度仍 ±Z）。
+       * 采样顺序（3 个自由坐标 + 施加约束的 rand + 符号 rand）沿用 Unity 风格的
+       * 加权算法（RimUnity 同式，已用 Unity Probe 对照位置范围）。
+       */
+      const bxL = shapeScale(sh.boxX);
+      const byL = shapeScale(sh.boxY);
+      const bzL = scZ;
+      const ext = [Math.abs(bxL), Math.abs(byL), Math.abs(bzL)];
+      const thk = shapeThickness(sh.boxThickness);
+      const edge = st === 16;
+      const npos = [r.next() - 0.5, r.next() - 0.5, r.next() - 0.5];
+      const weights = edge
+        ? [ext[0], ext[1], ext[2]]
+        : [ext[1] * ext[2], ext[0] * ext[2], ext[0] * ext[1]];
+      const totalW = weights[0] + weights[1] + weights[2];
+      let axis = 0;
+      if (totalW > 1e-12) {
+        const pick = r.next() * totalW;
+        axis = pick < weights[0] ? 0 : pick < weights[0] + weights[1] ? 1 : 2;
+      }
+      for (let i = 0; i < 3; i++) {
+        if (edge ? i !== axis : i === axis) {
+          const offMag = 0.5 * (1 - r.next() * clamp01(thk[i]));
+          npos[i] = r.next() < 0.5 ? -offMag : offMag;
+        }
+      }
+      const lx = npos[0] * bxL;
+      const ly = npos[1] * byL;
+      const lz = npos[2] * bzL;
+      if (useNq) {
+        const q = placeNq(lx, ly, lz);
+        p.x = q.x * s * u;
+        p.y = q.y * s * u;
+      } else {
+        const rr = rotVec(lx, ly, rot);
+        p.x = offX + rr.x * s * u;
+        p.y = offY + rr.y * s * u;
+        // 2D render drops local z; retain it in p.z for depth/sort 语义（与 Donut 一致）
+        p.z = lz * s * u;
+      }
+      p.localRot = rot;
+      const spd = spawnValue(c.startSpeed, r, mainT) * s * u * spdMul;
+      if (useNq) {
+        const d = dirNq(0, 0, 1);
+        p.vx = d.x * spd;
+        p.vy = d.y * spd;
+        p.vz = d.z * spd;
+      } else {
+        p.vx = Math.cos(dirAngle + rot) * spd;
+        p.vy = Math.sin(dirAngle + rot) * spd;
+      }
+    } else if (st === 17) {
+      /**
+       * ── Donut(17)（2026-12-21 P2）──
+       *
+       * Unity 2022.3 Probe 实测（`D:/Unity/exp/pprobe/P2Probe.cs`）：
+       *   · 环在本地 XY 平面（绕 Z 轴），大半径 = `radius`、管半径 = `donutRadius`；
+       *     `radiusThickness = 0` 只发行管表面（r = d），`=1` 在管截面内按面积均匀
+       *     （r = d·√u ⇒ 用 `sqrt(lerp((1-th)^2, 1, u))` 连续过渡）；
+       *   · 位置 = `radial(φ)·(R + r·cosθ) + z·(r·sinθ)`，θ 为管截面角、φ 为环角
+       *     （`arc` / `arcMode` 与圆盘族同口径）；
+       *   · 方向 = 从管中心指向采样点的单位向量 `(cosθ·radial(φ), sinθ)`（含本地 Z）；
+       *   · `m_Scale` 各轴先缩放位置/方向，方向归一化（Unity 实测 nonuniform scale）。
+       * 2D 渲染丢弃本地 Z 位置，但保留 `p.z/p.vz`（速度大小/深度排序与 3D 语义一致）。
+       */
+      const R = sh.radius || 0;
+      const dR = sh.donutRadius || 0;
+      const th17 = clamp01(sh.radiusThickness ?? 1);
+      const inner = 1 - th17;
+      const rr = dR * Math.sqrt(inner * inner + (1 - inner * inner) * r.next());
+      const theta = r.next() * Math.PI * 2;
+      const phi =
+        sh.arcMode === 3
+          ? (this.emittedInBatch / Math.max(1, this.batchCount)) *
+            (sh.arc ?? 360) *
+            DEG2RAD
+          : r.next() * (sh.arc ?? 360) * DEG2RAD;
+      const cth = Math.cos(theta);
+      const sth = Math.sin(theta);
+      const cphi = Math.cos(phi);
+      const sphi = Math.sin(phi);
+      const ringR = R + rr * cth;
+      const lx = cphi * ringR;
+      const ly = sphi * ringR;
+      const lz = rr * sth;
+      if (useNq) {
+        const q = placeNq(lx * scX, ly * scY, lz * scZ);
+        p.x = q.x * s * u;
+        p.y = q.y * s * u;
+      } else {
+        const rr2 = rotVec(lx * scX, ly * scY, rot);
+        p.x = offX + rr2.x * s * u;
+        p.y = offY + rr2.y * s * u;
+        p.z = lz * scZ * s * u;
+      }
+      p.localRot = rot;
+      const spd = spawnValue(c.startSpeed, r, mainT) * s * u * spdMul;
+      // direction = normalize(scale * (cosθ·radial, sinθ))
+      let dx = cth * cphi * scX;
+      let dy = cth * sphi * scY;
+      let dz = sth * scZ;
+      const dl = Math.sqrt(dx * dx + dy * dy + dz * dz);
+      if (dl > 1e-9) {
+        dx /= dl;
+        dy /= dl;
+        dz /= dl;
+      } else {
+        dx = 0;
+        dy = 0;
+        dz = 0;
+      }
+      if (useNq) {
+        const d = dirNq(dx, dy, dz);
+        p.vx = d.x * spd;
+        p.vy = d.y * spd;
+        p.vz = d.z * spd;
+      } else {
+        const dv = rotVec(dx, dy, rot);
+        p.vx = dv.x * spd;
+        p.vy = dv.y * spd;
+        p.vz = dz * spd;
       }
     } else if (st === 4 || st === 8) {
       /**
@@ -3966,6 +4438,8 @@ export class ParticleAnimator {
       // Length = 锥长，仅 ConeVolume(8) 使用；Cone(4)/Base 下不参与几何
       const H = (sh.length || 0) * s * u;
       const su = s * u;
+      /** P3 守卫：`nodeQuat` 路径的本地坐标先把世界量除回 prefab 单位；s*u=0 时避免 0/0=NaN */
+      const invSu = Math.abs(su) > 1e-12 && Number.isFinite(su) ? 1 / su : 0;
       // 锥轴 = emitDir（本地 +Z 投影到 XY 并归一化）—— 只用于「轴向位移」与「方向发散」
       const axX = Math.cos(dirAngle);
       const axY = Math.sin(dirAngle);
@@ -4043,9 +4517,9 @@ export class ParticleAnimator {
         // 本地采样：`x,y` 是底面圆盘（经 m_Scale 各轴缩放），`z` 是 ConeVolume 轴向位移；
         // 形状自转/平移与节点四元数投影由 placeNq 统一施加。
         const q = placeNq(
-          Math.cos(phi) * (rho / su) * scX,
-          Math.sin(phi) * (rho / su) * scY,
-          t / su
+          Math.cos(phi) * rho * invSu * scX,
+          Math.sin(phi) * rho * invSu * scY,
+          t * invSu
         );
         p.x = q.x * su;
         p.y = q.y * su;
@@ -4070,7 +4544,7 @@ export class ParticleAnimator {
       // 旧实现用 `(ρ/R)·(angle/2)` 线性角：既把最大偏轴角少算一半，也在 ConeVolume 下
       // 用错归一化半径。
       const ratio = rhoMax > 1e-9 ? rho / rhoMax : 0;
-      const spd = spawnValue(c.startSpeed, r) * s * u * spdMul;
+      const spd = spawnValue(c.startSpeed, r, mainT) * s * u * spdMul;
       if (useNq) {
         // 本地方向 = normalize( (cosφ·scX, sinφ·scY)·tan(angle)·ratio + (0,0,scZ) )，再经
         // 节点四元数投到屏幕。★ 2026-12-18 Unity 实测（ParticleProbe7）：Cone 的方向
@@ -4100,16 +4574,12 @@ export class ParticleAnimator {
       }
     } else if (sh && sh.enabled) {
       /**
-       * ⚠️ **锥形兜底**：除 0/2/5/10/12（上面各有专支）之外的**任何**启用形状都落到这里 ——
-       * 按 `radius` 走"近盘圆盘 + `angle` 方向发散"，与 Cone(Base) 完全同式。
+       * ⚠️ **锥形兜底**：除 0/2/4/5/8/10/12/15/16/17/18（上面各有专支）之外的启用形状
+       * 落到这里 —— 按 `radius` 走"近盘圆盘 + `angle` 方向发散"，与 Cone(Base) 同式。
        *
-       * 正确性只对 **4 Cone / 8 ConeVolume** 成立；下列形状（全包普查给出的启用支数）
-       * **尚未实现**、会被当成圆盘，属**已知缺口**（`docs/TODO.md` §1.5 的后续批次）：
-       *   `17 Donut`(56) / `16 BoxEdge`(73) / `15 BoxShell`(32) / `18 Rectangle`(19) /
-       *   `6 Mesh`(18) / `20 SpriteRenderer`(2)。
-       * 之所以不在这里顺手改路由：它们各有自己的几何（Donut 还要 `donutRadius`、
-       * Rectangle/BoxEdge 要按盒体处理、Mesh/Sprite 要网格数据），须逐支取证后单独做，
-       * 顺手塞进 Box/圆盘只会把一个明确的"未实现"变成"看起来像实现了"。
+       * 仅在缺少几何数据的 Mesh/Sprite 族使用（`6 Mesh` / `13-14 MeshRenderer` /
+       * `19-20 Sprite*`）：本工程 1295 个系统中使用数为 0，解码器不输出网格/精灵
+       * 形状采样数据，仍会写 warning（`docs/TODO.md` §1.5）。
        */
       const R = (sh.radius || 0) * s * u;
       const th = Math.min(1, Math.max(0, sh.radiusThickness ?? 1));
@@ -4132,13 +4602,95 @@ export class ParticleAnimator {
       p.x = wp.x;
       p.y = wp.y;
       p.localRot = rot;
-      const spd = spawnValue(c.startSpeed, r) * s * u * spdMul;
+      const spd = spawnValue(c.startSpeed, r, mainT) * s * u * spdMul;
       p.vx = Math.cos(dirAngle) * spd;
       p.vy = Math.sin(dirAngle) * spd;
     } else {
-      const spd = spawnValue(c.startSpeed, r) * s * u * spdMul;
+      const spd = spawnValue(c.startSpeed, r, mainT) * s * u * spdMul;
       p.vx = Math.cos(dirAngle) * spd;
       p.vy = Math.sin(dirAngle) * spd;
+    }
+
+    /**
+     * P2 `ShapeModule.randomDirectionAmount` / `sphericalDirectionAmount`：
+     * 在形状基础方向确定后混合（后于形状抽签，不改变旧 config 的 rng 序列）。
+     *   · randomDirectionAmount: `normalize(lerp(u, randDir, amount))`，保持速度量级；
+     *     非 `nodeQuat` 取屏幕平面均匀随机角（2D 投影近似），`nodeQuat` 取均匀球面；
+     *   · sphericalDirectionAmount: 朝"位置相对 Shape Transform 中心向外"的径向混合。
+     */
+    if (sh && sh.enabled) {
+      const rda = clamp01((sh as any).randomDirectionAmount ?? 0);
+      if (rda > 0) {
+        const mag = Math.sqrt(p.vx * p.vx + p.vy * p.vy + p.vz * p.vz);
+        if (mag > 1e-9) {
+          const ux = p.vx / mag;
+          const uy = p.vy / mag;
+          const uz = p.vz / mag;
+          let rx: number;
+          let ry: number;
+          let rz = 0;
+          if (this.hasNq) {
+            const z = r.next() * 2 - 1;
+            const a = r.next() * Math.PI * 2;
+            const rad = Math.sqrt(Math.max(0, 1 - z * z));
+            rx = rad * Math.cos(a);
+            ry = rad * Math.sin(a);
+            rz = z;
+          } else {
+            const a = r.next() * Math.PI * 2;
+            rx = Math.cos(a);
+            ry = Math.sin(a);
+          }
+          let bx = ux * (1 - rda) + rx * rda;
+          let by = uy * (1 - rda) + ry * rda;
+          let bz = uz * (1 - rda) + rz * rda;
+          let bl = Math.sqrt(bx * bx + by * by + bz * bz);
+          if (bl < 1e-9) {
+            bx = rx;
+            by = ry;
+            bz = rz;
+            bl = 1;
+          }
+          p.vx = (bx / bl) * mag;
+          p.vy = (by / bl) * mag;
+          p.vz = (bz / bl) * mag;
+        }
+      }
+      const sda = clamp01((sh as any).sphericalDirectionAmount ?? 0);
+      if (sda > 0) {
+        const mag = Math.sqrt(p.vx * p.vx + p.vy * p.vy + p.vz * p.vz);
+        if (mag > 1e-9) {
+          let cx0 = offX;
+          let cy0 = offY;
+          if (useNq) {
+            const c0 = placeNq(0, 0, 0);
+            cx0 = c0.x * s * u;
+            cy0 = c0.y * s * u;
+          }
+          const ddx = p.x - cx0;
+          const ddy = p.y - cy0;
+          const dl2 = Math.hypot(ddx, ddy);
+          if (dl2 > 1e-9) {
+            const ux = p.vx / mag;
+            const uy = p.vy / mag;
+            const uz = p.vz / mag;
+            let bx = ux * (1 - sda) + (ddx / dl2) * sda;
+            let by = uy * (1 - sda) + (ddy / dl2) * sda;
+            let bz = uz * (1 - sda);
+            const bl = Math.sqrt(bx * bx + by * by + bz * bz);
+            if (bl > 1e-9) {
+              p.vx = (bx / bl) * mag;
+              p.vy = (by / bl) * mag;
+              p.vz = (bz / bl) * mag;
+            }
+          }
+        }
+      }
+    }
+    // rateOverDistance 沿发射器帧内路径发射时的历史位置偏移（世界屏幕单位）
+    if (spawnOffX !== 0 || spawnOffY !== 0) {
+      p.x += spawnOffX;
+      p.y += spawnOffY;
     }
 
     /**
@@ -4182,6 +4734,8 @@ export class ParticleAnimator {
      * 速度**全部**来自 VelocityModule（所以在 `p.vx/vy` 之外还要加上 `vv*0` 那一项）。
      */
     if (this.trailOn) {
+      p.trailStepX = p.x;
+      p.trailStepY = p.y;
       const tv = c.trail!;
       let vvx0 = 0;
       let vvy0 = 0;
@@ -4203,7 +4757,7 @@ export class ParticleAnimator {
       p.thw = (spawnValue(tv.width, r) * s * u) / 2;
       p.lx = p.x;
       p.ly = p.y;
-      p.trail = [{ x: p.x, y: p.y, t: this.systemTime }];
+      p.trail = [{ x: p.x, y: p.y, t: this.systemTime, u: 0 }];
       p.trailHead = 0;
       p.trailCount = 1;
       /** P1：detach 前的最后渲染真值初值（buildGeometry 每帧覆盖） */
@@ -4308,6 +4862,8 @@ export class ParticleAnimator {
       ca: p.trA,
       baseA: p.trBaseA,
       rdw: p.trRdw,
+      cmix: mixFor(p.vmix, MIX_TRAIL_COLOR),
+      headU: -p.trailDist,
     });
     // 固定顶点缓冲上限：超出的最旧 detached 轨迹按 FIFO 丢弃（工程侧安全阀）
     if (this.detachedTrails.length > this.maxDetached) {
@@ -4386,8 +4942,14 @@ export class ParticleAnimator {
      * 缺省 `started = true` ⇒ 老 config 完全不受影响。
      */
     if (!this.started) {
+      this.emitterMotionDx = 0;
+      this.emitterMotionDy = 0;
       return;
     }
+    const emDx = this.emitterMotionDx;
+    const emDy = this.emitterMotionDy;
+    this.emitterMotionDx = 0;
+    this.emitterMotionDy = 0;
 
     // ── 0) 寿命结算（2026-10-25，TODO §1.7 D1）：先回收本帧到期的粒子，**再**发射 ──
     /**
@@ -4560,6 +5122,65 @@ export class ParticleAnimator {
         const tCross = activeStart + (emitted - accBefore) / rate;
         const rem = Math.max(0, Math.min(dt, dt - tCross));
         this.spawn(rem, prevSystemTime + tCross, subBudget, subDepth);
+      }
+    }
+
+    // ── 2b) 按移动距离发射 rateOverDistance（2026-12-21 P2）──
+    // 发射器本帧位移 emDx/emDy（世界单位）由 update() 传入；换算回 Unity/prefab
+    // 距离 `dist / unitScale` 后乘曲线速率。粒子沿帧内移动路径插值出生位置与时刻
+    // （Unity 2022.3 probe：匀速移动 1 单位、rate=2 时在路径中点/终点各发射一颗）。
+    const roMM = c.emission.rateOverDistance;
+    if (roMM && (emDx !== 0 || emDy !== 0)) {
+      const distWorld = Math.hypot(emDx, emDy);
+      const activeFrac =
+        dt > 1e-12 ? Math.max(0, Math.min(1, (activeHi - activeLo) / dt)) : 0;
+      // active start as fraction of the frame (delay crossing)
+      const activeStartSec = activeLo - prevEmitTime;
+      if (distWorld > 1e-12 && activeFrac > 0 && activeHi > activeLo) {
+        const activeDistWorld = distWorld * activeFrac;
+        const uVal = c.unitScale;
+        const uDiv = uVal > 1e-9 ? uVal : 1;
+        const activeDistU = activeDistWorld / uDiv;
+        const rateD = spawnValue(roMM, r);
+        if (rateD > 0) {
+          const beforeAcc = this.emitDistAcc;
+          this.emitDistAcc += rateD * activeDistU;
+          let emittedD = 0;
+          while (this.emitDistAcc >= 1) {
+            this.emitDistAcc -= 1;
+            emittedD++;
+            if (!this.ringMode && this.particles.length >= c.maxNumParticles) {
+              this.emitDistAcc = 0;
+              break;
+            }
+            const xCross = (emittedD - beforeAcc) / rateD;
+            const fActive =
+              activeDistU > 1e-12
+                ? Math.min(1, Math.max(0, xCross / activeDistU))
+                : 0;
+            const fFrame =
+              dt > 1e-12
+                ? Math.min(
+                    1,
+                    Math.max(
+                      0,
+                      (activeStartSec + fActive * (activeHi - activeLo)) / dt
+                    )
+                  )
+                : 0;
+            const rem = Math.max(0, Math.min(dt, dt * (1 - fFrame)));
+            this.batchCount = 1;
+            this.emittedInBatch = 0;
+            this.spawn(
+              rem,
+              prevSystemTime + fFrame * dt,
+              subBudget,
+              subDepth,
+              -(1 - fFrame) * emDx,
+              -(1 - fFrame) * emDy
+            );
+          }
+        }
       }
     }
 
@@ -5015,6 +5636,14 @@ export class ParticleAnimator {
        * · 头端**不**记在这里：渲染时取粒子当前坐标（见 `buildGeometry`）。
        */
       if (this.trailOn) {
+        const stepDx = p.x - p.trailStepX;
+        const stepDy = p.y - p.trailStepY;
+        const stepLen = Math.hypot(stepDx, stepDy);
+        if (stepLen > 0) {
+          p.trailDist += stepLen;
+          p.trailStepX = p.x;
+          p.trailStepY = p.y;
+        }
         const tp = p.trail;
         const cap = this.trailMaxPts;
         const dx = p.x - p.lx;
@@ -5034,8 +5663,14 @@ export class ParticleAnimator {
             q.x = p.x;
             q.y = p.y;
             q.t = this.systemTime;
+            q.u = -p.trailDist;
           } else {
-            tp[slot] = { x: p.x, y: p.y, t: this.systemTime };
+            tp[slot] = {
+              x: p.x,
+              y: p.y,
+              t: this.systemTime,
+              u: -p.trailDist,
+            };
           }
           p.lx = p.x;
           p.ly = p.y;
@@ -5056,6 +5691,195 @@ export class ParticleAnimator {
     }
   }
 
+  /**
+   * P2：把发射器本帧平移 `(dx,dy)` 施加到世界坐标语义上。
+   *   · Local simulation：粒子局部坐标不变（世界位置跟随发射器移动）；
+   *   · World simulation：粒子局部坐标反向平移，保持世界定点；
+   *   · Trail：`worldSpace=true` 或 `simulationSpace=world` 时轨迹点（含 detached）
+   *     反向平移，否则随发射器移动（与 Unity 的 Simulation Space / Trail worldSpace
+   *     口径一致）。
+   */
+  private applyEmitterMotion(dx: number, dy: number): void {
+    if (!dx && !dy) {
+      return;
+    }
+    if (this.simWorld) {
+      const ps = this.particles;
+      for (let i = 0; i < ps.length; i++) {
+        const p = ps[i];
+        p.x -= dx;
+        p.y -= dy;
+        p.lx -= dx;
+        p.ly -= dy;
+        p.trailStepX -= dx;
+        p.trailStepY -= dy;
+      }
+    }
+    if (this.trailOn && (this.simWorld || this.trailWorldSpace)) {
+      const shiftTrail = (
+        tr: Array<{ x: number; y: number; t: number; u?: number }>,
+        count: number,
+        head: number
+      ) => {
+        if (!tr.length) return;
+        for (let i = 0; i < tr.length; i++) {
+          const q = tr[i];
+          if (q) {
+            q.x -= dx;
+            q.y -= dy;
+          }
+        }
+        void count;
+        void head;
+      };
+      const ps = this.particles;
+      for (let i = 0; i < ps.length; i++) {
+        const p = ps[i];
+        shiftTrail(p.trail, p.trailCount, p.trailHead);
+      }
+      for (let i = 0; i < this.detachedTrails.length; i++) {
+        const d = this.detachedTrails[i];
+        shiftTrail(d.trail, d.count, d.head);
+        d.hx -= dx;
+        d.hy -= dy;
+      }
+    }
+  }
+
+  /** P2：Automatic(0) 按 Unity 官方语义：looping ⇒ Pause，one-shot ⇒ AlwaysSimulate。 */
+  private effectiveCullingMode(): number {
+    if (this.cullingMode !== 0) {
+      return this.cullingMode;
+    }
+    return this.looping ? 2 : 3;
+  }
+
+  /**
+   * P2：当前发射器系统是否在相机视口内（离屏剔除判定）。
+   * 优先 `initScene.visibleRectAtZ(z)`（与适配层同一份当前可见范围）；没有时
+   * 退回 `Scene.camera` 视锥；两者都没有（纯 ts-node 单测）⇒ 视为可见。
+   */
+  private isVisible(): boolean {
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minY = Infinity;
+    let maxY = -Infinity;
+    const includeBox = (
+      cx: number,
+      cy: number,
+      hw: number,
+      hh: number
+    ): void => {
+      if (cx - hw < minX) minX = cx - hw;
+      if (cx + hw > maxX) maxX = cx + hw;
+      if (cy - hh < minY) minY = cy - hh;
+      if (cy + hh > maxY) maxY = cy + hh;
+    };
+    const mx = this.mesh.position.x;
+    const my = this.mesh.position.y;
+    // Include the emitter shape/origin even when particles exist: a system anchored
+    // in view must keep emitting even if its current particles have flown offscreen.
+    includeBox(mx, my, this.shapeExtX, this.shapeExtY);
+    if (this.particles.length) {
+      for (let i = 0; i < this.particles.length; i++) {
+        const p = this.particles[i];
+        const hw = Math.max(
+          Math.abs(p.sizeX) * 0.5,
+          this.trailOn ? Math.abs(p.thw) : 0
+        );
+        const hh = Math.max(Math.abs(p.sizeY) * 0.5, hw);
+        includeBox(mx + p.x, my + p.y, hw, hh);
+        if (this.trailOn) {
+          for (let k = 0; k < p.trail.length; k++) {
+            const q = p.trail[k];
+            if (q) includeBox(mx + q.x, my + q.y, hw, hh);
+          }
+        }
+      }
+    }
+    if (this.trailOn && this.detachedTrails.length) {
+      for (let i = 0; i < this.detachedTrails.length; i++) {
+        const d = this.detachedTrails[i];
+        const hw = Math.abs(d.hw);
+        includeBox(mx + d.hx, my + d.hy, hw, hw);
+        for (let k = 0; k < d.trail.length; k++) {
+          const q = d.trail[k];
+          if (q) includeBox(mx + q.x, my + q.y, hw, hw);
+        }
+      }
+    }
+    if (!isFinite(minX)) {
+      // 空系统：用发射器位置 + 形状包围盒估计
+      includeBox(mx, my, this.shapeExtX, this.shapeExtY);
+    }
+    if (!isFinite(minX)) {
+      return true;
+    }
+    const z = this.mesh.position.z;
+    try {
+      const rect = Scene.visibleRectAtZ(z);
+      if (
+        rect &&
+        isFinite(rect.left) &&
+        isFinite(rect.right) &&
+        isFinite(rect.bottom) &&
+        isFinite(rect.top) &&
+        rect.right > rect.left &&
+        rect.top > rect.bottom
+      ) {
+        return (
+          maxX >= rect.left &&
+          minX <= rect.right &&
+          maxY >= rect.bottom &&
+          minY <= rect.top
+        );
+      }
+    } catch (_e) {
+      /* fall through to camera */
+    }
+    const cam = Scene.camera;
+    if (cam) {
+      try {
+        cam.updateMatrixWorld();
+        const worldBox = new THREE.Box3(
+          new THREE.Vector3(minX, minY, z - 1),
+          new THREE.Vector3(maxX, maxY, z + 1)
+        );
+        const proj = new THREE.Matrix4().multiplyMatrices(
+          cam.projectionMatrix,
+          cam.matrixWorldInverse
+        );
+        const frustum = new THREE.Frustum().setFromProjectionMatrix(proj);
+        return frustum.intersectsBox(worldBox);
+      } catch (_e) {
+        /* unknown viewport ⇒ visible */
+      }
+    }
+    return true;
+  }
+
+  private runStepWithBudget(
+    dt: number,
+    motionDx: number,
+    motionDy: number
+  ): void {
+    this.emitterMotionDx = motionDx;
+    this.emitterMotionDy = motionDy;
+    if (!this.subPools.length) {
+      this.step(dt);
+      this.buildGeometry();
+      this.emitterMotionDx = 0;
+      this.emitterMotionDy = 0;
+      return;
+    }
+    const budget: SubEmitterBudget = {
+      remaining: SUB_EMITTER_SPAWN_BUDGET,
+    };
+    this.updateInternal(dt, budget, 0);
+    this.emitterMotionDx = 0;
+    this.emitterMotionDy = 0;
+  }
+
   public update = (delta: number): void => {
     /**
      * TODO §1.7 D3（2026-10-25）：钳制上限 0.1 → **1/3 s**。
@@ -5066,29 +5890,68 @@ export class ParticleAnimator {
      * 上限钳制仍然保留（防跳帧本意）：WE 暂停恢复时的分钟级 delta 依旧只前进 1/3 s，
      * 与 Unity 掉帧时不快进的行为一致。下限照旧钳 0（负 delta 不回退）。
      */
-    const dt = Math.min(Math.max(delta, 0), 1 / 3);
-    if (!this.subPools.length) {
-      // 旧工程（无 subEmitters）逐位保持原路径
-      this.step(dt);
-      this.buildGeometry();
-      return;
+    const rawDelta = Math.max(delta, 0);
+    const dt = Math.min(rawDelta, 1 / 3);
+    // P2：可选的配置发射器速度（世界单位/s）+ 外部对 mesh.position 的修改都跟踪；
+    // 位移按「上一帧末位置 → 本帧末位置」计算（外部改位置发生在 update 之前）。
+    const startX = this.lastEmitterX;
+    const startY = this.lastEmitterY;
+    if (this.emitterVelX !== 0 || this.emitterVelY !== 0) {
+      this.mesh.position.x += this.emitterVelX * dt;
+      this.mesh.position.y += this.emitterVelY * dt;
     }
-    const budget: SubEmitterBudget = {
-      remaining: SUB_EMITTER_SPAWN_BUDGET,
-    };
-    this.updateInternal(dt, budget, 0);
+    const moveDx = this.mesh.position.x - startX;
+    const moveDy = this.mesh.position.y - startY;
+    this.lastEmitterX = this.mesh.position.x;
+    this.lastEmitterY = this.mesh.position.y;
+    if (moveDx !== 0 || moveDy !== 0) {
+      this.applyEmitterMotion(moveDx, moveDy);
+    }
+    // P2：离屏剔除（无 viewport 信息的无头回归按可见处理）
+    const effCull = this.effectiveCullingMode();
+    if (effCull !== 3) {
+      if (!this.isVisible()) {
+        if (effCull === 1) {
+          this.catchupAcc = Math.min(
+            CATCHUP_MAX_SEC,
+            this.catchupAcc + rawDelta
+          );
+        } else {
+          this.catchupAcc = 0;
+        }
+        this.cullingPaused = true;
+        return;
+      }
+      this.cullingPaused = false;
+    } else {
+      this.cullingPaused = false;
+      this.catchupAcc = 0;
+    }
+    if (effCull === 1 && this.catchupAcc > 0) {
+      // PauseAndCatchup：补算离屏欠账（分 ≤1/3s 步，避免单步超大 dt 破坏积分）
+      let backlog = this.catchupAcc;
+      this.catchupAcc = 0;
+      while (backlog > 1e-9) {
+        const chunk = Math.min(backlog, 1 / 3);
+        this.runStepWithBudget(chunk, 0, 0);
+        backlog -= chunk;
+      }
+    }
+    this.runStepWithBudget(dt, moveDx, moveDy);
   };
 
   /* ── 几何体刷新 ─────────────────────────────────────────────────────── */
 
   /**
-   * P1：写入一条丝带的全部三角形（活粒子与 detached 轨迹共用）。
+   * P1/P2：写入一条丝带的全部三角形（活粒子与 detached 轨迹共用）。
    *
    * 折线 = `[头端点, ...trail 点（新→旧）]`；每段 2 个三角形 / 6 个独立顶点。
    * `hAge` = 头端点的归一化寿命（活粒子恒 0；detached 头端按移除后经过的时间淡出）。
    * 颜色/宽度由调用方给出（活粒子取当前帧；detached 取冻结值）；材质 tiling/offset
-   * 只在 P1 新 UV 模式（Tile / DistributePerSegment）消费，旧 textureMode=0 路径保持
-   * 逐位不变（不乘 `_Texture_ST`，与旧实现一致）。
+   * 在 Tile/DistributePerSegment/RepeatPerSegment/Static 模式消费，旧 textureMode=0
+   * 路径保持逐位不变（不乘 `_Texture_ST`，与旧实现一致）。2026-12-21 P2 起
+   * `colorOverTrail` / `colorOverLifetime` 的 RGB 梯度与 TwoGradients min 侧也在
+   * 此处逐顶点乘进 `aStartCol.a` / `aAlpha`。
    */
   private appendTrailRibbon(
     pos: Float32Array,
@@ -5101,7 +5964,7 @@ export class ParticleAnimator {
     hx: number,
     hy: number,
     hAge: number,
-    trail: Array<{ x: number; y: number; t: number }>,
+    trail: Array<{ x: number; y: number; t: number; u?: number }>,
     head: number,
     count: number,
     hw: number,
@@ -5110,17 +5973,62 @@ export class ParticleAnimator {
     cb: number,
     ca: number,
     baseA: number,
-    rdw: number
+    rdw: number,
+    headU = 0,
+    cmix = 0
   ): number {
     const cap = this.trailMaxPts;
     const m = count;
     const mode = this.trailTextureMode;
+    /**
+     * 逐粒子 trail 颜色混合系数（TwoGradients/TwoColors）。旧 config 没有
+     * ColorKeys/AlphaMin/Mix 时全部走原路径（乘 1、alphaAt 无 min），逐位不变。
+     */
+    const mixVal = Math.max(0, Math.min(1, cmix));
+    const mixC = this.trailTrailMix ? mixVal : 0;
+    const trailMinA = this.trailTrailMix
+      ? this.trailTrailAlphaMin || undefined
+      : undefined;
+    const lifeMinA = this.trailLifeMix
+      ? this.trailLifeAlphaMin || undefined
+      : undefined;
+    // mode 2 (TwoColors) picks whole min/max side per trail; mode 3 lerps.
+    const aMixTrail = this.trailTrailMode === 2 ? (mixC < 0.5 ? 1 : 0) : mixC;
+    const aMixLife = this.trailLifeMode === 2 ? (mixC < 0.5 ? 1 : 0) : mixC;
+    const trailCol = (t: number): [number, number, number] =>
+      trailRgbAt(
+        this.trailTrailColorKeys,
+        this.trailTrailMix ? this.trailTrailColorKeysMin : null,
+        this.trailTrailMode,
+        mixC,
+        t
+      );
+    const lifeCol = (t: number): [number, number, number] =>
+      trailRgbAt(
+        this.trailLifeColorKeys,
+        this.trailLifeMix ? this.trailLifeColorKeysMin : null,
+        this.trailLifeMode,
+        mixC,
+        t
+      );
     let prevX = hx;
     let prevY = hy;
     let prevA =
-      baseA * alphaAt(this.trailTrailA, 0) * alphaAt(this.trailLifeA, hAge);
+      baseA *
+      alphaAt(this.trailTrailA, 0, trailMinA, aMixTrail) *
+      alphaAt(this.trailLifeA, hAge, lifeMinA, aMixLife);
+    let prevCr = cr;
+    let prevCg = cg;
+    let prevCb = cb;
+    const c0T = trailCol(0);
+    const c0L = lifeCol(hAge);
+    prevCr = cr * c0T[0] * c0L[0];
+    prevCg = cg * c0T[1] * c0L[1];
+    prevCb = cb * c0T[2] * c0L[2];
     /** Tile 模式沿丝带累计的已走距离（世界单位，头部 = 0） */
     let dist = 0;
+    /** Static 模式头端 UV（负累计行程 × 材质 ST） */
+    let prevU = headU * this.texScaleX + this.texOffX;
     for (let k = 0; k < m; k++) {
       // 逻辑顺序：k = 0 最新 … m−1 最旧（环形缓冲逻辑下标 m−1−k）
       const q = trail[(head + m - 1 - k) % cap];
@@ -5141,8 +6049,13 @@ export class ParticleAnimator {
       );
       const curA =
         baseA *
-        alphaAt(this.trailTrailA, tPos) *
-        alphaAt(this.trailLifeA, tAge);
+        alphaAt(this.trailTrailA, tPos, trailMinA, aMixTrail) *
+        alphaAt(this.trailLifeA, tAge, lifeMinA, aMixLife);
+      const cT = trailCol(tPos);
+      const cL = lifeCol(tAge);
+      const curCr = cr * cT[0] * cL[0];
+      const curCg = cg * cT[1] * cL[1];
+      const curCb = cb * cT[2] * cL[2];
       let uA: number;
       let uB: number;
       if (mode === 1) {
@@ -5154,12 +6067,21 @@ export class ParticleAnimator {
         /** DistributePerSegment（Unity 枚举 2）：整条铺一次，顶点视为等距 */
         uA = (k / m) * this.texScaleX + this.texOffX;
         uB = ((k + 1) / m) * this.texScaleX + this.texOffX;
+      } else if (mode === 3) {
+        /** RepeatPerSegment（Unity 枚举 3）：每段 u 递增 1（再乘材质 ST） */
+        uA = k * this.texScaleX + this.texOffX;
+        uB = (k + 1) * this.texScaleX + this.texOffX;
+      } else if (mode === 4) {
+        /** Static（Unity 枚举 4）：点 UV 记录时冻结（负累计行程） */
+        uA = prevU;
+        const qU = (q.u ?? 0) * this.texScaleX + this.texOffX;
+        uB = qU;
+        prevU = qU;
       } else if (this.trailStretch) {
         /** 旧 textureMode=0 Stretch：保持旧实现（按段均分，不乘材质 ST） */
         uA = k / m;
         uB = (k + 1) / m;
       } else {
-        /** 未实现枚举（3 RepeatPerSegment / 4 Static）：保持旧非 0 回退 */
         uA = 0;
         uB = 1;
       }
@@ -5183,9 +6105,9 @@ export class ParticleAnimator {
         uA,
         0,
         prevA,
-        cr,
-        cg,
-        cb,
+        prevCr,
+        prevCg,
+        prevCb,
         ca,
         rds,
         rdw
@@ -5202,9 +6124,9 @@ export class ParticleAnimator {
         uA,
         1,
         prevA,
-        cr,
-        cg,
-        cb,
+        prevCr,
+        prevCg,
+        prevCb,
         ca,
         rds,
         rdw
@@ -5221,9 +6143,9 @@ export class ParticleAnimator {
         uB,
         1,
         curA,
-        cr,
-        cg,
-        cb,
+        curCr,
+        curCg,
+        curCb,
         ca,
         rds,
         rdw
@@ -5240,9 +6162,9 @@ export class ParticleAnimator {
         uA,
         0,
         prevA,
-        cr,
-        cg,
-        cb,
+        prevCr,
+        prevCg,
+        prevCb,
         ca,
         rds,
         rdw
@@ -5259,9 +6181,9 @@ export class ParticleAnimator {
         uB,
         1,
         curA,
-        cr,
-        cg,
-        cb,
+        curCr,
+        curCg,
+        curCb,
         ca,
         rds,
         rdw
@@ -5278,9 +6200,9 @@ export class ParticleAnimator {
         uB,
         0,
         curA,
-        cr,
-        cg,
-        cb,
+        curCr,
+        curCg,
+        curCb,
         ca,
         rds,
         rdw
@@ -5288,6 +6210,9 @@ export class ParticleAnimator {
       prevX = q.x;
       prevY = q.y;
       prevA = curA;
+      prevCr = curCr;
+      prevCg = curCg;
+      prevCb = curCb;
     }
     return n;
   }
@@ -5447,8 +6372,84 @@ export class ParticleAnimator {
         ? cm!.colorKeysMin
         : undefined;
 
+    /**
+     * P2 `renderer.sortMode`：只改变**绘制顺序**（不重排 this.particles，模拟顺序
+     * 不变）。本引擎顶点按追加顺序绘制（后画者盖前画者）⇒ 按 Unity 官方语义
+     * *"closer to the Camera on top of those that are further away"*，Distance/Depth
+     * 先追加远的、后追加近的；OldestInFront 先追加年轻的、最后追加最老的。
+     */
+    let drawOrder: number[] | null = null;
+    if (this.sortMode !== 0 && this.particles.length > 1) {
+      const cnt = this.particles.length;
+      const order: number[] = new Array(cnt);
+      for (let i = 0; i < cnt; i++) order[i] = i;
+      const cam = Scene.camera;
+      let camX = 0;
+      let camY = 0;
+      let camZ = 0;
+      let fwdX = 0;
+      let fwdY = 0;
+      let fwdZ = -1;
+      if (cam) {
+        cam.updateMatrixWorld();
+        camX = cam.position.x;
+        camY = cam.position.y;
+        camZ = cam.position.z;
+        const e = cam.matrixWorld.elements;
+        // camera +Z column points backwards from view direction
+        fwdX = -e[8];
+        fwdY = -e[9];
+        fwdZ = -e[10];
+        const fl = Math.hypot(fwdX, fwdY, fwdZ) || 1;
+        fwdX /= fl;
+        fwdY /= fl;
+        fwdZ /= fl;
+      }
+      const mx = this.mesh.position.x;
+      const my = this.mesh.position.y;
+      const mz = this.mesh.position.z;
+      const mode = this.sortMode;
+      const distOf = (idx: number): number => {
+        const p = this.particles[idx];
+        const wx = mx + p.x;
+        const wy = my + p.y;
+        const wz = mz + p.z;
+        return Math.hypot(wx - camX, wy - camY, wz - camZ);
+      };
+      const depthOf = (idx: number): number => {
+        const p = this.particles[idx];
+        const wx = mx + p.x;
+        const wy = my + p.y;
+        const wz = mz + p.z;
+        return (wx - camX) * fwdX + (wy - camY) * fwdY + (wz - camZ) * fwdZ;
+      };
+      order.sort((ia, ib) => {
+        let cmp = 0;
+        if (mode === 2) {
+          // OldestInFront: oldest appended last (drawn in front)
+          cmp = this.particles[ia].age - this.particles[ib].age;
+        } else if (mode === 3) {
+          // YoungestInFront: youngest appended last
+          cmp = this.particles[ib].age - this.particles[ia].age;
+        } else if (mode === 1) {
+          // Distance: far first, near last (near on top)
+          cmp = distOf(ib) - distOf(ia);
+        } else if (mode === 5) {
+          cmp = distOf(ia) - distOf(ib);
+        } else if (mode === 4) {
+          // Depth: farther along camera forward first
+          cmp = depthOf(ib) - depthOf(ia);
+        } else if (mode === 6) {
+          cmp = depthOf(ia) - depthOf(ib);
+        }
+        return cmp !== 0 ? cmp : ia - ib;
+      });
+      drawOrder = order;
+    }
     let n = 0;
-    for (let i = 0; i < this.particles.length; i++) {
+    const drawCount = this.particles.length;
+    for (let oi = 0; oi < drawCount; oi++) {
+      const i = drawOrder ? drawOrder[oi] : oi;
       const p = this.particles[i];
       // 本帧默认"未参与渲染"（见 Particle.uvFrame）；uv 段会写回真实帧号。
       // ★ 放在这里而不是 uv 段里：下面两个 `continue`（尺寸/alpha 过小）会跳过 uv 段，
@@ -5700,7 +6701,9 @@ export class ParticleAnimator {
           tB,
           tA,
           tBaseA,
-          rdWeight
+          rdWeight,
+          -p.trailDist,
+          mixFor(p.vmix, MIX_TRAIL_COLOR)
         );
         continue; // 丝带粒子不再画 quad
       }
@@ -6133,7 +7136,9 @@ export class ParticleAnimator {
           d.cb,
           d.ca,
           d.baseA,
-          d.rdw
+          d.rdw,
+          d.headU,
+          d.cmix
         );
       }
     }
@@ -6233,6 +7238,10 @@ export class ParticleAnimator {
       ringBufferMode: this.ringMode,
       simulationSpace: this.simWorld ? 'world' : 'local',
       cullingMode: this.cullingMode,
+      cullingPaused: this.cullingPaused,
+      catchupSec: this.catchupAcc,
+      sortMode: this.sortMode,
+      trailTextureMode: this.trailTextureMode,
       vertices: this.geometry.drawRange.count,
       /** `_Texture` 的 UV 平移（见 getUvOffset） */
       uvOffset: this.getUvOffset(),
@@ -6335,6 +7344,13 @@ export class ParticleAnimator {
     this.systemTime = 0;
     this.groupAngle = 0;
     this.emitAcc = 0;
+    this.emitDistAcc = 0;
+    this.catchupAcc = 0;
+    this.cullingPaused = false;
+    this.emitterMotionDx = 0;
+    this.emitterMotionDy = 0;
+    this.lastEmitterX = this.mesh.position.x;
+    this.lastEmitterY = this.mesh.position.y;
     this.burstFired = {};
     this.emittedInBatch = 0;
     this.batchCount = 1;
@@ -6388,6 +7404,13 @@ export class ParticleAnimator {
     this.systemTime = 0;
     this.groupAngle = 0;
     this.emitAcc = 0;
+    this.emitDistAcc = 0;
+    this.catchupAcc = 0;
+    this.cullingPaused = false;
+    this.emitterMotionDx = 0;
+    this.emitterMotionDy = 0;
+    this.lastEmitterX = this.mesh.position.x;
+    this.lastEmitterY = this.mesh.position.y;
     this.burstFired = {};
     this.emittedInBatch = 0;
     this.batchCount = 1;
