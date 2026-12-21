@@ -1806,6 +1806,9 @@ export type SubtitleConfig = {
    *   故实测值分解为 `charAnchor(0.7753,0.176)` + `gameOffset(-389.6,+8.6)`
    *   （分母 = **解包画幅 1700×750**，不是 UI 的 CanvasScaler ref 1334×750）。
    *   换算公式见 `voiceBubble.ts` 的 `resolveAnchor`（结果=固定视口百分比）。
+   *   ⚠️ **自由取景（关闭自适应 `fitAdaptive:false`）下无法应用**：游戏位置绑定设计画布
+   *   内的角色锚点，自由取景平移/缩放后投影不可靠 ⇒ 运行时降级回退为底部字幕条
+   *   （`u=0.5, v=1-bottomMargin`），设置面板会显示提示。`bottom` / `custom` 不受影响。
    * - `"bottom"`：底部居中（u=0.5、底边 v=0.90，= 代码缺省口径）。
    * - `"custom"`：沿用 `anchorU` / `anchorV`（改动前的行为，本包旧值 0.42/0.90 即"底部偏左"）。
    *

@@ -71,7 +71,7 @@
  */
 
 import { DialogueEntry, SubtitleConfig } from './config.type';
-import { designPointToViewport, DesignFit } from './touchZones';
+import { DesignFit } from './touchZones';
 
 const CONTAINER_ID = 'spine-voice-bubble';
 
@@ -179,6 +179,14 @@ const DEFAULT_CHAR_ANCHOR = { u: 0.7753, v: 0.176 };
  * - `bottom`：底部居中（底边距底 10% ⇒ anchorV=0.9）；
  * - `custom` / 未知值：`anchorU` / `anchorV`（改动前的行为）。
  *
+ * ## 自由取景下的降级（2026-12-21）
+ *
+ * `fit.viewRect` 存在（关闭自适应、按最大画幅自由取景）时，`game` 预设**无法应用**：
+ * 游戏位置绑定的是设计画布里的角色锚点，自由取景平移/缩放后投影不可靠
+ * （且和底部字幕条 / 自由定位的屏幕百分比语义不同）。这里直接**降级回退为底部
+ * 字幕条**（`u=0.5, v=1-bottomMargin`），并在设置面板标注，避免气泡跑到错误位置。
+ * `bottom` / `custom` 本身是视口百分比，不受自由取景影响，保持原值。
+ *
  * 独立导出：验证脚本直接调它对账，不必从 DOM 反推。
  */
 export const resolveAnchor = (
@@ -191,24 +199,19 @@ export const resolveAnchor = (
     charAnchor: { u: number; v: number };
   },
   /**
-   * 取景信息（可选）。缺省 / 自适应模式没有 `viewRect` ⇒ 逐位保持旧口径
-   * （charAnchor+gameOffset 换算成**固定视口百分比**）。
-   * 自由取景（关闭自适应）时 `index.ts` 传入带 `viewRect` 的 `DesignFit` ⇒
-   * 角色锚点按设计画布像素投影到**同一套可见范围**（与热区/所有图层对齐）。
+   * 取景信息（可选）。缺省 / 自适应模式没有 `viewRect` ⇒ 逐位保持旧口径。
+   * 自由取景（关闭自适应）时 `index.ts` 传入带 `viewRect` 的 `DesignFit`；
+   * 此时 `game` 预设降级为底部字幕条（见上方说明）。
    */
   fit?: DesignFit
 ): { u: number; v: number } => {
   if (style.position === 'game') {
+    if (fit && fit.viewRect) {
+      // 自由取景：游戏位置无法应用 ⇒ 降级回退为底部字幕条
+      return { u: 0.5, v: 1 - style.bottomMargin };
+    }
     const vFromBottom = style.charAnchor.v + style.gameOffset.y / GAME_CANVAS.h;
     const uDesignFrac = style.charAnchor.u + style.gameOffset.x / GAME_CANVAS.w;
-    if (fit && fit.viewRect) {
-      const p = designPointToViewport(
-        uDesignFrac * fit.designW,
-        (1 - vFromBottom) * fit.designH,
-        fit
-      );
-      return { u: p.u, v: p.v };
-    }
     return {
       u: uDesignFrac,
       v: 1 - vFromBottom,
@@ -320,7 +323,7 @@ export const createVoiceBubble = (
   cfg?: SubtitleConfig,
   /**
    * 可选取景提供者：自由取景（关闭自适应）时返回带 `viewRect` 的 `DesignFit`，
-   * 让 `position:'game'` 的字幕锚点跟随同一套取景投影（见 `resolveAnchor`）。
+   * `position:'game'` 在自由取景下会降级为底部字幕条（见 `resolveAnchor`）。
    * 缺省/返回 undefined ⇒ 保持旧行为（固定视口百分比）。
    */
   opts?: { getAnchorFit?: () => DesignFit | undefined }
@@ -687,10 +690,17 @@ export const createVoiceBubble = (
     // ── 位置（百分比 → 任何窗口比例下都稳定） ──
     // 预设换算放 resize 里（而不是构造时算死）：坐标是百分比，窗口比例变化不影响
     // 归一化值，但集中在这里与其它几何量同源、好排查。
-    const anchor = resolveAnchor(
-      style,
-      opts && opts.getAnchorFit ? opts.getAnchorFit() : undefined
-    );
+    const anchorFit =
+      opts && opts.getAnchorFit ? opts.getAnchorFit() : undefined;
+    const anchor = resolveAnchor(style, anchorFit);
+    /**
+     * 自由取景下 `game` 降级为底部字幕条 ⇒ 对齐/宽度上限也按 `bottom` 处理，
+     * 否则会出现"位置回了底部、文本仍靠左 + 用 game 的窄折行阈值"的半降级外观。
+     */
+    const effectivePosition =
+      style.position === 'game' && anchorFit && anchorFit.viewRect
+        ? 'bottom'
+        : style.position;
     frame.style.left = anchor.u * 100 + '%';
     frame.style.bottom = (1 - anchor.v) * 100 + '%';
     frame.style.transform = 'translateX(-50%)';
@@ -794,9 +804,9 @@ export const createVoiceBubble = (
     text.style.lineHeight = String(style.lineSpacing);
     // ★ 上下 + 左右都给 padding：早期只给左右、上下写死 0 ⇒ 多行文本贴边。
     text.style.padding = style.paddingY * s + 'px ' + style.paddingX * s + 'px';
-    // 水平对齐：bottom（字幕条）强制居中，其余按 textAlign
+    // 水平对齐：bottom（字幕条，含自由取景下 game 的降级）强制居中，其余按 textAlign
     text.style.textAlign =
-      style.position === 'bottom' ? 'center' : style.textAlign;
+      effectivePosition === 'bottom' ? 'center' : style.textAlign;
 
     // ── 气泡宽度模式 ──
     /**
@@ -810,7 +820,7 @@ export const createVoiceBubble = (
      *   会把长文折成窄高列 —— 字幕条要的正是"长文先尽量排长、再折行"）。
      * - `game` / `custom`：上限 = 换行阈值 maxByWrap（上方已设，无需再动）。
      */
-    if (style.position === 'bottom') {
+    if (effectivePosition === 'bottom') {
       frame.style.maxWidth =
         Math.min(style.bottomWidthRatio * window.innerWidth, hardCap) + 'px';
     }

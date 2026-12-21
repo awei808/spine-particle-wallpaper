@@ -672,8 +672,9 @@ const main = async () => {
       designH: dh,
     };
     /**
-     * 自由取景（关闭自适应）时把 `calc()` 算出的**当前可见范围**交给热区/字幕锚点：
-     * 两者都按同一个 `viewRect` 线性投影（与相机渲染同一套 `computeFitView`）。
+     * 自由取景（关闭自适应）时把 `calc()` 算出的**当前可见范围**交给热区，
+     * 并交给字幕锚点做降级判断（`position:'game'` 在自由取景下无法应用，
+     * 回退为底部字幕条，见 `voiceBubble.resolveAnchor`）。
      * 自适应模式不传 `viewRect` ⇒ 保持旧的 `halfH/halfHD` 公式逐位不变。
      */
     if (v.freeFrame) {
@@ -789,8 +790,8 @@ const main = async () => {
   /** 气泡实例；未启用（`enabled:false`）或没配底图时为 `null` ⇒ 只播动作、不出字幕 */
   const voiceBubble: VoiceBubble | null = createVoiceBubble(subtitleCfg, {
     /**
-     * 字幕锚点与热区共用 `designFitOf()` 的同一套取景投影（自由取景时带 `viewRect`；
-     * 自适应模式无 `viewRect` ⇒ 旧行为不变）。
+     * 字幕锚点与热区共用 `designFitOf()`（自由取景时带 `viewRect`）：
+     * 自由取景下 `game` 预设降级为底部字幕条；自适应模式无 `viewRect` ⇒ 旧行为不变。
      */
     getAnchorFit: () => designFitOf(),
   });

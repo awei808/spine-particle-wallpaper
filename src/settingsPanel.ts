@@ -1824,10 +1824,30 @@ export const createSettingsPanel = (
   addRow(
     '字幕位置',
     selPos.el,
-    '游戏位置=角色旁固定点；底部字幕条=底部居中宽条；自由定位=用下方滑块调坐标',
+    '游戏位置=角色旁固定点（自由取景下不可用，会回退为底部字幕条）；底部字幕条=底部居中宽条；自由定位=用下方滑块调坐标',
     pages.subtitle,
     true
   );
+  /**
+   * 自由取景（关闭自适应）下「游戏位置」不可用 ⇒ 在面板里明确标注，
+   * 运行时 `voiceBubble.resolveAnchor` 同步降级为底部字幕条。
+   */
+  const posNote = createEl(
+    'div',
+    'font-size:' +
+      fpx(11) +
+      ';line-height:1.45;color:#f0c36d;margin:' +
+      uiPx(0) +
+      ' 0 ' +
+      uiPx(6) +
+      ' ' +
+      uiPx(2),
+    pages.subtitle
+  );
+  posNote.id = 'wb-set-subtitle-pos-note';
+  posNote.textContent =
+    '当前为自由取景：「游戏位置」无法应用，字幕将自动回退为底部字幕条。';
+  posNote.style.display = 'none';
 
   /* 自由定位锚点（仅自由定位时显示） */
   const anchorWrap = createEl('div', 'padding:0', pages.subtitle);
@@ -3941,6 +3961,8 @@ export const createSettingsPanel = (
     slAnchorV.value = String(Math.round(draft.subtitleAnchorV * 100));
     anchorWrap.style.display =
       draft.subtitlePosition === 'custom' ? 'block' : 'none';
+    posNote.style.display =
+      !draft.fitAdaptive && draft.subtitlePosition === 'game' ? '' : 'none';
     cbMuteAll.checked = draft.muteAll;
     // 总闸打开 ⇒ 下面两项置灰（值仍保留，只是被压住）
     [cbBgm, cbVoice].forEach((t) => {
@@ -4123,6 +4145,8 @@ export const createSettingsPanel = (
     }
     anchorWrap.style.display =
       draft.subtitlePosition === 'custom' ? 'block' : 'none';
+    posNote.style.display =
+      !draft.fitAdaptive && draft.subtitlePosition === 'game' ? '' : 'none';
     // 「自由定位」会多出两根滑块（+133 设计px）⇒ 立刻重算自适应缩放
     relayoutPanel();
   });

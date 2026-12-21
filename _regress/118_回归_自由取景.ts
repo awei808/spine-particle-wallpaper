@@ -12,7 +12,8 @@
 //      - 真实 S9 config：所有 texture/video 覆盖层盖住实际展示区（无露黑）
 //      - 自定义 frameRect（平移/缩放/越界）同样无变形/无露黑、越界被夹回最大画幅
 //   C. 对齐：designRectToViewport / designPointToViewport / normalizeZones（热区）与
-//      resolveAnchor（字幕锚点）在同一 viewRect 下投影一致；并与相机世界投影同解
+//      resolveAnchor（字幕锚点）在同一 viewRect 下投影一致；字幕「游戏位置」在自由取景下
+//      无法应用 ⇒ 降级为底部字幕条（bottom / custom 仍为视口百分比）；并与相机世界投影同解
 //      designFrame.rectAtZ（原始设计画幅）vs visibleRectAtZ（当前可见范围）区分开
 //   D. 持久化：settingsStore 覆盖层读写 / applyOverrides / readView / sameView / 恢复默认
 //   E. 面板：关闭自适应开关、最大画幅缩略图、缩放/平移/最大取景按钮、比例锁定、恢复默认取景（DOM 桩）
@@ -782,7 +783,7 @@ console.log('\n── C. 热区 / 字幕锚点 / 相机 / designFrame 对齐 ─
     );
   }
 
-  /** 字幕锚点：position:'game' 在自由取景下按同一 designPoint 投影；旧调用不变 */
+  /** 字幕锚点：position:'game' 在自由取景下无法应用 ⇒ 降级为底部字幕条；旧调用不变 */
   {
     const style = {
       position: 'game' as const,
@@ -799,16 +800,13 @@ console.log('\n── C. 热区 / 字幕锚点 / 相机 / designFrame 对齐 ─
       'C8 无 fit 的字幕锚点保持旧口径（固定视口百分比）'
     );
     const got = resolveAnchor(style, fit);
-    const designX = (0.7753 - 389.6 / 1700) * W;
-    const designY = (1 - (0.176 + 8.6 / 750)) * H;
-    const want = designPointToViewport(designX, designY, fit);
-    const cam = projectDesignViaCamera(v, designX, designY);
+    const bottom = resolveAnchor({ ...style, position: 'bottom' }, fit);
     check(
-      near(got.u, want.u, 1e-12) &&
-        near(got.v, want.v, 1e-12) &&
-        near(got.u, cam.u, 1e-9) &&
-        near(got.v, cam.v, 1e-9),
-      'C9 自由取景字幕锚点 = 同一设计点经同一 viewRect / 相机投影',
+      near(got.u, 0.5, 0) &&
+        near(got.v, 1 - style.bottomMargin, 0) &&
+        near(got.u, bottom.u, 0) &&
+        near(got.v, bottom.v, 0),
+      'C9 自由取景字幕「游戏位置」不可用 ⇒ 降级回退为底部字幕条',
       'anchor=' + JSON.stringify(got)
     );
     const customBottom = resolveAnchor({ ...style, position: 'bottom' }, fit);
@@ -820,7 +818,7 @@ console.log('\n── C. 热区 / 字幕锚点 / 相机 / designFrame 对齐 ─
         near(custom.v, style.anchorV, 0),
       'C10 bottom / custom 锚点不属于设计画布投影，保持原值'
     );
-    /** 换一个取景 ⇒ 锚点跟随同一设计点移动 */
+    /** 换一个取景 ⇒ 自由取景下的 game 仍稳定回退为底部字幕条（不随平移/缩放漂移） */
     const v2 = fitFree(1920, 1080, 'cover', {
       x: 500,
       y: 200,
@@ -829,12 +827,12 @@ console.log('\n── C. 热区 / 字幕锚点 / 相机 / designFrame 对齐 ─
     });
     const fit2: DesignFit = { ...fit, viewRect: v2.viewRect };
     const got2 = resolveAnchor(style, fit2);
-    const want2 = designPointToViewport(designX, designY, fit2);
     check(
-      near(got2.u, want2.u, 1e-12) &&
-        near(got2.v, want2.v, 1e-12) &&
-        (Math.abs(got2.u - got.u) > 1e-3 || Math.abs(got2.v - got.v) > 1e-3),
-      'C11 换自定义取景后字幕锚点随同一设计点移动',
+      near(got2.u, 0.5, 0) &&
+        near(got2.v, 1 - style.bottomMargin, 0) &&
+        near(got2.u, got.u, 0) &&
+        near(got2.v, got.v, 0),
+      'C11 换自定义取景后字幕 game 降级锚点不变（始终居中底部字幕条）',
       'p1=' + JSON.stringify(got) + ' p2=' + JSON.stringify(got2)
     );
   }
@@ -1126,6 +1124,25 @@ console.log('\n── E. 设置面板 DOM（DOM 桩） ──');
     'E2 关闭自适应：显示最大画幅预览 map（缩略图 + 蓝框）+ 隐藏对齐基准',
     thumb ? String(thumb.getAttribute('src')) : 'no-thumb'
   );
+
+  /** 自由取景下字幕「游戏位置」不可用 ⇒ 面板标注 + 切回自由定位时隐藏 */
+  {
+    const posSeg = byId('wb-set-subtitle-position');
+    const posNote = byId('wb-set-subtitle-pos-note');
+    click(findOpt(posSeg, 'game'));
+    check(
+      !!posNote &&
+        posNote.style.display !== 'none' &&
+        String(posNote.textContent ?? '').indexOf('回退') >= 0,
+      'E2b 自由取景 + 游戏位置：面板标注会回退为底部字幕条',
+      posNote ? String(posNote.textContent) : 'missing-note'
+    );
+    click(findOpt(posSeg, 'custom'));
+    check(
+      !!posNote && posNote.style.display === 'none',
+      'E2c 切回自由定位：回退标注隐藏'
+    );
+  }
 
   /** 放大一档（scale 0.8）⇒ 蓝框/读数更新，比例锁定为 16:9，保存后草稿矩形落盘 */
   click(byId('wb-set-frame-zoom-in'));
