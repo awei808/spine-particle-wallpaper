@@ -3,8 +3,8 @@
  *
  * ## 本轮钉的是什么（`docs/TODO.md` §1.5 / `docs/design/RESEARCH_粒子系统复刻参考.md` §4.16）
  *
- * P5 拆了三段，**本轮只做 P5-a**：把 config 结构定死、写成类型与校验器、留档；
- * **引擎还没消费这两个字段**（P5-b 才接线：出生/死亡事件出口 + 继承注入 + 实例池）。
+ * P5-a 把 config 结构定死、写成类型与校验器；P5-b（2026-12-21）已在
+ * `ParticleAnimator` / `index.ts` 接线上出生/死亡事件、继承注入与实例池。
  *
  * 于是本脚本钉的是"**结构的契约**"，不是渲染行为：
  *
@@ -17,9 +17,12 @@
  *      `z.mismatch` / `emission.notBurstOnly` / `subOnly.unreferenced` / `cycle`；
  *   ⑤ **缺省值**：`trigger` 缺省 `birth`、`inherit` 缺省 `[]`、`probability` 缺省 `1`、
  *      `instances` 缺省 `4`（= Unity 模板/本项目口径）；
- *   ⑥ **接线状态（2026-12-18，#25）**：`index.ts` 在装配期调用 `validateSubEmitters(configs)`，
- *      把配置错误打到控制台；`dist/bundle.js` 里应**包含**校验器字符串（证明已进产物）。
- *      引擎仍不消费 `subEmitters` / `subOnly` 字段（P5-b 才接线）。
+ *   ⑥ **接线状态（2026-12-18，#25；2026-12-21 起 P5-b）**：`index.ts` 在装配期调用
+ *      `validateSubEmitters(configs)` 与 `resolveSubEmitterBindings(configs)`，
+ *      把配置错误打到控制台并把可用绑定交给运行时；`dist/bundle.js` 里应包含校验器字符串。
+ *   ⑧ **运行时绑定解析（2026-12-21）**：`resolveSubEmitterBindings()` 返回可用绑定的
+ *      `{ parent, index, binding, target }`：保留原始 binding 字段；剔除 error 档与
+ *      **会闭合环的边**（校验器对环仍是 warn 策略，运行时不得递归）；warn 档非环绑定保留。
  *
  * ⚠️ 校验器是**纯函数、不依赖 three.js**（`src/subEmitterConfig.ts`）；本脚本直接 import 它，
  *   与 69 号"直接 import `src/dialogue` 的纯函数"同一路数。
@@ -57,6 +60,7 @@ NodeModule._resolveFilename = function (
 const {
   validateSubEmitters,
   effectiveSubEmitterTargets,
+  resolveSubEmitterBindings,
   MAX_INSTANCES,
 }: any = require(path.join(ROOT, 'src', 'subEmitterConfig'));
 
@@ -470,6 +474,247 @@ function main() {
   } else {
     console.log('   （dist/bundle.js 不存在 ⇒ 跳过；先 npm run build）');
   }
+
+  /* ── ⑧ 运行时绑定解析：resolveSubEmitterBindings ── */
+  console.log('');
+  console.log(
+    '[8] resolveSubEmitterBindings：解析目标、剔除 error、剔除闭合环的边'
+  );
+
+  const BIND = {
+    target: 'spark',
+    trigger: 'death',
+    inherit: ['size', 'color'],
+    probability: 0.5,
+    instances: 8,
+    instanceMaxNum: 12,
+  };
+  const VALID = CFG([
+    P('glow', { subEmitters: [BIND] }),
+    P('spark', { subOnly: true }),
+  ]);
+  const validW = validateSubEmitters(VALID);
+  const validR = resolveSubEmitterBindings(VALID);
+  chk(
+    '合法绑定 ⇒ 解析出 1 条且校验零警告',
+    validW.length === 0 && validR.length === 1,
+    `warnings=${validW.length} resolved=${validR.length}`
+  );
+  const vb = validR[0];
+  chk(
+    '解析条目保留 parent / index / target（指向目标 ParticleMeshConfig）',
+    vb &&
+      vb.parent === VALID.meshes[0] &&
+      vb.index === 0 &&
+      vb.target === VALID.meshes[1],
+    vb
+      ? `parent=${vb.parent.name} index=${vb.index} target=${vb.target.name}`
+      : 'missing'
+  );
+  chk(
+    '解析条目保留 binding 原对象与全部字段（trigger/inherit/probability/instances/instanceMaxNum）',
+    vb &&
+      vb.binding === BIND &&
+      vb.binding.trigger === 'death' &&
+      Array.isArray(vb.binding.inherit) &&
+      vb.binding.inherit.join(',') === 'size,color' &&
+      vb.binding.probability === 0.5 &&
+      vb.binding.instances === 8 &&
+      vb.binding.instanceMaxNum === 12
+  );
+
+  const MINB = { target: 'spark' };
+  const MIN = CFG([
+    P('glow', { subEmitters: [MINB] }),
+    P('spark', { subOnly: true }),
+  ]);
+  const minR = resolveSubEmitterBindings(MIN);
+  chk(
+    '缺省绑定保留原对象：不注入 trigger/inherit 等缺省字段',
+    minR.length === 1 &&
+      minR[0].binding === MINB &&
+      Object.keys(minR[0].binding).length === 1 &&
+      minR[0].binding.trigger === undefined &&
+      minR[0].binding.inherit === undefined
+  );
+
+  /* 缺失 / 不存在 / 非 particle 同名 / 自引用目标 ⇒ 全部剔除 */
+  const BADT = CFG([
+    P('glow', {
+      subEmitters: [
+        { target: 'good' },
+        { target: '' },
+        { target: 'nope' },
+        { target: 'tex' },
+        { target: 'glow' },
+      ],
+    }),
+    P('good', { subOnly: true }),
+    { type: 'texture', name: 'tex' },
+  ]);
+  const badtW = validateSubEmitters(BADT);
+  const badtR = resolveSubEmitterBindings(BADT);
+  chk(
+    '缺失 / 不存在 / 非 particle / 自引用目标被剔除，只留合法绑定 good',
+    badtR.length === 1 &&
+      badtR[0].index === 0 &&
+      badtR[0].binding.target === 'good' &&
+      badtR[0].target === BADT.meshes[1] &&
+      pick(badtW, 'target.missing').length === 1 &&
+      pick(badtW, 'target.notFound').length === 2 &&
+      pick(badtW, 'target.selfRef').length === 1,
+    badtR.map((r: any) => `${r.parent.name}->${r.binding.target}`).join(',')
+  );
+
+  /* collision / trigger 两档未实现 ⇒ error ⇒ 剔除 */
+  const COLL = CFG([
+    P('glow', {
+      subEmitters: [
+        { target: 'spark', trigger: 'birth' },
+        { target: 'spark', trigger: 'collision' },
+        { target: 'spark', trigger: 'trigger' },
+      ],
+    }),
+    P('spark', { subOnly: true }),
+  ]);
+  const collW = validateSubEmitters(COLL);
+  const collR = resolveSubEmitterBindings(COLL);
+  chk(
+    'collision / trigger（未实现、error）被剔除，仅保留 birth 绑定',
+    collR.length === 1 &&
+      collR[0].index === 0 &&
+      collR[0].binding.trigger === 'birth' &&
+      pick(collW, 'trigger.unimplemented').length === 2,
+    collR
+      .map((r: any) => `${r.parent.name}#${r.index}->${r.binding.target}`)
+      .join(',')
+  );
+
+  /* 成环：校验仍是 cycle warn（策略不变），解析必须剔除闭合环的边 */
+  const CYC = CFG([
+    P('a', { subEmitters: [{ target: 'b' }] }),
+    P('b', { subEmitters: [{ target: 'c' }] }),
+    P('c', { subEmitters: [{ target: 'a' }] }),
+  ]);
+  const cycW = validateSubEmitters(CYC);
+  const cycR = resolveSubEmitterBindings(CYC);
+  chk(
+    '成环配置：校验器仍只给 cycle / warn（不改校验策略）',
+    only(cycW, 'cycle') && only(cycW, 'cycle').severity === 'warn'
+  );
+  chk(
+    '成环配置：解析剔除 c→a，保留 a→b / b→c（2 条，DAG 无环）',
+    cycR.length === 2 &&
+      cycR[0].parent.name === 'a' &&
+      cycR[0].binding.target === 'b' &&
+      cycR[1].parent.name === 'b' &&
+      cycR[1].binding.target === 'c',
+    cycR.map((r: any) => `${r.parent.name}->${r.binding.target}`).join(',')
+  );
+  chk(
+    'effectiveSubEmitterTargets 行为保持不变（仍只按 error 过滤，保留环边）',
+    JSON.stringify(effectiveSubEmitterTargets(CYC)) ===
+      JSON.stringify({ a: ['b'], b: ['c'], c: ['a'] })
+  );
+
+  const CYC2 = CFG([
+    P('a', { subEmitters: [{ target: 'b' }] }),
+    P('b', { subEmitters: [{ target: 'a' }] }),
+  ]);
+  const cyc2R = resolveSubEmitterBindings(CYC2);
+  chk(
+    'a↔b 二元环：只保留首条 a→b，剔除 b→a',
+    cyc2R.length === 1 &&
+      cyc2R[0].parent.name === 'a' &&
+      cyc2R[0].binding.target === 'b'
+  );
+
+  /* manual 边不执行，不参与环约束：a --manual--> b 不阻止 b --birth--> a */
+  const MANCYC = CFG([
+    P('a', { subEmitters: [{ target: 'b', trigger: 'manual' }] }),
+    P('b', { subEmitters: [{ target: 'a', trigger: 'birth' }] }),
+  ]);
+  const mancycR = resolveSubEmitterBindings(MANCYC);
+  chk(
+    'manual 边保留在解析结果但不参与环检测（b→a birth 仍保留）',
+    mancycR.length === 2 &&
+      mancycR[0].parent.name === 'a' &&
+      mancycR[0].binding.trigger === 'manual' &&
+      mancycR[1].parent.name === 'b' &&
+      mancycR[1].binding.target === 'a' &&
+      mancycR[1].binding.trigger === 'birth',
+    mancycR
+      .map(
+        (r: any) => `${r.parent.name}->${r.binding.target}:${r.binding.trigger}`
+      )
+      .join(',')
+  );
+
+  /* 顺序契约：保留所有先出现且不成环的边，只丢最后闭合环的那条 */
+  const ORDER = CFG([
+    P('a', { subEmitters: [{ target: 'b' }, { target: 'c' }] }),
+    P('b', { subEmitters: [{ target: 'c' }] }),
+    P('c', { subEmitters: [{ target: 'a' }] }),
+  ]);
+  const orderR = resolveSubEmitterBindings(ORDER);
+  chk(
+    '多入边成环：保留先出现的 a→b / a→c / b→c，仅剔除末条 c→a',
+    orderR.length === 3 &&
+      orderR[0].parent.name === 'a' &&
+      orderR[0].binding.target === 'b' &&
+      orderR[1].parent.name === 'a' &&
+      orderR[1].binding.target === 'c' &&
+      orderR[2].parent.name === 'b' &&
+      orderR[2].binding.target === 'c',
+    orderR.map((r: any) => `${r.parent.name}->${r.binding.target}`).join(',')
+  );
+
+  /* warn 档但不在环上 ⇒ 仍然可用 */
+  const WARNOK = CFG([
+    P('glow', {
+      position: { x: 0, y: 0, z: -1400 },
+      subEmitters: [{ target: 'far' }, { target: 'burst', trigger: 'death' }],
+    }),
+    P('far', { position: { x: 0, y: 0, z: -1 }, subOnly: true }),
+    P('burst', {
+      position: { x: 0, y: 0, z: -1400 },
+      subOnly: true,
+      emission: { rateOverTime: { mode: 0, a: 20, b: 20 }, bursts: [] },
+    }),
+  ]);
+  const warnokW = validateSubEmitters(WARNOK);
+  const warnokR = resolveSubEmitterBindings(WARNOK);
+  chk(
+    'warn 档非环绑定仍可用：z.mismatch + emission.notBurstOnly 两条都解析',
+    pick(warnokW, 'z.mismatch').length === 1 &&
+      pick(warnokW, 'emission.notBurstOnly').length === 1 &&
+      warnokR.length === 2 &&
+      warnokR[0].binding.target === 'far' &&
+      warnokR[1].binding.target === 'burst' &&
+      warnokR[1].binding.trigger === 'death',
+    `warnings=${warnokW.length} resolved=${warnokR.length}`
+  );
+
+  let resolveThrew = false;
+  let resolveEmpty = false;
+  try {
+    const e0 = resolveSubEmitterBindings({} as any);
+    const e1 = resolveSubEmitterBindings({ meshes: null } as any);
+    const e2 = resolveSubEmitterBindings({
+      meshes: [
+        null,
+        { type: 'texture', name: 'bg' },
+        P('a', {
+          subEmitters: [null, {}, { target: null }, 'junk', 5],
+        }),
+      ],
+    } as any);
+    resolveEmpty = e0.length === 0 && e1.length === 0 && e2.length === 0;
+  } catch (e) {
+    resolveThrew = true;
+    console.log('       threw: ' + e);
+  }
+  chk('畸形输入不抛异常且返回空数组', !resolveThrew && resolveEmpty);
 
   console.log('');
   console.log('─'.repeat(78));
