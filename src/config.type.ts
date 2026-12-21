@@ -2375,6 +2375,18 @@ export type ParticleMinMax = {
   postB?: number;
   headSlopeB?: number;
   tailSlopeB?: number;
+  /**
+   * 每个关键帧的切线 `[[inSlope, outSlope], ...]`，与 `keysA`/`keysB` 一一对应
+   * （Unity `Keyframe.inSlope/outSlope`；`in` = 左切线、`out` = 右切线）。
+   *
+   * 2026-12-21 P2：旧解码器只保留首/尾斜率（端点外推用），段内按**线性**插值；
+   * S8 `trail01.velocity` 等曲线在 prefab 里带非线性切线。扩展 schema 时解码器
+   * 写出这两个可选数组，运行期据此用**三次 Hermite** 求值；缺省（旧 config）
+   * 仍按分段线性，逐位兼容。`weightedMode` 暂不参与（资产均为 0）。
+   */
+  tangentsA?: Array<[number, number]>;
+  /** `keysB` 的逐键切线 `[[inSlope, outSlope], ...]` */
+  tangentsB?: Array<[number, number]>;
 };
 
 export type ParticleMeshConfig = MeshConfig & {
@@ -2604,19 +2616,38 @@ export type ParticleMeshConfig = MeshConfig & {
    * Unity `ParticleSystem.cullingMode`：
    *   0 = Automatic / 1 = PauseAndCatchup / 2 = Pause / 3 = AlwaysSimulate。
    *
-   * 本引擎的粒子系统没有视锥/离屏剔除（`frustumCulled = false`，`update()` 每帧
-   * 无条件推进，暂停由 WE 的 rAF 总闸负责）⇒ 系统不存在"被剔除"状态，所有档位
-   * 等价于 AlwaysSimulate：不会在离屏时停表，因此 PauseAndCatchup 也没有需要补的
-   * 时间。字段仍完整校验/声明，供数据层无损保留枚举。
+   * 2026-12-21 P2 起运行时按**当前相机视口**做离屏判定（可见矩形来自
+   * `initScene.designFrame.visibleRectAtZ(z)`；有相机时退到视锥；两者都未初始化
+   * 的无头回归/单测环境按"可见"处理，保持旧行为不变）：
+   *   · 3 AlwaysSimulate：离屏仍连续模拟；
+   *   · 2 Pause：离屏暂停、可见后从原状态继续（不补时）；
+   *   · 1 PauseAndCatchup：离屏暂停并累计时间，重新可见时补算（分成 ≤1/3s 步，
+   *     上限 `CATCHUP_MAX_SEC`，见 `ParticleAnimator.update`）；
+   *   · 0 Automatic：官方 *"For looping effects, the simulation is paused when
+   *     offscreen, and for one-shot effects, the simulation will continue playing."*
+   *     ⇒ `looping === true` 按 Pause，`looping === false` 按 AlwaysSimulate。
    */
   cullingMode?: number;
   /**
    * Unity MainModule `simulationSpace`（raw `moveWithTransform`）：
    *   `'local'`（缺省，0）= 粒子跟随发射器；`'world'`（1）= 粒子在世界空间模拟。
-   * 本引擎的发射器是静止节点 ⇒ 两种空间轨迹逐位相同；`'world'` 额外解除
-   * `InheritVelocityModule` 的 Local 守卫（Unity 官方语义：Local 下忽略该模块）。
+   *
+   * 2026-12-21 P2：运行期跟踪发射器（`mesh.position`）的每帧位移：Local 下粒子
+   * 局部坐标不变（世界位置随发射器平移）；World 下把局部坐标反向平移补偿，使
+   * 已发射粒子保持在世界定点。`trail.worldSpace` 的轨迹点按同一规则处理。
+   * `world` 仍解除 `InheritVelocityModule` 的 Local 守卫（官方语义：Local 下忽略）。
    */
   simulationSpace?: 'local' | 'world';
+  /**
+   * **工程侧可选**：给发射器一个恒定的配置速度（**世界单位/秒**，`[vx, vy]`）。
+   *
+   * 本引擎的粒子节点通常是静止的（没有 Rigidbody/动画驱动 Transform）；需要
+   * `rateOverDistance`、移动发射器的 `simulationSpace` 转换或 `trail.worldSpace`
+   * 演示/使用时，可由 config 提供这个速度，运行期每帧积分到 `mesh.position`。
+   * 外部代码直接改 `mesh.position` 同样会被跟踪（两者叠加）。缺省 `undefined`
+   * ⇒ 发射器静止，旧工程逐位不变。
+   */
+  emitterVelocity?: [number, number];
   startLifetime: ParticleMinMax;
   startSpeed: ParticleMinMax;
   startSize: ParticleMinMax;
@@ -2879,6 +2910,19 @@ export type ParticleMeshConfig = MeshConfig & {
      * ★ `4` Velocity：粒子基准朝向 = 该粒子**速度方向**的屏幕角。
      */
     alignment?: number;
+    /**
+     * `ParticleSystemRenderer.m_SortMode`（Unity `ParticleSystemSortMode`）：
+     *   0 None（不排序，保持发射顺序） / 1 Distance（按到相机位置距离） /
+     *   2 OldestInFront（最老的最前） / 3 YoungestInFront（最年轻的在最先） /
+     *   4 Depth（按到相机平面的深度） / 5 DistanceReverse / 6 DepthReverse。
+     *
+     * 2026-12-21 P2：仅影响**同一系统内**粒子的绘制顺序（本引擎单 mesh 无索引，
+     * 按顶点/三角形追加顺序后画者盖前画者；官方 *"closer to the Camera on top of
+     * those that are further away"* ⇒ Distance 按远→近追加）。排序不改变模拟顺序；
+     * 相机去向取 `Scene.camera`（缺席时用原点/看向 −Z 的默认正视相机）。
+     * 缺省 0 ⇒ 旧 config 逐位不变。
+     */
+    sortMode?: number;
     /**
      * 渲染锚点：**粒子直径的倍数**（ScriptReference 逐字 *"multiplier of the particle
      * sizes, relative to their diameters"*；*"0.5 … allowing particles to rotate around
@@ -3262,6 +3306,16 @@ export type ParticleMeshConfig = MeshConfig & {
   };
   emission: {
     rateOverTime: ParticleMinMax;
+    /**
+     * Unity `EmissionModule.rateOverDistance`（**每移动 1 个 Unity/prefab 单位**
+     * 发射的粒子数；官方："The number of particles emitted per unit of distance moved."）。
+     *
+     * 2026-12-21 P2：解码器仅在模块启用且值非零时写出。运行期跟踪发射器每帧的
+     * 世界位移（`emitterVelocity` 或外部 `mesh.position` 更新），按
+     * `世界位移 / unitScale` 折算成 prefab 距离再乘该速率（Emissions 按路径
+     * 插值到帧内位置/出生时刻）。缺省 / 零 ⇒ 不发射，旧工程逐位不变。
+     */
+    rateOverDistance?: ParticleMinMax;
     bursts: Array<{ time: number; count: ParticleMinMax }>;
   };
   shape: {
@@ -3283,15 +3337,21 @@ export type ParticleMeshConfig = MeshConfig & {
      *   `5 Box`：盒体体积内均匀，方向 = `emitDir`（本地 +Z）。
      *   `10 Circle`（+ `11 CircleEdge`）：圆盘，方向 = 径向（平面内）。
      *   `12 SingleSidedEdge`：线段（沿本地 X、半长 = `radius`），方向 = 本地 +Y。
+     *   `15 BoxShell` / `16 BoxEdge`：盒体表面 / 12 条棱（Unity 2022.3 实测：面/棱按
+     *     面积/长度加权选轴；`boxThickness` 0 = 纯表面/棱、1 = 向内铺满；方向 = 本地 +Z）。
+     *   `17 Donut`：XY 平面内圆环（大半径 `radius`、管半径 `donutRadius`，`radiusThickness`
+     *     0 = 管表面、1 = 管体积按截面面积均匀），位置/方向按管截面角 θ 与环角 φ
+     *     采样；方向 = 从管中心向外的单位向量（含本地 Z 分量），再按 `m_Scale` 缩放归一。
+     *   `18 Rectangle`：XY 矩形（尺寸 `boxX × boxY`，厚 0），方向 = 本地 +Z。
      *
-     * **未实现**（落到"锥形兜底"，即被当成圆盘；全包普查给出的启用支数）：
-     *   `17 Donut`(56) / `16 BoxEdge`(73) / `15 BoxShell`(32) / `18 Rectangle`(19) /
-     *   `6 Mesh`(18) / `13-14 MeshRenderer/SkinnedMeshRenderer`(0) / `19-20 Sprite*`(2)
-     *   —— 见 `ParticleAnimator.spawn()` 末尾的兜底分支注释与 `docs/TODO.md` §1.5。
+     * **未实现**：`6 Mesh` / `13-14 MeshRenderer/SkinnedMeshRenderer` / `19-20 Sprite*`
+     *   —— 这些需要从 prefab 解析并采样真实网格/精灵几何，本工程 1295 个系统中
+     *   使用数为 0，解码器不会输出这些类型的几何数据，仍落到圆盘兜底并写 warning
+     *   （见 `docs/TODO.md` §1.5）。
      *
-     * ★ 全形状共用一套采样口径：位置取在**发射器本地平面内**（`φ` 由 `arc` 限定、
-     *   `ρ` 由 `radiusThickness` 定），再按 `m_Scale` / `m_Rotation` / `m_Position`
-     *   施加 Unity 的 `TRS` 变换（先缩放、再旋转、最后平移）。
+     * ★ 全形状共用一套采样口径：位置取在**发射器本地空间**，再按
+     *   `m_Scale` / `m_Rotation` / `m_Position` 施加 Unity 的 `TRS` 变换（先缩放、
+     *   再旋转、最后平移）；2D 渲染只投影 XY（`nodeQuat` 下按节点四元数投影）。
      */
     type: number;
     /** 锥在顶点处的张角（度）：0 = 圆柱、90 = 平盘（只对 Cone / ConeVolume 有意义） */
@@ -3335,7 +3395,8 @@ export type ParticleMeshConfig = MeshConfig & {
      * `m_Scale.z`（缺省 1）：对 Cone/ConeVolume 只在 `nodeQuat` 路径下参与方向投影
      * （Unity 实测 `ParticleProbe7`：方向横向分量按 x/y 缩放、轴向按 z 缩放；
      * S8 的 `(150,150,150)` 与 `(1,1,1)` 方向一致，S9 `niao` 的 `(1,0,1)` 本地 vy≡0）。
-     * 2D 位置采样仍只消费 `boxX/boxY`。
+     * 2026-12-21 P2 起 BoxShell/BoxEdge/Donut 也消费 `boxZ`（盒体深度/管深度及方向）；
+     * 纯 2D 形状的位置采样仍只消费 `boxX/boxY`。
      */
     boxZ?: number;
     /**
@@ -3382,6 +3443,31 @@ export type ParticleMeshConfig = MeshConfig & {
      *   其余（含 1/2 = Loop/PingPong，引擎按 Random 处理）⇒ 弧内随机取角。
      */
     arcMode: number;
+    /**
+     * Unity `ShapeModule.donutRadius`（prefab 本地单位）：Donut(17) 环管的**管半径**。
+     * 位置 = `radial(φ)·(radius + r·cosθ) + z·(r·sinθ)`，`r ∈ [R_d·(1−th), R_d]` 按
+     * `sqrt(lerp((1−th)^2,1,u))` 采样（2026-12-21 Unity 2022.3 实测：外缘 = radius+donutRadius、
+     * 内缘 = radius−donutRadius）。
+     */
+    donutRadius?: number;
+    /**
+     * Unity `ShapeModule.boxThickness`（0..1，`[x,y,z]`；BoxShell/BoxEdge 消费）：
+     * 控制壳体/棱向内挤出的厚度比例（0 = 纯表面/棱，1 = 从表面铺到中心）。缺省 `[0,0,0]`。
+     */
+    boxThickness?: [number, number, number];
+    /**
+     * Unity `ShapeModule.randomDirectionAmount`（0..1）：把初始出射方向朝随机方向
+     * 混合（0 无效果、1 完全随机；官方 *"Override the initial direction of travel with
+     * a random direction."*）。本引擎 2D 投影近似：非 `nodeQuat` 路径取屏幕平面内
+     * 均匀随机方向（`nodeQuat` 路径取均匀球面方向后投影），混合后归一化并保持
+     * `startSpeed` 量级。缺省 0 ⇒ 旧工程逐位不变。
+     */
+    randomDirectionAmount?: number;
+    /**
+     * Unity `ShapeModule.sphericalDirectionAmount`（0..1）：把初始出射方向朝
+     * "从 Shape Transform 中心向外"的径向混合。缺省 0 ⇒ 不生效。
+     */
+    sphericalDirectionAmount?: number;
   };
   clamp: {
     enabled: boolean;
@@ -3523,10 +3609,12 @@ export type ParticleMeshConfig = MeshConfig & {
    *     colorOverTrail:  4 个 alpha 键 [0, .038, .700, 1] → [0, 1, 1, 0]
    *     colorOverLifetime: 2 个 alpha 键 [.791, 1] → [1, 0]}`
    *
-   * ⚠️ **本工程接受的近似**（如实标注，不装作逐值一致）：
-   *   · 只折叠 alpha：本引擎的着色器把颜色统一走 `uStartColor`，逐顶点只带 `aAlpha`。
-   *     `colorOverTrail` / `colorOverLifetime` 的 **RGB** 键实测均为纯白（见上），
-   *     故只取 alpha 不丢信息；`inheritParticleColor=true` 也已由 `uStartColor` 覆盖。
+   * ⚠️ **近似与 2026-12-21 P2 更新**：
+   *   · 本引擎丝带顶点颜色走 `aStartCol`（RGBA）+ `aAlpha`；S8 `trail01` 的
+   *     `colorOverTrail` / `colorOverLifetime` RGB 键为纯白（见上），但其他皮肤
+   *     （扫描 20 条有非白 trail RGB、2 条 colorOverLifetime RGB、3 条 mode3）已由
+   *     P2 补齐解码与逐顶点相乘（`colorOver*ColorKeys` / `ColorKeysMin` /
+   *     `AlphaMin` / `Mix`）；无新字段的旧 config 只走原 alpha 路径，逐位不变。
    *   · `minCurve` 参与 `mode=2`（TwoCurves）：逐粒子固定随机系数在两条曲线间插值
    *     （2026-12-18 起 `lifeMul` 统一处理；S8 `trail01` 的 velocity.x/y 正是 mode=2）。
    *   · `mode=0(Particles)` 是唯一的轨迹生成方式（值本身就是它的语义），不另设开关。
@@ -3564,8 +3652,13 @@ export type ParticleMeshConfig = MeshConfig & {
      *     （官方注释：*"Map the texture once along the entire length of the trail,
      *     assuming all vertices are evenly spaced."*）⇒ `u = 段序号 / 总段数`，
      *     再施加 `_Texture_ST`。
-     *   · 3 = RepeatPerSegment / 4 = Static：本引擎尚未实现，保持旧版非 0 回退
-     *     （每段 u 0→1 = tiling=1 的 RepeatPerSegment 近似）。
+     *   · 3 = **RepeatPerSegment**（2026-12-21 P2）—— 每段重复一次：
+     *     `u = (段序号 + 0..1) × textureUvScale.x + textureUvOffset.x`（相邻段 u 连续
+     *     递增 1 再乘材质 Tiling；Unity 实测每段 u 从整数 k 到 k+1）。
+     *   · 4 = **Static**（2026-12-21 P2）—— 轨迹点 UV 在**记录时冻结**，之后增删点
+     *     不再改变：`u = −(粒子从出生累计走过的世界距离) × textureUvScale.x +
+     *     textureUvOffset.x`（Unity 实测：沿 x 匀速运动时点 u = −x；头端用当前粒子
+     *     行程，历史点用各自冻结值）。
      *
      * ★ 2026-12-21 对照 `UnityCsReference` `ParticleSystemEnums.cs`：
      *   `Stretch=0, Tile=1, DistributePerSegment=2, RepeatPerSegment=3, Static=4`
@@ -3609,8 +3702,8 @@ export type ParticleMeshConfig = MeshConfig & {
      * trail inherits the particle color as its starting color."*。
      * false ⇒ 丝带不继承粒子的 startColor / Color over Lifetime / ColorBySpeed 与粒子
      * alpha 门控，基色取白 `(1,1,1,1)`，仅由 `colorOverTrail` / `colorOverLifetime` 的
-     * alpha 键调制。⚠️ 本引擎丝带着色只带 alpha（RGB 统一走 `uStartColor`，现有资产
-     * 的 trail 颜色键均为纯白）；若资产给非白 RGB 键，此近似会丢 RGB。
+     * 键调制。2026-12-21 起两个 color 梯度的 RGB 键也已解码并逐顶点相乘（见下方
+     * `colorOver*ColorKeys`），非白 trail 颜色不再丢失。
      */
     inheritParticleColor?: boolean;
     /**
@@ -3626,9 +3719,9 @@ export type ParticleMeshConfig = MeshConfig & {
     /**
      * `TrailModule.worldSpace`（Unity 默认 false）：官方 *"Drop new trail points in
      * world space, regardless of Particle System Simulation Space."*。
-     * ⚠️ 本引擎发射器是**静止节点**（无逐帧变换/位移，2D 分层渲染），因此 true/false
-     * 在当前静态场景下观测等价；字段完整保留供数据层无损表达，**不声称支持移动发射器**
-     * （移动发射器下“轨迹点是否跟随变换”的差异未实现/未验证）。
+     * 2026-12-21 P2：发射器可移动（`emitterVelocity` 或外部更新 `mesh.position`）时，
+     * true 的轨迹点（含 detached）按世界坐标固定补偿；false 时跟随 `simulationSpace`
+     * （Local ⇒ 随发射器，World ⇒ 固定世界坐标）。静态发射器下两者仍观测等价。
      */
     worldSpace?: boolean;
     /**
@@ -3638,6 +3731,30 @@ export type ParticleMeshConfig = MeshConfig & {
     colorOverTrailAlpha?: number[][];
     /** `colorOverLifetime` 的 alpha 键，`t` = **轨迹点自身年龄 / lifetime** */
     colorOverLifetimeAlpha?: number[][];
+    /**
+     * ★ 2026-12-21 P2：Trail `colorOverTrail` / `colorOverLifetime` 是 Unity
+     * `MinMaxGradient`，此前只解了 max 侧 alpha；以下可选字段补齐 **RGB 梯度**与
+     * `TwoGradients` 的 min 侧（解码器仅在非白/非默认时写出；旧 config 缺省 ⇒
+     * 只走原有 alpha 路径，逐位不变）：
+     *   · `<prefix>Mode`：0 Color / 2 TwoColors / 3 TwoGradients / 4 RandomColor；
+     *     缺省 = 1 Gradient。
+     *   · `<prefix>ColorKeys` / `<prefix>ColorKeysMin`：`[[t, [r,g,b]], ...]`。
+     *   · `<prefix>AlphaMin`：min 侧 alpha 键（与 `colorOverTrailAlpha` 同格式）。
+     *   · `<prefix>Mix`：`true` ⇒ 逐粒子在 max/min 之间按固定随机系数混合（mode3）
+     *     或二选一（mode2，按 <0.5 选 min）。
+     * 运行期把 RGB 因子与 alpha 一起乘进丝带顶点（`inheritParticleColor=false` 时
+     * 基色取白仍乘 trail 自己的梯度）。
+     */
+    colorOverTrailMode?: number;
+    colorOverTrailColorKeys?: Array<[number, number[]]>;
+    colorOverTrailColorKeysMin?: Array<[number, number[]]>;
+    colorOverTrailAlphaMin?: number[][];
+    colorOverTrailMix?: boolean;
+    colorOverLifetimeMode?: number;
+    colorOverLifetimeColorKeys?: Array<[number, number[]]>;
+    colorOverLifetimeColorKeysMin?: Array<[number, number[]]>;
+    colorOverLifetimeAlphaMin?: number[][];
+    colorOverLifetimeMix?: boolean;
     /**
      * ★ **工程侧旋钮**（不是 Unity 字段）：每条轨迹的点数上限。
      *
@@ -3655,7 +3772,8 @@ export type ParticleMeshConfig = MeshConfig & {
    *
    * ✅ **P5-a 结构/校验 + P5-b 运行时已接线（2026-12-21）**：
    *    运行时只消费 `birth` / `death` 两档；`collision` / `trigger` 被校验器判 error 并剔除，
-   *    `manual` 因无调用入口被运行时明确忽略（仅保留声明）；继承位 `duration` 也不参与运行时继承。
+   *    `manual` 因无调用入口被运行时明确忽略（仅保留声明）；继承位五位均已消费
+   *    （`duration` 2026-12-21 P2 起按父系统归一化 age/duration 采样子 MainModule 曲线）。
    *    但类型即契约：数据层可以照此产出，校验器 `src/subEmitterConfig.ts` 会拦住
    *    引用缺失 / 自引用 / 成环 / 枚举非法；`_regress/75_回归_子发射器结构.ts` 钉住这些规则。
    *
@@ -3763,9 +3881,10 @@ export type SubEmitterTrigger =
  *                  the parent system, when sampling MainModule curves in the Sub-Emitter**."
  * ```
  *
- * ⚠️ `'duration'` 的口径很怪（"子粒子采样自己的 MainModule 曲线时改用**父系统**的
- *   duration/age"）但**是逐字**的 ⇒ 运行时**明确不支持/忽略该位**（保留声明），
- *   其余四位按下列语义实现。
+ * `'duration'`（2026-12-21 P2 实现）：口径按官方逐字 —— 子粒子出生时采样自己的
+ *   MainModule 曲线（startLifetime/startSpeed/startSize/startRotation）改用**父系统**
+ *   的归一化 `age / duration`（looping 父系统按周期回绕，非循环钳 0..1）；
+ *   子实例自身时钟/寿命仍按自身口径运行。其余四位见上。
  */
 export type SubEmitterInherit =
   | 'color'

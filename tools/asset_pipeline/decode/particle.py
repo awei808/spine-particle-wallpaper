@@ -53,6 +53,26 @@ def _curve(
         head = round(float(raw_a[0].get("inSlope", 0.0)), 6) if raw_a else 0.0
         tail = round(float(raw_a[-1].get("outSlope", 0.0)), 6) if raw_a else 0.0
         out.update({"pre": pre, "post": post, "headSlope": head, "tailSlope": tail})
+        # Per-key tangents (Unity Keyframe.inSlope/outSlope).  The legacy
+        # runtime interpolated keysA/keysB linearly; propagating every key's
+        # tangents lets the engine evaluate cubic Hermite segments instead
+        # (S8 trail01.velocity is the real user of non-linear key tangents).
+        if raw_a:
+            out["tangentsA"] = [
+                [
+                    round(float(k.get("inSlope", 0.0) or 0.0), 6),
+                    round(float(k.get("outSlope", 0.0) or 0.0), 6),
+                ]
+                for k in raw_a
+            ]
+        if raw_b:
+            out["tangentsB"] = [
+                [
+                    round(float(k.get("inSlope", 0.0) or 0.0), 6),
+                    round(float(k.get("outSlope", 0.0) or 0.0), 6),
+                ]
+                for k in raw_b
+            ]
     if min_meta and raw_b and mode in (1, 2):
         pre_b = int(min_curve.get("m_PreInfinity", 2) or 0)
         post_b = int(min_curve.get("m_PostInfinity", 2) or 0)
@@ -226,6 +246,83 @@ def _scalar_curve_value(c: Any, default: float = 0.0) -> float:
     return a
 
 
+def _trail_solid_rgb(col: dict[str, Any] | None) -> list[float]:
+    col = col or {}
+    return [
+        round(float(col.get("r", 1.0)), 4),
+        round(float(col.get("g", 1.0)), 4),
+        round(float(col.get("b", 1.0)), 4),
+    ]
+
+
+def _trail_solid_alpha(col: dict[str, Any] | None) -> float:
+    return round(float((col or {}).get("a", 1.0)), 6)
+
+
+def _trail_gradient_fields(grad: Any, prefix: str) -> dict[str, Any]:
+    """Decode trail MinMaxGradient RGB (and TwoGradients alpha-min) metadata.
+
+    ``colorOver*Alpha`` remains the legacy max-gradient alpha output (kept
+    byte-identical for calibrated configs).  This adds optional fields only
+    when the asset carries colour / min-gradient information:
+
+      * ``<prefix>Mode`` (only when minMaxState != 1)
+      * ``<prefix>ColorKeys`` / ``<prefix>ColorKeysMin`` (RGB, non-white only)
+      * ``<prefix>AlphaMin`` + ``<prefix>Mix`` (mode 2/3 min-side alpha)
+    """
+    if not isinstance(grad, dict):
+        return {}
+    has_state = "minMaxState" in grad
+    mode = int(grad.get("minMaxState", 1) or 0) if has_state else 1
+    out: dict[str, Any] = {}
+
+    def const_keys(rgb: list[float]) -> list[list[Any]]:
+        return [[0.0, rgb], [1.0, rgb]]
+
+    if mode == 0:
+        rgb = _trail_solid_rgb(grad.get("maxColor"))
+        if _rgb_keys_nonwhite([[0.0, rgb]]):
+            out[f"{prefix}Mode"] = 0
+            out[f"{prefix}ColorKeys"] = const_keys(rgb)
+    elif mode == 2:
+        max_rgb = _trail_solid_rgb(grad.get("maxColor"))
+        min_rgb = _trail_solid_rgb(grad.get("minColor"))
+        max_a = _trail_solid_alpha(grad.get("maxColor"))
+        min_a = _trail_solid_alpha(grad.get("minColor"))
+        out[f"{prefix}Mode"] = 2
+        if _rgb_keys_nonwhite([[0.0, max_rgb]]) or _rgb_keys_nonwhite([[0.0, min_rgb]]):
+            out[f"{prefix}ColorKeys"] = const_keys(max_rgb)
+            out[f"{prefix}ColorKeysMin"] = const_keys(min_rgb)
+        out[f"{prefix}AlphaMin"] = [[0.0, min_a], [1.0, min_a]]
+        out[f"{prefix}Mix"] = True
+    elif mode == 3:
+        max_col = _gradient_color_keys(grad.get("maxGradient"))
+        min_col = _gradient_color_keys(grad.get("minGradient"))
+        out[f"{prefix}Mode"] = 3
+        if _rgb_keys_nonwhite(max_col) or _rgb_keys_nonwhite(min_col):
+            if not max_col:
+                max_col = [[0.0, [1.0, 1.0, 1.0]], [1.0, [1.0, 1.0, 1.0]]]
+            if not min_col:
+                min_col = [[0.0, [1.0, 1.0, 1.0]], [1.0, [1.0, 1.0, 1.0]]]
+            out[f"{prefix}ColorKeys"] = max_col
+            out[f"{prefix}ColorKeysMin"] = min_col
+            out[f"{prefix}Mix"] = True
+        min_grad = grad.get("minGradient") or {}
+        if isinstance(min_grad, dict) and int(min_grad.get("m_NumAlphaKeys", 0) or 0) > 0:
+            out[f"{prefix}AlphaMin"] = _alpha_keys({"maxGradient": min_grad}, prepend_hold=True)
+            out[f"{prefix}Mix"] = True
+    elif mode == 4:
+        max_col = _gradient_color_keys(grad.get("maxGradient"))
+        if _rgb_keys_nonwhite(max_col):
+            out[f"{prefix}Mode"] = 4
+            out[f"{prefix}ColorKeys"] = max_col
+    else:
+        max_col = _gradient_color_keys(grad.get("maxGradient"))
+        if _rgb_keys_nonwhite(max_col):
+            out[f"{prefix}ColorKeys"] = max_col
+    return out
+
+
 def _trail_config(tt: dict[str, Any]) -> dict[str, Any] | None:
     tr = tt.get("TrailModule") or {}
     if not tr.get("enabled", False):
@@ -240,6 +337,19 @@ def _trail_config(tt: dict[str, Any]) -> dict[str, Any] | None:
         "colorOverLifetimeAlpha": _alpha_keys(tr.get("colorOverLifetime") or {}, prepend_hold=True),
         "maxPoints": 64,
     }
+    for src_key, prefix in (
+        ("colorOverTrail", "colorOverTrail"),
+        ("colorOverLifetime", "colorOverLifetime"),
+    ):
+        grad = tr.get(src_key)
+        out.update(_trail_gradient_fields(grad, prefix))
+        # Color(0)/TwoColors(2): legacy `_alpha_keys` read stale maxGradient;
+        # use the solid maxColor alpha for the max side (min side emitted above).
+        if isinstance(grad, dict) and "minMaxState" in grad:
+            gmode = int(grad.get("minMaxState", 1) or 0)
+            if gmode in (0, 2):
+                a = _trail_solid_alpha(grad.get("maxColor"))
+                out[f"{prefix}Alpha"] = [[0.0, a], [1.0, a]]
     # P1 TrailModule flags/modes: emit only non-default values so trail configs
     # whose serialized flags are default stay byte-identical to older outputs.
     # (Unity defaults: mode=0, ratio=1, ribbonCount=1, worldSpace=false,
@@ -829,6 +939,9 @@ def describe_particle_renderer(
         "sortingFudge": _safe_float(psr.get("m_SortingFudge", 0.0)),
         "flip": [float(flip.get("x", 0.0)), float(flip.get("y", 0.0)), float(flip.get("z", 0.0))],
     }
+    sort_mode = int(psr.get("m_SortMode", 0) or 0)
+    if sort_mode != 0:
+        out["sortMode"] = sort_mode
     if render_mode == 1:
         out["velocityScale"] = _safe_float(psr.get("m_VelocityScale", 0.0), digits=6)
         out["lengthScale"] = _safe_float(psr.get("m_LengthScale", 0.0), digits=6)
@@ -895,7 +1008,7 @@ LOCAL_SCALE_UI_PX_HINT = 5.0
 #  5 Box 6 Mesh 7 ConeShell 8 ConeVolume 9 ConeVolumeShell 10 Circle 11 CircleEdge
 #  12 SingleSidedEdge 13 MeshRenderer 14 SkinnedMeshRenderer 15 BoxShell 16 BoxEdge
 #  17 Donut 18 Rectangle 19 Sprite 20 SpriteRenderer)
-SUPPORTED_SHAPE_TYPES = {0, 2, 4, 5, 8, 10}
+SUPPORTED_SHAPE_TYPES = {0, 2, 4, 5, 8, 10, 12, 15, 16, 17, 18}
 _SHAPE_NAMES = {
     0: "Sphere", 1: "SphereShell", 2: "Hemisphere", 3: "HemisphereShell", 4: "Cone",
     5: "Box", 6: "Mesh", 7: "ConeShell", 8: "ConeVolume", 9: "ConeVolumeShell",
@@ -953,6 +1066,7 @@ def _curve_side_nonzero(
     post: Any = 0,
     head: Any = 0.0,
     tail: Any = 0.0,
+    tangents: Any = None,
 ) -> bool:
     """True when ``scalar * curve(keys)`` is non-zero somewhere on t∈[0,1].
 
@@ -984,6 +1098,16 @@ def _curve_side_nonzero(
                 and last_t < 1.0 - 1e-9
             ):
                 return True
+            # Hermite tangents can create a non-zero bulge between two
+            # zero-valued keys (only when there are >= 2 keys).
+            if isinstance(tangents, (list, tuple)) and len(keys) >= 2:
+                for p in tangents:
+                    if (
+                        isinstance(p, (list, tuple))
+                        and len(p) >= 2
+                        and any(abs(float(v or 0.0)) > 1e-9 for v in p[:2])
+                    ):
+                        return True
         return False
     return abs(scalar) > 1e-9
 
@@ -1014,11 +1138,15 @@ def _curve_is_zero(cfg: dict[str, Any]) -> bool:
     if mode == 0:
         return abs(a) < 1e-9
     if mode == 1:
-        return not _curve_side_nonzero(a, keys_a, pre, post, head, tail)
+        return not _curve_side_nonzero(
+            a, keys_a, pre, post, head, tail, cfg.get("tangentsA")
+        )
     if mode == 2:
         return not _curve_side_nonzero(
-            a, keys_a, pre, post, head, tail
-        ) and not _curve_side_nonzero(b, keys_b, pre_b, post_b, head_b, tail_b)
+            a, keys_a, pre, post, head, tail, cfg.get("tangentsA")
+        ) and not _curve_side_nonzero(
+            b, keys_b, pre_b, post_b, head_b, tail_b, cfg.get("tangentsB")
+        )
     if mode == 3:
         return abs(a) < 1e-9 and abs(b) < 1e-9
     # Unknown mode: be conservative (treat any non-zero scalar/key as non-zero).
@@ -1185,6 +1313,15 @@ def build_particle_model(
                 "count": _curve(b.get("countCurve") or {}, 0.0, 0.0, extended=extended),
             }
         )
+    emission_cfg: dict[str, Any] = {
+        "rateOverTime": _curve(em.get("rateOverTime") or {}, 0.0, 10.0, extended=extended),
+        "bursts": bursts,
+    }
+    ro_raw = em.get("rateOverDistance")
+    if isinstance(ro_raw, dict) and em.get("enabled", False):
+        ro_cfg = _curve(ro_raw, 0.0, 0.0, extended=extended)
+        if not _curve_is_zero(ro_cfg):
+            emission_cfg["rateOverDistance"] = ro_cfg
     shape_cfg: dict[str, Any] = {
         "enabled": bool(shape.get("enabled", False)),
         "type": int(shape.get("type", 0) or 0),
@@ -1225,6 +1362,42 @@ def build_particle_model(
                 shape_box_fields_all=shape_box_fields_all,
             )
         )
+    # P2 shape families (BoxShell 15 / BoxEdge 16 / Donut 17 / Rectangle 18):
+    # these consume the full 3D ShapeModule scale; emit boxZ (omitted by the
+    # legacy schema) plus box thickness / donut radius.  Only emitted for the
+    # new families so calibrated configs for older shape types stay identical.
+    if shape_type in (15, 16, 17, 18):
+        shape_scale_new = shape.get("m_Scale") or {}
+        if "boxX" not in shape_cfg:
+            shape_cfg["boxX"] = float(shape_scale_new.get("x", 1.0))
+        if "boxY" not in shape_cfg:
+            shape_cfg["boxY"] = float(shape_scale_new.get("y", 1.0))
+        shape_cfg["boxZ"] = float(shape_scale_new.get("z", 1.0))
+        if shape_type in (15, 16):
+            bt = shape.get("boxThickness") or {}
+            shape_cfg["boxThickness"] = [
+                float(bt.get("x", 0.0)),
+                float(bt.get("y", 0.0)),
+                float(bt.get("z", 0.0)),
+            ]
+        if shape_type == 17:
+            shape_cfg["donutRadius"] = float(shape.get("donutRadius", 0.0))
+        # New shape families always need the full TRS block even on legacy
+        # profiles (e.g. Dreizehn_S4 Donut m_Rotation.z=-80.9).  Existing
+        # shape types keep the calibrated legacy omission.
+        if "offsetX" not in shape_cfg:
+            shape_pos = shape.get("m_Position") or {}
+            shape_rot = shape.get("m_Rotation") or {}
+            shape_cfg["offsetX"] = round(float(shape_pos.get("x", 0.0)), 6)
+            shape_cfg["offsetY"] = round(float(shape_pos.get("y", 0.0)), 6)
+            shape_cfg["rotZ"] = round(float(shape_rot.get("z", 0.0)), 6)
+    if shape.get("enabled", False):
+        rda = float(shape.get("randomDirectionAmount", 0.0) or 0.0)
+        if abs(rda) > 1e-9:
+            shape_cfg["randomDirectionAmount"] = rda
+        sda = float(shape.get("sphericalDirectionAmount", 0.0) or 0.0)
+        if abs(sda) > 1e-9:
+            shape_cfg["sphericalDirectionAmount"] = sda
     noise_enabled = bool(noise_m.get("enabled", False))
     noise_strength_curve = noise_m.get("strength") or {}
     noise_strength = float(noise_strength_curve.get("scalar", 1.0))
@@ -1393,12 +1566,16 @@ def build_particle_model(
         if noise_m.get("separateAxes"):
             noise_cfg["separateAxes"] = True
     if uv_cfg["enabled"]:
-        uv_mode = int(uv_m.get("mode", 0) or 0)
-        if uv_mode:
-            uv_cfg["timeMode"] = uv_mode
-            fps = float(uv_m.get("fps", 30.0) or 30.0)
-            if abs(fps - 30.0) > 1e-9:
-                uv_cfg["fps"] = fps
+        # Raw Unity UVModule has separate `mode` (Grid=0 / Sprites=1) and
+        # `timeMode` (Lifetime=0 / Speed=1 / FPS=2).  The old decoder read
+        # `mode` as timeMode; fix it to the serialized timeMode field.
+        uv_time_mode = int(uv_m.get("timeMode", 0) or 0)
+        if uv_time_mode:
+            uv_cfg["timeMode"] = uv_time_mode
+            if uv_time_mode == 2:
+                fps = float(uv_m.get("fps", 30.0) or 30.0)
+                if abs(fps - 30.0) > 1e-9:
+                    uv_cfg["fps"] = fps
         sr = uv_m.get("speedRange") or {}
         sr0, sr1 = float(sr.get("x", 0.0) or 0.0), float(sr.get("y", 1.0) if sr.get("y") is not None else 1.0)
         if abs(sr0) > 1e-12 or abs(sr1 - 1.0) > 1e-12:
@@ -1411,11 +1588,15 @@ def build_particle_model(
         ):
             uv_cfg["startFrame"] = _curve(sf, 0.0, 0.0, extended=extended)
         if int(uv_m.get("animationType", 0) or 0) == 1:
+            # Single Row: rowMode=0 Custom uses rowIndex (previously only
+            # emitted for rowMode=2, breaking Benten_S3 shui(3)); Random(1)
+            # draws per particle in the runtime; MeshIndex(2) is row 0.
             rm = int(uv_m.get("rowMode", 0) or 0)
             if rm:
                 uv_cfg["rowMode"] = rm
-                if rm == 2:
-                    uv_cfg["rowIndex"] = int(uv_m.get("rowIndex", 0) or 0)
+            ri = int(uv_m.get("rowIndex", 0) or 0)
+            if ri and rm == 0:
+                uv_cfg["rowIndex"] = ri
     render_mode = int(psr.get("m_RenderMode", 0) or 0)
     renderer = describe_particle_renderer(psr, renderer_style)
     if renderer_style != "alignment_only" and render_mode == 4:
@@ -1486,10 +1667,7 @@ def build_particle_model(
         ),
         "uv": uv_cfg,
         "customData": _custom_data_cfg(cd_m, mat, extended),
-        "emission": {
-            "rateOverTime": _curve(em.get("rateOverTime") or {}, 0.0, 10.0, extended=extended),
-            "bursts": bursts,
-        },
+        "emission": emission_cfg,
         "shape": shape_cfg,
         "clamp": clamp_cfg,
         "noise": noise_cfg,

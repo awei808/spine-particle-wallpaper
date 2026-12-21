@@ -63,6 +63,7 @@ PARTICLE_CONFIG_KEYS = [
     "ringBufferLoopRange",
     "cullingMode",
     "simulationSpace",
+    "emitterVelocity",
     "velocity",
     "sizeModule",
     "colorModule",
