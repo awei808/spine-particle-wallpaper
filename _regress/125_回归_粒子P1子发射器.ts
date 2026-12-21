@@ -6,7 +6,7 @@
  *      `clear()` / `restart()` 不触发 death，且清空子实例粒子与 detached 轨迹
  *   ② 实例池：`instances` 上限、LRU 复用、`instanceMaxNum` 子粒子上限、复用即重置
  *   ③ 继承：位置 = 父粒子世界/屏幕位置、z = 父系统 z；size（含当前 SizeModule 有效倍率）、
- *      color、rotation、lifetime（越接近死亡越短）；`duration` 忽略不报错
+ *      color、rotation、lifetime（越接近死亡越短）；`duration` 按父系统 age/duration 喂 MainModule 曲线
  *   ④ `probability` 0 / 1 与父系统确定性 RNG（同配置两次结果一致）
  *   ⑤ 绑定只来自 `resolveSubEmitterBindings`：error / collision / trigger / 环边 / manual
  *      都不执行；DAG 嵌套同帧推进；硬深度与单帧触发预算守卫
@@ -556,9 +556,41 @@ console.log('='.repeat(78));
     `life=${cSnap.life}`
   );
   chk(
-    'inherit duration 被忽略：子系统时钟/曲线按自身口径（age=0.1、life=4）',
+    'inherit duration 只影响 MainModule 曲线采样（子时钟/寿命仍按自身：age=0.1、life=4）',
     near(cSnap.age, 0.1, 1e-4),
     `age=${cSnap.age}`
+  );
+  // P2：InheritDuration 用父系统归一化 age/duration 采样子 InitialModule 曲线
+  const pDur = makeBase('pdur', {
+    cycleSec: 10,
+    startLifetime: K(10),
+    emission: { rateOverTime: K(0), bursts: [{ time: 0, count: K(1) }] },
+    subEmitters: [
+      { target: 'childDur', trigger: 'birth', inherit: ['duration'] },
+    ],
+  });
+  const cDur = makeBase('childDur', {
+    subOnly: true,
+    maxNumParticles: 4,
+    startSize: {
+      mode: 1,
+      a: 1,
+      b: 0,
+      keysA: [
+        [0, 2],
+        [1, 4],
+      ],
+      keysB: [],
+    },
+  });
+  const rigDur = buildRig([pDur, cDur]);
+  rigDur.update(0.1);
+  const cDurSnap = rigDur.created[0].getSnapshot().particles[0];
+  // 父 age/duration = 0.1/10 = 0.01；curve(0.01)=2+2*0.01=2.02（t=0 时会是 2.0）
+  chk(
+    'inherit duration：子 startSize 曲线在父 age/duration=0.01 处采样 ⇒ 2.02（非 2.0）',
+    near(cDurSnap.size, 2.02, 1e-4),
+    `size=${cDurSnap.size}`
   );
 
   // 死亡触发 pr≈1：inherit lifetime 变短（0.05 下限）；size 取当前 SizeModule 末态

@@ -6,7 +6,8 @@
  *   ② `rotationSeparateAxes`（`rotationCurve` 仍为 Z；X/Y 3D 投影）
  *   ③ `rotation3D` 初始旋转（`startRotationX/Y/Z`；2D 正交投影近似）
  *   ④ `ringBufferMode` 1=PauseUntilReplaced / 2=LoopUntilReplaced + `ringBufferLoopRange`
- *   ⑤ `cullingMode`（本引擎无离屏剔除，0/1/2/3 均等价 AlwaysSimulate）
+ *   ⑤ `cullingMode`（无 viewport 信息的无头回归按可见处理 ⇒ 0/1/2/3 连续模拟；
+ *      offscreen 暂停/补算术在 `_regress/126`，2026-12-21 P2）
  *   ⑥ `simulationSpace: 'world'`（静止发射器轨迹等价 + 解除 InheritVelocity Local 守卫）
  *   ⑦ `customData.vectors`（keyed object；stream0 c0/c1 落到 UV 平移，其余 metadata-only）
  *
@@ -645,7 +646,7 @@ console.log('='.repeat(78));
   const eq2 = JSON.stringify(runs[2].particles) === base0;
   const eq3 = JSON.stringify(runs[3].particles) === base0;
   chk(
-    'cullingMode 1/2/3 与 0 产生完全相同的模拟轨迹（offscreen 也走时）',
+    '无 viewport 信息时 cullingMode 1/2/3 与 0 产生相同轨迹（离屏剔除见 126）',
     eq1 && eq2 && eq3 && near(runs[0].particles[0].x, 10, 1e-3),
     `eq=${eq1}/${eq2}/${eq3} x=${runs[0].particles[0].x.toFixed(4)}`
   );

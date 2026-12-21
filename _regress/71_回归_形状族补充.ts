@@ -423,15 +423,14 @@ function main() {
   const SDisc = sample(base, Object.assign({ type: 10 }, OV78), N0);
   const posDev = SCone.map((p, i) => Math.hypot(p.x - SDisc[i].x, p.y - SDisc[i].y));
   chk('等比 scale 下 Cone(Base) 的位置 == 圆盘位置（零回归旁证）', max(posDev) < 1e-9);
-  // 未实现类型（Donut 17）仍走"圆盘兜底"：**位置**与 Cone(Base) 逐位相同
-  // （方向不同：兜底不吃 `angle` 发散 —— 正因为这样它只是"看起来像实现了"，见该分支注释）
+  // 2026-12-21 P2：Donut(17) 已实现（见 `_regress/126`）；不再落锥形兜底。
   const SD17 = sample(base, Object.assign({ type: 17 }, OV78), N0);
   chk(
-    '未实现类型（Donut 17）位置 == 锥形兜底（已知缺口，钉住现状）',
-    samePos(SD17, SCone)
+    'Donut(17) 已实现：位置不再等于锥形兜底（原已知缺口已闭合）',
+    !samePos(SD17, SCone)
   );
   chk(
-    '未实现类型不静默变点发射（radius 仍起作用）',
+    'Donut(17) 仍消费 radius（半径 > 0，不静默变点发射）',
     max(SD17.map((p) => Math.hypot(p.x, p.y))) > 0.9 * R(13)
   );
 
