@@ -82,10 +82,79 @@
  */
 
 import * as THREE from 'three';
-import { ParticleMeshConfig, ParticleMinMax } from '@src/config.type';
+import {
+  Configs,
+  ParticleMeshConfig,
+  ParticleMinMax,
+  SubEmitterBinding,
+} from '@src/config.type';
+import {
+  ResolvedSubEmitterBinding,
+  resolveSubEmitterBindings,
+} from '@src/subEmitterConfig';
 import * as Scene from '@src/initScene';
 
 const DEG2RAD = Math.PI / 180;
+
+/**
+ * P5-b 子发射器运行时守卫（2026-12-21）。
+ *
+ * DAG 解析器（`resolveSubEmitterBindings`）已经剔除了 error 绑定与闭合环的边；
+ * 这里再给运行时的嵌套传播加两道硬闸：
+ *   · 单次顶层 `update()` 内最多触发这么多次子发射器事件（预算在整棵递归树共享）；
+ *   · 最多嵌套这么多层（顶层父系统 depth=0，子实例 depth=1…）。
+ */
+export const SUB_EMITTER_MAX_DEPTH = 8;
+export const SUB_EMITTER_SPAWN_BUDGET = 256;
+
+/** `instances` 的默认值 / 工程侧上限（与 `src/subEmitterConfig.ts` 的 `MAX_INSTANCES` 同口径） */
+const DEFAULT_SUB_INSTANCES = 4;
+const MAX_SUB_INSTANCES = 64;
+
+/** 创建目标系统实例的工厂（由 `index.ts` 注入：按 target name 取贴图并 new ParticleAnimator） */
+export type SubEmitterInstanceFactory = (
+  config: ParticleMeshConfig
+) => ParticleAnimator;
+
+type SubEmitterBudget = { remaining: number };
+
+type SubEmitterSlot = {
+  animator: ParticleAnimator | null;
+  seq: number;
+  active: boolean;
+  /** 子实例刚触发时只推进到当前帧末的剩余时间。 */
+  pendingDt: number | null;
+};
+
+type SubEmitterPool = {
+  binding: SubEmitterBinding;
+  target: ParticleMeshConfig;
+  trigger: 'birth' | 'death';
+  probability: number;
+  inheritSize: boolean;
+  inheritColor: boolean;
+  inheritRotation: boolean;
+  inheritLifetime: boolean;
+  maxInstances: number;
+  instanceMaxNum?: number;
+  slots: SubEmitterSlot[];
+  triggers: number;
+  skippedBudget: number;
+  skippedDepth: number;
+  skippedProbability: number;
+};
+
+/** 父粒子传给子实例的继承快照（只在触发那一刻采样一次） */
+type InheritedProps = {
+  sizeX: number;
+  sizeY: number;
+  colorR: number;
+  colorG: number;
+  colorB: number;
+  colorA: number;
+  rot: number;
+  lifeFrac: number;
+};
 
 /**
  * 四边形（两个三角形）6 个顶点的模块级常量表。
@@ -892,6 +961,10 @@ const MIX_ORBITAL_Z = 24;
 const MIX_RADIAL = 25;
 const MIX_GRAVITY = 26;
 const MIX_COLOR_RANDOM = 27;
+/** P1：Size over Lifetime 的 Y 轴（separateAxes）与 Rotation over Lifetime X/Y 轴独立抽签 */
+const MIX_SIZE_Y = 28;
+const MIX_ROT_X = 29;
+const MIX_ROT_Y = 30;
 
 /** 由 `p.vmix`（salt=0 原样返回）派生的逐属性独立随机系数，返回 `[0,1)` */
 function mixFor(vmix: number, salt: number): number {
@@ -1330,6 +1403,12 @@ type Particle = {
   /** 世界单位；已是"初始大小 × localScale × unitScale" */
   sizeX: number;
   sizeY: number;
+  /**
+   * P1：粒子初始 X 尺寸的**本地/prefab 单位**（= `sizeA × sizeScale`，不含
+   * `localScale × unitScale`）。`sizeAffectsWidth` 的乘子必须用本地尺寸，避免把
+   * 世界宽度再乘一次世界尺寸（双倍变换缩放）。
+   */
+  sizeLocalX: number;
   /** 贴图当前朝向（弧度） */
   rot: number;
   /** 限速上限（世界单位/秒，出生时定死，避免每帧重抽随机区间） */
@@ -1406,6 +1485,17 @@ type Particle = {
   /** 最近一次记点的位置（判距用） */
   lx: number;
   ly: number;
+  /**
+   * P1 trail：最近一次渲染用的基色/alpha 与有效半宽。
+   * `dieWithParticles=false` 时粒子移除后冻结到 DetachedTrail，用于继续渲染/淡出。
+   */
+  trR: number;
+  trG: number;
+  trB: number;
+  trA: number;
+  trBaseA: number;
+  trHw: number;
+  trRdw: number;
 
   /**
    * 逐粒子随机主系数（出生时抽一次、终生不变），`[0,1)`。
@@ -1454,6 +1544,26 @@ type Particle = {
    */
   localRot: number;
 
+  /**
+   * P1：3D 初始/寿命旋转在**屏幕相机系**里的局部轴基（前两个分量用于渲染）。
+   *   · `txx/txy` = 本地 X 轴在屏幕 x/y 的投影；`txz` = 深度分量（继续旋转用）
+   *   · `tyx/tyy` = 本地 Y 轴在屏幕 x/y 的投影；`tyz` = 深度分量
+   * 缺省/未启用（`tiltOn=false`）时恒为 `(1,0,0,0,1,0)`，旧路径不读它们。
+   */
+  txx: number;
+  txy: number;
+  txz: number;
+  tyx: number;
+  tyy: number;
+  tyz: number;
+  /** 本粒子是否启用 3D 轴投影（`startRotation3D` 或 `rotationSeparateAxes` X/Y 非零） */
+  tiltOn: boolean;
+  /**
+   * P1 `ringBufferMode=1 (PauseUntilReplaced)`：是否**已经**停在寿命末态。
+   * 到达寿命的那一帧仍参与一次积分（让末态位置走到 age=life），下一帧起跳过模拟。
+   */
+  ringPaused: boolean;
+
   /* ═══ P2「按速度与力」（2026-10-16）═════════════════════════════════════ */
 
   /**
@@ -1479,6 +1589,141 @@ type Particle = {
    */
   spd: number;
 };
+
+/**
+ * P1：`dieWithParticles=false` 时粒子移除后仍存活的丝带状态。
+ *
+ * 轨迹点缓冲从 Particle 整组转移（不复制、不重排），额外保存“头端点”——即粒子
+ * 死亡/被替换时的位置与时刻：它不占 `maxPoints` 配额，按 `trail.lifetime` 自然过期；
+ * 颜色/半宽冻结为粒子最后一帧的渲染真值，后续只按点龄采样 `colorOverLifetime` alpha。
+ */
+type DetachedTrail = {
+  trail: Array<{ x: number; y: number; t: number }>;
+  head: number;
+  count: number;
+  /** 冻结头端（粒子最后位置 + 移除时刻） */
+  hx: number;
+  hy: number;
+  ht: number;
+  /** 冻结丝带半宽（已含 sizeAffectsWidth） */
+  hw: number;
+  /** 冻结基色/alpha（inheritParticleColor=false 时为白色/1） */
+  cr: number;
+  cg: number;
+  cb: number;
+  ca: number;
+  baseA: number;
+  /** 冻结 raodong 额外顶点流权重（非 raodong 恒 0） */
+  rdw: number;
+};
+
+/* ─────────────────────── P1 配置归一化辅助 ─────────────────────── */
+
+/**
+ * 新 P1 可选 MinMaxCurve 的宽容解析：优先用 `sanitizeMinMax`；若缺 `b`（手写配置常见）
+ * 用 `a` 补齐。无法得到有限 `a` 或非法 mode 时返回 null（调用方按缺省处理，不让 NaN
+ * 进入顶点缓冲）。旧字段路径不经过这里，保持逐位不变。
+ */
+function p1Curve(mm: any): ParticleMinMax | null {
+  const clean = sanitizeMinMax(mm);
+  if (clean) {
+    return clean;
+  }
+  if (!mm || typeof mm !== 'object') {
+    return null;
+  }
+  const mode = Number.isFinite(mm.mode) ? Math.floor(mm.mode as number) : 0;
+  if (mode < 0 || mode > 3) {
+    return null;
+  }
+  const a = Number(mm.a);
+  if (!Number.isFinite(a)) {
+    return null;
+  }
+  const b = Number.isFinite(mm.b) ? (mm.b as number) : a;
+  const keys = (ks: any): number[][] =>
+    Array.isArray(ks)
+      ? ks.filter(
+          (k: any) =>
+            Array.isArray(k) &&
+            k.length >= 2 &&
+            Number.isFinite(k[0]) &&
+            Number.isFinite(k[1])
+        )
+      : [];
+  return {
+    ...(mm as any),
+    mode,
+    a,
+    b,
+    keysA: keys(mm.keysA),
+    keysB: keys(mm.keysB),
+  } as ParticleMinMax;
+}
+
+/** `ringBufferLoopRange`：接受 `[x,y]` / `{x,y}`；归一化并保证 `0 ≤ x < y ≤ 1`，非法回退 `[0,1]` */
+function normLoopRange(raw: any): [number, number] {
+  if (!raw) {
+    return [0, 1];
+  }
+  const x = Array.isArray(raw) ? Number(raw[0]) : Number(raw.x);
+  const y = Array.isArray(raw) ? Number(raw[1]) : Number(raw.y);
+  if (!Number.isFinite(x) || !Number.isFinite(y)) {
+    return [0, 1];
+  }
+  const a = Math.min(1, Math.max(0, x));
+  const b = Math.min(1, Math.max(0, y));
+  return b - a > 1e-6 ? [a, b] : [0, 1];
+}
+
+/**
+ * 归一化 `CustomDataModule` 的 2×4 曲线矩阵（stream 0 = Custom1XYZW / stream 1 =
+ * Custom2XYZW）。接受 `vectors[stream][component]`、键为 `"vector0_0"` / `"0_0"` 的
+ * 对象、8 项扁平数组，以及顶层 raw 别名 `vector0_0..vector1_3`。
+ * 只做**数据结构归一化**；哪些分量有具体渲染目标由构造函数/着色器决定（本引擎仅
+ * stream0 的 component0/1 有 `_Texture` UV 平移目标，其余为 metadata-only）。
+ */
+function readCustomDataVectors(cd: any): Array<Array<ParticleMinMax | null>> {
+  const out: Array<Array<ParticleMinMax | null>> = [
+    [null, null, null, null],
+    [null, null, null, null],
+  ];
+  if (!cd || typeof cd !== 'object') {
+    return out;
+  }
+  const put = (si: number, ci: number, v: any) => {
+    if (si < 0 || si > 1 || ci < 0 || ci > 3) return;
+    const c = p1Curve(v);
+    if (c) out[si][ci] = c;
+  };
+  const vec = cd.vectors;
+  if (Array.isArray(vec)) {
+    if (vec.some((v: any) => Array.isArray(v))) {
+      for (let si = 0; si < 2; si++) {
+        const row = vec[si];
+        if (!Array.isArray(row)) continue;
+        for (let ci = 0; ci < 4; ci++) put(si, ci, row[ci]);
+      }
+    } else if (vec.length === 8) {
+      for (let si = 0; si < 2; si++) {
+        for (let ci = 0; ci < 4; ci++) put(si, ci, vec[si * 4 + ci]);
+      }
+    }
+  } else if (vec && typeof vec === 'object') {
+    for (const k of Object.keys(vec)) {
+      const m = /^(?:vector)?([01])_([0-3])$/.exec(k);
+      if (m) put(Number(m[1]), Number(m[2]), (vec as any)[k]);
+    }
+  }
+  for (let si = 0; si < 2; si++) {
+    for (let ci = 0; ci < 4; ci++) {
+      if (out[si][ci] === null) {
+        put(si, ci, cd[`vector${si}_${ci}`]);
+      }
+    }
+  }
+  return out;
+}
 
 /* ─────────────────────────── 主类 ─────────────────────────── */
 
@@ -1753,6 +1998,16 @@ export class ParticleAnimator {
 
   private particles: Particle[] = [];
 
+  /* ── P5-b 子发射器运行时（2026-12-21）─────────────────────────────────
+   * 只有 `setSubEmitterBindings()` 被调用且本系统确实有 birth/death 绑定时
+   * `subPools` 才非空；旧工程（没有 subEmitters）走原来的快路径。 */
+  private subBindings: ResolvedSubEmitterBinding[] = [];
+  private subFactory: SubEmitterInstanceFactory | null = null;
+  private subPools: SubEmitterPool[] = [];
+  private subTriggerSeq = 0;
+  /** 当前实例作为「子发射器实例」被激活时，父粒子提供的继承快照 */
+  private inherited: InheritedProps | null = null;
+
   /** 系统时间（秒）：lengthInSec 循环 + burst 触发用 */
   private systemTime = 0;
   /**
@@ -1771,6 +2026,35 @@ export class ParticleAnimator {
   private looping = true;
   /** 系统组自转角（弧度），摩天轮用 */
   private groupAngle = 0;
+  /**
+   * P1：MainModule `ringBufferMode`（0 Disabled / 1 PauseUntilReplaced /
+   * 2 LoopUntilReplaced）与归一化循环区间 `[ringLoopX, ringLoopY]`。
+   * 缺省 0 ⇒ 旧寿命/容量路径逐位不变。
+   */
+  private ringMode = 0;
+  private ringLoopX = 0;
+  private ringLoopY = 1;
+  /** P1：MainModule `simulationSpace`（raw `moveWithTransform = 1` ⇒ world） */
+  private simWorld = false;
+  /** config 是否显式声明了 system-level `simulationSpace`（决定是否覆盖旧 nested 字段） */
+  private simSpaceExplicit = false;
+  /** P1：`cullingMode`（0 Automatic / 1 PauseAndCatchup / 2 Pause / 3 AlwaysSimulate） */
+  private cullingMode = 0;
+  /** P1：`SizeModule.separateAxes` 的 Y 曲线（null ⇒ Y 跟随 X，旧行为） */
+  private sizeSepY: ParticleMinMax | null = null;
+  /** P1：`InitialModule.rotation3D` 的 X/Y/Z 曲线（Z 回退 legacy `startRotation`） */
+  private startRot3D = false;
+  private startRotX: ParticleMinMax | null = null;
+  private startRotY: ParticleMinMax | null = null;
+  private startRotZ: ParticleMinMax | null = null;
+  /** P1：`RotationModule.separateAxes` 的 X/Y 角速度曲线（缺省 ⇒ 无 3D 旋转） */
+  private rotSepX: ParticleMinMax | null = null;
+  private rotSepY: ParticleMinMax | null = null;
+  /** P1：CustomData 全量曲线的 concrete targets（stream0 c0/c1） */
+  private cdCurveX: ParticleMinMax | null = null;
+  private cdCurveY: ParticleMinMax | null = null;
+  private cdOn = false;
+  private cdEnabled = false;
   /** rateOverTime 的发射累加器 */
   private emitAcc = 0;
   /** 已触发过的 burst，键为 `<周期序号>:<burst 序号>` */
@@ -1793,8 +2077,18 @@ export class ParticleAnimator {
   private trailTrailA: number[][];
   /** `colorOverLifetime` 的 alpha 键（轨迹点自身年龄） */
   private trailLifeA: number[][];
-  /** `textureMode === 0`（Stretch）：整张贴图沿丝带拉满 */
+  /** `textureMode === 0`（Stretch）或旧缺省：保持既有 UV 路径 */
   private trailStretch: boolean;
+  /** P1 TrailModule 标志/枚举（缺省严格等于旧行为） */
+  private trailSizeAffectsWidth = false;
+  private trailInheritColor = true;
+  private trailDieWithParticles = true;
+  private trailWorldSpace = false;
+  /** 0 = legacy Stretch/fallback；1 = Tile；2 = DistributePerSegment */
+  private trailTextureMode = 0;
+  /** `dieWithParticles=false` 的 detached 轨迹（有上限，防固定顶点缓冲溢出） */
+  private detachedTrails: DetachedTrail[] = [];
+  private maxDetached = 0;
 
   /**
    * @param meshConfig 配置（长度量是 prefab 单位，靠 unitScale 一次换算到世界单位）
@@ -1837,6 +2131,61 @@ export class ParticleAnimator {
      * 与 `autoplay` 同一口径 —— 不猜 `0` / `"false"` 这类写法。
      */
     this.looping = meshConfig.looping !== false;
+    /**
+     * P1：MainModule ring buffer / culling / simulation space / 3D rotations /
+     * size separate axes / custom data。全部**缺省即旧行为**。
+     */
+    const rbRaw = Number(meshConfig.ringBufferMode);
+    this.ringMode = rbRaw === 1 ? 1 : rbRaw === 2 ? 2 : 0;
+    const lr = normLoopRange(meshConfig.ringBufferLoopRange);
+    this.ringLoopX = lr[0];
+    this.ringLoopY = lr[1];
+    const cullRaw = Number(meshConfig.cullingMode);
+    this.cullingMode =
+      Number.isFinite(cullRaw) &&
+      Math.floor(cullRaw) === cullRaw &&
+      cullRaw >= 0 &&
+      cullRaw <= 3
+        ? cullRaw
+        : 0;
+    const simSpace: any = meshConfig.simulationSpace;
+    this.simSpaceExplicit =
+      simSpace === 'local' ||
+      simSpace === 'world' ||
+      simSpace === 0 ||
+      simSpace === 1 ||
+      simSpace === '0' ||
+      simSpace === '1';
+    this.simWorld = simSpace === 'world' || simSpace === 1 || simSpace === '1';
+    this.sizeSepY =
+      meshConfig.sizeModule &&
+      meshConfig.sizeModule.enabled &&
+      meshConfig.sizeModule.separateAxes === true
+        ? p1Curve(meshConfig.sizeModule.y)
+        : null;
+    this.startRot3D = meshConfig.startRotation3D === true;
+    if (this.startRot3D) {
+      this.startRotX = p1Curve(meshConfig.startRotationX);
+      this.startRotY = p1Curve(meshConfig.startRotationY);
+      this.startRotZ = p1Curve(meshConfig.startRotationZ);
+    }
+    if (
+      meshConfig.rotationEnabled &&
+      meshConfig.rotationSeparateAxes === true
+    ) {
+      this.rotSepX = p1Curve(meshConfig.rotationCurveX);
+      this.rotSepY = p1Curve(meshConfig.rotationCurveY);
+    }
+    const cdCfg: any = meshConfig.customData;
+    this.cdEnabled = !!(cdCfg && cdCfg.enabled);
+    this.cdOn = !!(cdCfg && cdCfg.enabled && cdCfg.offon !== 0);
+    const cdVec = readCustomDataVectors(cdCfg);
+    const cdLegacy =
+      cdCfg && cdCfg.curve && typeof cdCfg.curve === 'object'
+        ? (cdCfg.curve as ParticleMinMax)
+        : null;
+    this.cdCurveX = cdVec[0][0] || cdLegacy;
+    this.cdCurveY = cdVec[0][1];
     /** 只认有限数：写错成 `null` / `"15"` / `NaN` 时按 0 处理（= 不做补偿，与旧行为一致） */
     this.spriteTiltDeg =
       typeof spriteTiltDeg === 'number' && isFinite(spriteTiltDeg)
@@ -1945,7 +2294,11 @@ export class ParticleAnimator {
      * ★ `simulationSpace === 1`(World) 才算数 —— 官方逐字：Local 下该模块被忽略。
      *   缺省（`undefined`）按 0 = Local ⇒ 不生效（与"旧 config 没这个模块"一致）。
      */
-    this.ivOn = !!(iv && iv.enabled && iv.simulationSpace === 1);
+    this.ivOn = !!(
+      iv &&
+      iv.enabled &&
+      (this.simSpaceExplicit ? this.simWorld : iv.simulationSpace === 1)
+    );
     this.ivMode = iv && iv.mode === 1 ? 1 : 0;
     this.ivEvX = iv && iv.emitterVelocity ? iv.emitterVelocity[0] || 0 : 0;
     this.ivEvY = iv && iv.emitterVelocity ? iv.emitterVelocity[1] || 0 : 0;
@@ -2229,7 +2582,37 @@ export class ParticleAnimator {
     this.trailLifeA = this.trailOn
       ? meshConfig.trail!.colorOverLifetimeAlpha ?? []
       : [];
-    this.trailStretch = !meshConfig.trail || meshConfig.trail.textureMode === 0;
+    const trCfg = meshConfig.trail;
+    this.trailStretch = !trCfg || trCfg.textureMode === 0;
+    /**
+     * P1 TrailModule flags/modes：
+     *   · 缺省值严格对应 Unity 默认（sizeAffectsWidth=false / inheritParticleColor=true /
+     *     dieWithParticles=true / worldSpace=false），旧 config 逐位不变；
+     *   · textureMode 原始枚举：0 Stretch / 1 Tile / 2 DistributePerSegment
+     *     （3 RepeatPerSegment / 4 Static 尚未实现，走旧非 0 回退）。
+     */
+    this.trailSizeAffectsWidth =
+      this.trailOn && trCfg!.sizeAffectsWidth === true;
+    this.trailInheritColor =
+      !this.trailOn || trCfg!.inheritParticleColor !== false;
+    this.trailDieWithParticles =
+      !this.trailOn || trCfg!.dieWithParticles !== false;
+    this.trailWorldSpace = this.trailOn && trCfg!.worldSpace === true;
+    const tmRaw = trCfg ? Number(trCfg.textureMode) : NaN;
+    const tm = Number.isFinite(tmRaw) ? Math.floor(tmRaw) : -1;
+    this.trailTextureMode = tm === 1 ? 1 : tm === 2 ? 2 : 0;
+    /**
+     * `dieWithParticles=false`：detached 轨迹与活粒子共用同一顶点缓冲 ⇒ 按上限
+     * （至少 4、常规为 2×maxNumParticles）额外预留 `maxPoints × 6` 顶点槽。
+     * 缺省 true 不增加任何容量（旧行为逐位不变）。
+     */
+    this.maxDetached =
+      this.trailOn && !this.trailDieWithParticles
+        ? Math.max(
+            4,
+            Math.max(1, Math.floor(meshConfig.maxNumParticles || 1)) * 2
+          )
+        : 0;
     /**
      * ── 每粒子顶点数（P3 起可被 Mesh 档抬高）──
      *
@@ -2241,6 +2624,10 @@ export class ParticleAnimator {
     const meshVpp = this.rMeshIdx ? this.rMeshIdx.length : 0;
     const vpp =
       Math.max(6, meshVpp) + (this.trailOn ? this.trailMaxPts * 6 : 0);
+    /** 总顶点容量 = 活粒子 `max × vpp` + detached 轨迹预留（默认 0） */
+    const vertCap =
+      max * vpp +
+      (this.maxDetached > 0 ? this.maxDetached * this.trailMaxPts * 6 : 0);
     /**
      * 一个 mesh 承载本系统的全部粒子（动态四边形）。这样 z 排序只需给这一个
      * mesh 一个 `position.z`，与分层背景 / 角色共用同一套
@@ -2250,19 +2637,16 @@ export class ParticleAnimator {
      *   `_Texture` 走 `texUV`（含 CustomData / `_UV_t` 的平移）、`_mask` 走 `maskUV`
      *   （`in_TEXCOORD0`，不动）。合成"预乘成品图"的做法会丢掉这个区别。
      */
-    this.posAttr = new THREE.BufferAttribute(
-      new Float32Array(max * vpp * 3),
-      3
-    );
+    this.posAttr = new THREE.BufferAttribute(new Float32Array(vertCap * 3), 3);
     this.uvTexAttr = new THREE.BufferAttribute(
-      new Float32Array(max * vpp * 2),
+      new Float32Array(vertCap * 2),
       2
     );
     this.uvMaskAttr = new THREE.BufferAttribute(
-      new Float32Array(max * vpp * 2),
+      new Float32Array(vertCap * 2),
       2
     );
-    this.alphaAttr = new THREE.BufferAttribute(new Float32Array(max * vpp), 1);
+    this.alphaAttr = new THREE.BufferAttribute(new Float32Array(vertCap), 1);
     /**
      * 逐粒子的 `startColor`（RGBA，4 float/顶点）。
      *
@@ -2273,7 +2657,7 @@ export class ParticleAnimator {
      *   `startColor` ⇒ 与旧的 uniform 路径逐位等价。
      */
     this.startColAttr = new THREE.BufferAttribute(
-      new Float32Array(max * vpp * 4),
+      new Float32Array(vertCap * 4),
       4
     );
     this.geometry = new THREE.BufferGeometry();
@@ -2283,10 +2667,7 @@ export class ParticleAnimator {
     this.geometry.setAttribute('aAlpha', this.alphaAttr);
     this.geometry.setAttribute('aStartCol', this.startColAttr);
     if (this.raodongOn) {
-      this.rdAttr = new THREE.BufferAttribute(
-        new Float32Array(max * vpp * 4),
-        4
-      );
+      this.rdAttr = new THREE.BufferAttribute(new Float32Array(vertCap * 4), 4);
       this.geometry.setAttribute('aRd', this.rdAttr);
     }
     this.geometry.setDrawRange(0, 0);
@@ -2300,7 +2681,16 @@ export class ParticleAnimator {
       t.minFilter = THREE.LinearFilter;
       t.magFilter = THREE.LinearFilter;
       // wrap 见 config.type.ts 的 `uv.wrap` 说明（工程侧适配决定，UnityPy 未暴露该字段）
-      t.wrapS = t.wrapT =
+      // P1 Trail Tile / DistributePerSegment 的 u 可超出 [0,1]（弧长×材质 Tiling），
+      // 必须让 S 轴循环采样，否则 clamp 后整条丝带只显示最后一列像素；旧 mode 0 不受影响。
+      const trailRepeatU =
+        this.trailOn &&
+        (this.trailTextureMode === 1 || this.trailTextureMode === 2);
+      t.wrapS =
+        trailRepeatU || (meshConfig.uv && meshConfig.uv.wrap === 'repeat')
+          ? THREE.RepeatWrapping
+          : THREE.ClampToEdgeWrapping;
+      t.wrapT =
         meshConfig.uv && meshConfig.uv.wrap === 'repeat'
           ? THREE.RepeatWrapping
           : THREE.ClampToEdgeWrapping;
@@ -2649,6 +3039,358 @@ export class ParticleAnimator {
     }
   }
 
+  /* ── P5-b 子发射器运行时（2026-12-21）─────────────────────────────────── */
+
+  /**
+   * 绑定本系统的子发射器池（由 `index.ts` 用 `resolveSubEmitterBindings(configs)` 的
+   * 结果调用）。只接受 `birth` / `death` 两档：`collision` / `trigger` 已被解析器
+   * 作为 error 剔除；`manual` 没有调用入口，**明确忽略**（见 `config.type.ts` 的说明）。
+   *
+   * 每个有效绑定拥有独立池：槽位按需创建（最多 `instances` 个），复用前通过
+   * `restart(false)` 清掉旧粒子/旧 detached 轨迹。
+   */
+  public setSubEmitterBindings = (
+    bindings: ResolvedSubEmitterBinding[],
+    factory: SubEmitterInstanceFactory
+  ): void => {
+    this.clearSubEmitterInstances();
+    this.subPools = [];
+    this.subBindings = Array.isArray(bindings) ? bindings : [];
+    this.subFactory = factory;
+    if (!factory || !this.subBindings.length) {
+      return;
+    }
+    for (const b of this.subBindings) {
+      if (!b || !b.parent || !b.target || !b.binding) {
+        continue;
+      }
+      if (b.parent !== this.cfg && b.parent.name !== this.cfg.name) {
+        continue;
+      }
+      const rawTrigger =
+        b.binding.trigger === undefined ? 'birth' : b.binding.trigger;
+      // manual 无调用入口；collision/trigger 解析器已剔除。这里只保留两档。
+      if (rawTrigger !== 'birth' && rawTrigger !== 'death') {
+        continue;
+      }
+      const rawInst = b.binding.instances;
+      const inst =
+        typeof rawInst === 'number' && isFinite(rawInst)
+          ? Math.floor(rawInst)
+          : DEFAULT_SUB_INSTANCES;
+      const maxInstances = Math.max(
+        1,
+        Math.min(MAX_SUB_INSTANCES, inst >= 1 ? inst : DEFAULT_SUB_INSTANCES)
+      );
+      const rawCap = b.binding.instanceMaxNum;
+      const instanceMaxNum =
+        typeof rawCap === 'number' && isFinite(rawCap) && rawCap >= 1
+          ? Math.max(1, Math.floor(rawCap))
+          : undefined;
+      const rawProb =
+        b.binding.probability === undefined ? 1 : b.binding.probability;
+      const probability =
+        typeof rawProb === 'number' && isFinite(rawProb)
+          ? Math.min(1, Math.max(0, rawProb))
+          : 1;
+      const inh = b.binding.inherit;
+      const inhHas = (k: string): boolean => {
+        if (inh === 'all') {
+          return k !== 'duration';
+        }
+        if (Array.isArray(inh)) {
+          return inh.indexOf(k as any) >= 0;
+        }
+        return false;
+      };
+      const slots: SubEmitterSlot[] = [];
+      for (let i = 0; i < maxInstances; i++) {
+        slots.push({ animator: null, seq: 0, active: false, pendingDt: null });
+      }
+      this.subPools.push({
+        binding: b.binding,
+        target: b.target,
+        trigger: rawTrigger,
+        probability,
+        inheritSize: inhHas('size'),
+        inheritColor: inhHas('color'),
+        inheritRotation: inhHas('rotation'),
+        inheritLifetime: inhHas('lifetime'),
+        maxInstances,
+        instanceMaxNum,
+        slots,
+        triggers: 0,
+        skippedBudget: 0,
+        skippedDepth: 0,
+        skippedProbability: 0,
+      });
+    }
+  };
+
+  /** 便捷入口：直接吃整份 configs（内部只调用 `resolveSubEmitterBindings`）。 */
+  public configureSubEmitters = (
+    configs: Configs,
+    factory: SubEmitterInstanceFactory
+  ): void => {
+    this.setSubEmitterBindings(resolveSubEmitterBindings(configs), factory);
+  };
+
+  /** 清理全部子实例（clear/restart/重新绑定时的唯一清盘点，递归清到孙实例）。 */
+  private clearSubEmitterInstances(): void {
+    this.inherited = null;
+    for (const pool of this.subPools) {
+      for (const slot of pool.slots) {
+        if (slot.animator) {
+          slot.animator.clear();
+        }
+        slot.active = false;
+        slot.seq = 0;
+        slot.pendingDt = null;
+      }
+    }
+    this.subTriggerSeq = 0;
+  }
+
+  /** 父粒子在 `pr` 处的当前渲染尺寸（世界单位，含 Size over Lifetime）。 */
+  private parentSizeAt(p: Particle, pr: number): [number, number] {
+    const c = this.cfg;
+    const useSize = !!(c.sizeModule && c.sizeModule.enabled);
+    const sm = useSize
+      ? lifeMul(c.sizeModule.curve, pr, mixFor(p.vmix, MIX_SIZE))
+      : 1;
+    const smY =
+      useSize && this.sizeSepY
+        ? lifeMul(this.sizeSepY, pr, mixFor(p.vmix, MIX_SIZE_Y))
+        : sm;
+    return [p.sizeX * sm, p.sizeY * smY];
+  }
+
+  /** 把父粒子的继承位快照成一个纯值对象；没有继承位 ⇒ null。 */
+  private makeInherited(
+    pool: SubEmitterPool,
+    p: Particle,
+    pr: number
+  ): InheritedProps | null {
+    if (
+      !pool.inheritSize &&
+      !pool.inheritColor &&
+      !pool.inheritRotation &&
+      !pool.inheritLifetime
+    ) {
+      return null;
+    }
+    const size = pool.inheritSize ? this.parentSizeAt(p, pr) : [1, 1];
+    return {
+      sizeX: size[0],
+      sizeY: size[1],
+      colorR: pool.inheritColor ? p.sc[0] : 1,
+      colorG: pool.inheritColor ? p.sc[1] : 1,
+      colorB: pool.inheritColor ? p.sc[2] : 1,
+      colorA: pool.inheritColor ? p.sc[3] : 1,
+      rot: pool.inheritRotation ? p.rot : 0,
+      lifeFrac: pool.inheritLifetime ? Math.max(0, Math.min(1, 1 - pr)) : 1,
+    };
+  }
+
+  /**
+   * 处理一次父粒子的 birth/death 事件：按配置顺序遍历匹配的绑定，每条绑定
+   * **掷一次** `probability`（使用父系统自己的确定性 `rng`），预算/深度守卫通过后
+   * 激活池中实例。调用方必须保证每个父粒子的每个事件只调用一次。
+   */
+  private triggerSubEmitters(
+    p: Particle,
+    trigger: 'birth' | 'death',
+    budget: SubEmitterBudget | undefined,
+    depth: number,
+    remainingDt: number
+  ): void {
+    if (!budget || !this.subPools.length) {
+      return;
+    }
+    const pr =
+      trigger === 'birth'
+        ? 0
+        : p.life > 0
+        ? Math.max(0, Math.min(1, p.age / p.life))
+        : 1;
+    for (const pool of this.subPools) {
+      if (pool.trigger !== trigger) {
+        continue;
+      }
+      if (depth >= SUB_EMITTER_MAX_DEPTH) {
+        pool.skippedDepth++;
+        continue;
+      }
+      if (budget.remaining <= 0) {
+        pool.skippedBudget++;
+        continue;
+      }
+      // ★ 每次事件都掷一次骰子（即使 probability=1 也保持确定性序列一致）
+      const roll = this.rng.next();
+      if (!(roll < pool.probability)) {
+        pool.skippedProbability++;
+        continue;
+      }
+      budget.remaining--;
+      pool.triggers++;
+      this.activateSubEmitter(
+        pool,
+        p,
+        this.makeInherited(pool, p, pr),
+        Math.max(0, remainingDt)
+      );
+    }
+  }
+
+  /** 取一个池槽（优先空槽/未激活槽，满员时按 LRU 复用最旧槽）并重置目标实例。 */
+  private activateSubEmitter(
+    pool: SubEmitterPool,
+    p: Particle,
+    inherited: InheritedProps | null,
+    remainingDt: number
+  ): void {
+    let slot: SubEmitterSlot | null = null;
+    for (const s of pool.slots) {
+      if (!s.animator) {
+        slot = s;
+        break;
+      }
+    }
+    if (!slot) {
+      for (const s of pool.slots) {
+        if (!s.active) {
+          slot = s;
+          break;
+        }
+      }
+    }
+    if (!slot) {
+      slot = pool.slots[0];
+      for (const s of pool.slots) {
+        if (s.seq < slot.seq) {
+          slot = s;
+        }
+      }
+    }
+    if (!slot) {
+      return;
+    }
+    if (!slot.animator) {
+      const target = pool.target;
+      const baseCap =
+        typeof target.maxNumParticles === 'number' &&
+        isFinite(target.maxNumParticles) &&
+        target.maxNumParticles >= 1
+          ? Math.floor(target.maxNumParticles)
+          : 1;
+      const cap =
+        pool.instanceMaxNum !== undefined
+          ? Math.min(baseCap, pool.instanceMaxNum)
+          : baseCap;
+      /** 克隆目标配置：限制粒子上限、禁止独立起播/预热，构造位置先对齐父系统 */
+      const childCfg: ParticleMeshConfig = Object.assign({}, target, {
+        maxNumParticles: cap,
+        autoplay: false,
+        prewarm: false,
+        position: {
+          x: this.mesh.position.x,
+          y: this.mesh.position.y,
+          z: this.mesh.position.z,
+        },
+      });
+      const child = this.subFactory ? this.subFactory(childCfg) : null;
+      if (!child) {
+        return;
+      }
+      child.setSubEmitterBindings(this.subBindings, this.subFactory!);
+      slot.animator = child;
+    }
+    const child = slot.animator;
+    slot.seq = ++this.subTriggerSeq;
+    slot.active = true;
+    slot.pendingDt = remainingDt;
+    // 子发射器挂在父系统的变换上：粒子世界/屏幕位置（含整组自转）+ 父系统的 z
+    let wx = p.x;
+    let wy = p.y;
+    const gr = this.cfg.groupRotation;
+    if (gr) {
+      const rx = p.x - gr.pivotX;
+      const ry = p.y - gr.pivotY;
+      const ca = Math.cos(this.groupAngle);
+      const sa = Math.sin(this.groupAngle);
+      wx = gr.pivotX + rx * ca - ry * sa;
+      wy = gr.pivotY + rx * sa + ry * ca;
+    }
+    child.mesh.position.set(
+      this.mesh.position.x + wx,
+      this.mesh.position.y + wy,
+      this.mesh.position.z
+    );
+    // 从头起播（清旧粒子/旧 detached 轨迹 + 复位时钟），随后注入本次继承快照
+    child.restart(false);
+    child.inherited = inherited;
+  }
+
+  /**
+   * 把活动子实例按同样的 `dt` 递归推进。子实例的 `update()` 自己会继续触发孙实例，
+   * 所以这里不另开循环/暂停源；预算与深度沿整棵递归树共享。
+   */
+  private updateActiveSubEmitters(
+    dt: number,
+    budget: SubEmitterBudget,
+    depth: number
+  ): void {
+    for (const pool of this.subPools) {
+      for (const slot of pool.slots) {
+        if (!slot.animator || !slot.active) {
+          continue;
+        }
+        const childDt =
+          slot.pendingDt === null ? dt : Math.min(dt, slot.pendingDt);
+        slot.pendingDt = null;
+        slot.animator.updateInternal(childDt, budget, depth + 1);
+      }
+    }
+  }
+
+  /** 顶层与递归共用的 update 实现：仅递归路径会携带预算/深度。 */
+  private updateInternal(
+    dt: number,
+    budget: SubEmitterBudget,
+    depth: number
+  ): void {
+    if (depth > SUB_EMITTER_MAX_DEPTH) {
+      return;
+    }
+    this.step(dt, budget, depth);
+    this.buildGeometry();
+    if (this.subPools.length) {
+      this.updateActiveSubEmitters(dt, budget, depth);
+    }
+  }
+
+  /** 探针/回归用：子发射器池与子实例快照（只读，不改变任何状态）。 */
+  public getSubEmitterSnapshot = (): any => ({
+    pools: this.subPools.map((pool) => ({
+      target: pool.target.name,
+      trigger: pool.trigger,
+      probability: pool.probability,
+      instances: pool.maxInstances,
+      instanceMaxNum: pool.instanceMaxNum,
+      triggers: pool.triggers,
+      skippedBudget: pool.skippedBudget,
+      skippedDepth: pool.skippedDepth,
+      skippedProbability: pool.skippedProbability,
+      slots: pool.slots.map((slot) => ({
+        active: slot.active,
+        seq: slot.seq,
+        snapshot: slot.animator ? slot.animator.getSnapshot() : null,
+        inherited: slot.animator ? slot.animator.inherited : null,
+      })),
+    })),
+    inherited: this.inherited ? Object.assign({}, this.inherited) : null,
+  });
+
   /* ── 发射 ────────────────────────────────────────────────────────────── */
 
   /** 旧数值 `startDelay` 路径（不消耗 rng；非有限按 0，负值钳 0）。 */
@@ -2681,7 +3423,12 @@ export class ParticleAnimator {
    *   两者都发生在帧中途 ⇒ 只应经历剩余的那一小段时间。
    * @param birthTime 出生时刻（系统时钟秒；缺省按 `this.systemTime − spawnAge` 反推）。
    */
-  private spawn(spawnAge = 0, birthTime = this.systemTime - spawnAge): void {
+  private spawn(
+    spawnAge = 0,
+    birthTime = this.systemTime - spawnAge,
+    subBudget?: SubEmitterBudget,
+    subDepth = 0
+  ): void {
     const c = this.cfg;
     const r = this.rng;
     const u = c.unitScale;
@@ -2692,9 +3439,22 @@ export class ParticleAnimator {
      *  把 NaN 静默写进顶点缓冲，表现为"粒子整体消失却无任何报错"。 */
     const sizeK = Number.isFinite(c.sizeScale) ? (c.sizeScale as number) : 1;
 
-    const life = Math.max(0.05, spawnValue(c.startLifetime, r));
-    const sizeA = spawnValue(c.startSize, r);
-    const sizeB = c.size3D ? spawnValue(c.startSizeY, r) : sizeA;
+    const baseLife = Math.max(0.05, spawnValue(c.startLifetime, r));
+    /**
+     * P5-b Inherit Lifetime：`1 − parent.age/parent.life` 作为寿命倍率 ——
+     * 父粒子越接近死亡，子粒子寿命越短（仍受既有 0.05s 下限约束）。
+     * 非子实例 ⇒ `inherited === null`，逐位走旧路径。
+     */
+    const life = this.inherited
+      ? Math.max(0.05, baseLife * this.inherited.lifeFrac)
+      : baseLife;
+    let sizeA = spawnValue(c.startSize, r);
+    let sizeB = c.size3D ? spawnValue(c.startSizeY, r) : sizeA;
+    /** P5-b Inherit Size：乘以父粒子的当前有效尺寸（世界单位；见 parentSizeAt） */
+    if (this.inherited) {
+      sizeA *= this.inherited.sizeX;
+      sizeB *= this.inherited.sizeY;
+    }
     /**
      * 出生朝向（度）。
      *
@@ -2727,7 +3487,12 @@ export class ParticleAnimator {
     const rotDeg =
       -(this.cabinMode === 'game'
         ? 0
-        : spawnValue(c.startRotation, r) / DEG2RAD) +
+        : spawnValue(
+            this.startRot3D && this.startRotZ
+              ? this.startRotZ
+              : c.startRotation,
+            r
+          ) / DEG2RAD) +
       this.spriteTiltDeg +
       /* Local 对齐：无 nodeQuat 时节点绕 Z 的旋角并入图元朝向；
          ★ 有 nodeQuat 时由 buildGeometry 用四元数在屏幕上的 2D 基统一投影（含 Y/X 轴翻转
@@ -2735,6 +3500,41 @@ export class ParticleAnimator {
          （Akaset_S4 的 yu01/yu02/yu01(1)/glow03 节点是 180° 绕 XY 轴的四元数，2D 上等于
          镜像 + 非整角度旋转）。 */
       (this.rAlignLocal && !this.hasNq ? c.nodeRotZ : 0);
+    /**
+     * P1：3D 初始旋转（`rotation3D`）。Z 仍走上面的 legacy/`startRotationZ` 屏幕滚转；
+     * X/Y 在相机系里构造 quad 的 3D 朝向（`R = Ry(sy)·Rx(sx)`）并投影到屏幕：
+     *   本地 X → `(cos sy, 0)`；本地 Y → `(sin sy·sin sx, cos sx)`。
+     * 缺省 / false 或 X/Y 都为 0 ⇒ `tiltOn=false`，buildGeometry 走原路径逐位不变。
+     */
+    let txx = 1;
+    let txy = 0;
+    let txz = 0;
+    let tyx = 0;
+    let tyy = 1;
+    let tyz = 0;
+    let tiltOn = false;
+    if (this.startRot3D || this.rotSepX || this.rotSepY) {
+      const srx = this.startRotX ? spawnValue(this.startRotX, r) : 0;
+      const sry = this.startRotY ? spawnValue(this.startRotY, r) : 0;
+      const cx = Math.cos(srx);
+      const sx = Math.sin(srx);
+      const cy = Math.cos(sry);
+      const sy = Math.sin(sry);
+      txx = cy;
+      txy = 0;
+      txz = -sy;
+      tyx = sy * sx;
+      tyy = cx;
+      tyz = cy * sx;
+      tiltOn =
+        Math.abs(txx - 1) > 1e-12 ||
+        Math.abs(txy) > 1e-12 ||
+        Math.abs(txz) > 1e-12 ||
+        Math.abs(tyx) > 1e-12 ||
+        Math.abs(tyy - 1) > 1e-12 ||
+        Math.abs(tyz) > 1e-12 ||
+        !!(this.rotSepX || this.rotSepY);
+    }
 
     const p: Particle = {
       x: 0,
@@ -2748,7 +3548,17 @@ export class ParticleAnimator {
       // 最终显示尺寸 = 初始大小 × localScale × 世界换算 × 人工尺寸系数
       sizeX: sizeA * s * u * sizeK,
       sizeY: sizeB * s * u * sizeK,
-      rot: rotDeg * DEG2RAD,
+      sizeLocalX: sizeA * sizeK,
+      /** P5-b Inherit Rotation：父粒子的屏幕旋角直接加到子粒子的出生朝向上 */
+      rot: rotDeg * DEG2RAD + (this.inherited ? this.inherited.rot : 0),
+      txx,
+      txy,
+      txz,
+      tyx,
+      tyy,
+      tyz,
+      tiltOn,
+      ringPaused: false,
       clampLimit: c.clamp.enabled
         ? spawnValue(c.clamp.magnitude, r) * s * u
         : 0,
@@ -2787,6 +3597,13 @@ export class ParticleAnimator {
       thw: 0,
       lx: 0,
       ly: 0,
+      trR: 1,
+      trG: 1,
+      trB: 1,
+      trA: 1,
+      trBaseA: 1,
+      trHw: 0,
+      trRdw: 0,
       /** 逐粒子随机系数（见 Particle.vmix）：双曲线插值 或 随机两常量抽签 */
       vmix: r.next(),
       /** 起始色：紧跟其后用 `vmix` 抽（见 pickStartColor），避免多消耗随机数 */
@@ -2803,6 +3620,13 @@ export class ParticleAnimator {
     };
     // ★ 复用 `vmix` 抽起始色（不额外 rng ⇒ 既有抽签序列零回归；见 pickStartColor）
     p.sc = pickStartColor(c, mixFor(p.vmix, MIX_START_COLOR));
+    /** P5-b Inherit Color：子粒子 startColor 逐通道乘以父粒子的 startColor */
+    if (this.inherited) {
+      p.sc[0] *= this.inherited.colorR;
+      p.sc[1] *= this.inherited.colorG;
+      p.sc[2] *= this.inherited.colorB;
+      p.sc[3] *= this.inherited.colorA;
+    }
 
     // ── 初始位置/速度：ShapeModule ──
     const sh = c.shape;
@@ -3382,6 +4206,13 @@ export class ParticleAnimator {
       p.trail = [{ x: p.x, y: p.y, t: this.systemTime }];
       p.trailHead = 0;
       p.trailCount = 1;
+      /** P1：detach 前的最后渲染真值初值（buildGeometry 每帧覆盖） */
+      p.trHw = this.trailSizeAffectsWidth ? p.thw * p.sizeLocalX : p.thw;
+      p.trR = this.trailInheritColor ? p.sc[0] : 1;
+      p.trG = this.trailInheritColor ? p.sc[1] : 1;
+      p.trB = this.trailInheritColor ? p.sc[2] : 1;
+      p.trA = this.trailInheritColor ? p.sc[3] : 1;
+      p.trBaseA = 1;
     }
 
     /**
@@ -3391,9 +4222,123 @@ export class ParticleAnimator {
      *   §0 寿命结算发生在发射**之前**，不会回收本帧新生粒子，所以把关放在这里。
      *   仍然走完上面全部构造与随机抽签以保持 RNG 序列不变，只决定是否入列。
      */
-    if (p.age < p.life) {
+    if (this.ringMode) {
+      /**
+       * P1 ring buffer：粒子永不由寿命自动回收（由 §0 的暂停/循环处理）；容量满时
+       * **先替换最旧（FIFO）**，再入列。新粒子出生帧的剩余时间 `spawnAge` 也先按
+       * 模式归一，避免出生帧拿 `pr > 1` 去采样曲线。
+       */
+      if (this.ringMode === 1 && p.age >= p.life) {
+        p.age = p.life;
+        /** 出生帧剩余时间已越界 ⇒ 直接按末态停住（不抢占一帧模拟） */
+        p.ringPaused = true;
+      } else if (this.ringMode === 2) {
+        p.age = this.wrapRingAge(p.age, p.life);
+      }
+      const cap = Math.max(1, Math.floor(c.maxNumParticles || 1));
+      if (this.particles.length >= cap) {
+        const replaced = this.particles[0];
+        if (replaced) {
+          /** P5-b：ring-buffer 替换 = 移除 ⇒ 在 shift 前触发一次 death */
+          this.triggerSubEmitters(
+            replaced,
+            'death',
+            subBudget,
+            subDepth,
+            spawnAge
+          );
+          this.detachTrail(replaced, birthTime);
+        }
+        this.particles.shift();
+      }
       this.particles.push(p);
+      this.triggerSubEmitters(p, 'birth', subBudget, subDepth, spawnAge);
+    } else if (p.age < p.life) {
+      this.particles.push(p);
+      this.triggerSubEmitters(p, 'birth', subBudget, subDepth, spawnAge);
     }
+  }
+
+  /**
+   * P1 ring buffer LoopUntilReplaced 的寿命回绕：归一化 `u = age/life` 到达
+   * `ringLoopY` 后按 `[ringLoopX, ringLoopY]` 循环（缺省 `[0,1]` = 整段寿命循环）。
+   * 物理状态（位置/速度/自转）不重置 —— 与 Unity "粒子继续模拟、寿命进度循环" 口径一致。
+   */
+  private wrapRingAge(age: number, life: number): number {
+    if (!(life > 0) || this.ringMode !== 2) {
+      return age;
+    }
+    const y = this.ringLoopY;
+    const x = this.ringLoopX;
+    const span = y - x;
+    if (span <= 1e-9) {
+      return age;
+    }
+    const u = age / life;
+    if (u < y) {
+      return age;
+    }
+    return (x + modPos(u - y, span)) * life;
+  }
+
+  /**
+   * P1 `dieWithParticles=false`：把即将移除粒子的轨迹点缓冲转成 detached 状态。
+   *
+   * 原生轨迹点（含 `t`）原样保留，不复制/不重排；再记录移除时刻作为冻结头端
+   * （丝带收尾位置与年龄起点），以及粒子最后一帧的丝带颜色/半宽。后续由
+   * `pruneDetachedTrails()` 按点龄淘汰、`buildGeometry()` 用同一套 alpha 曲线淡出。
+   */
+  private detachTrail(p: Particle, t: number): void {
+    if (!this.trailOn || this.trailDieWithParticles || p.trailCount < 1) {
+      return;
+    }
+    this.detachedTrails.push({
+      trail: p.trail,
+      head: p.trailHead,
+      count: p.trailCount,
+      hx: p.x,
+      hy: p.y,
+      ht: t,
+      // 用最后一帧渲染真值（含 sizeAffectsWidth 的尺寸乘子；0 也是合法宽度，
+      // 不能回退到基础 p.thw，否则尺寸曲线归零时 detached 丝带会复活成满宽）
+      hw: p.trHw,
+      cr: p.trR,
+      cg: p.trG,
+      cb: p.trB,
+      ca: p.trA,
+      baseA: p.trBaseA,
+      rdw: p.trRdw,
+    });
+    // 固定顶点缓冲上限：超出的最旧 detached 轨迹按 FIFO 丢弃（工程侧安全阀）
+    if (this.detachedTrails.length > this.maxDetached) {
+      this.detachedTrails.splice(
+        0,
+        this.detachedTrails.length - this.maxDetached
+      );
+    }
+  }
+
+  /** 淘汰 detached 轨迹中超过 `trail.lifetime` 的点，并移除已完全过期的轨迹。 */
+  private pruneDetachedTrails(now: number): void {
+    if (this.detachedTrails.length === 0) {
+      return;
+    }
+    const list = this.detachedTrails;
+    const cap = this.trailMaxPts;
+    const cut = now - this.trailLife;
+    let keep = 0;
+    for (let i = 0; i < list.length; i++) {
+      const d = list[i];
+      while (d.count > 0 && d.trail[d.head].t < cut) {
+        d.head = (d.head + 1) % cap;
+        d.count--;
+      }
+      if (d.count <= 0 || d.ht < cut) {
+        continue;
+      }
+      list[keep++] = d;
+    }
+    list.length = keep;
   }
 
   /**
@@ -3431,7 +4376,7 @@ export class ParticleAnimator {
 
   /* ── 每帧推进 ────────────────────────────────────────────────────────── */
 
-  private step(dt: number): void {
+  private step(dt: number, subBudget?: SubEmitterBudget, subDepth = 0): void {
     const c = this.cfg;
     const r = this.rng;
 
@@ -3469,13 +4414,40 @@ export class ParticleAnimator {
     let keep = 0;
     for (let i = 0; i < ps.length; i++) {
       const p = ps[i];
-      p.age = nextSystemTime - p.birthTime;
+      const rawAge = nextSystemTime - p.birthTime;
+      if (this.ringMode === 1) {
+        /**
+         * PauseUntilReplaced：寿命到点后钳在末态并保留（等待 FIFO 替换）。
+         * 到达寿命的当帧 `ringPaused` 仍为 false ⇒ §4 再积分最后一次；
+         * 之后每帧在这里/§4 跳过，位置/自转/曲线都停在 age=life。
+         */
+        p.age = rawAge >= p.life ? p.life : rawAge;
+        ps[keep++] = p;
+        continue;
+      }
+      if (this.ringMode === 2) {
+        /** LoopUntilReplaced：寿命按 ringBufferLoopRange 回绕，永不自动消亡 */
+        p.age = this.wrapRingAge(rawAge, p.life);
+        ps[keep++] = p;
+        continue;
+      }
+      p.age = rawAge;
       if (p.age >= p.life) {
+        /** P5-b：death 子发射器必须在粒子移除前触发（每颗粒子恰好一次） */
+        const remainingDt = Math.max(
+          0,
+          Math.min(dt, nextSystemTime - (p.birthTime + p.life))
+        );
+        this.triggerSubEmitters(p, 'death', subBudget, subDepth, remainingDt);
+        /** P1 `dieWithParticles=false`：先转移轨迹，再丢弃粒子 */
+        this.detachTrail(p, p.birthTime + p.life);
         continue; // 消亡；Unity 里不会原地复活，等下一次发射
       }
       ps[keep++] = p;
     }
     ps.length = keep;
+    /** P1：detached 轨迹按同一系统时钟自然过期（缺省 dieWithParticles=true 时列表恒空） */
+    this.pruneDetachedTrails(nextSystemTime);
 
     // ── 1) 系统时间 + burst ──
     const prevSystemTime = this.systemTime;
@@ -3524,14 +4496,15 @@ export class ParticleAnimator {
          * ★ 帧内发射时刻 = `delay + base + b.time`（emit 时钟里的 `base + b.time`）
          *   ⇒ 到本帧末尾的剩余时间 `emitTime − (base + b.time)`。
          *   钳进 `[0, dt]` 防浮点越界（边界帧上该值应当恰好落在 [0, dt] 内）。
+         *   P1 ring buffer：满员时不拒发，由 spawn() 按 FIFO 替换最旧粒子。
          */
         const rem = Math.max(0, Math.min(dt, emitTime - (base + b.time)));
         for (let i = 0; i < n; i++) {
-          if (this.particles.length >= c.maxNumParticles) {
+          if (!this.ringMode && this.particles.length >= c.maxNumParticles) {
             break;
           }
           this.emittedInBatch = i;
-          this.spawn(rem, delay + base + b.time);
+          this.spawn(rem, delay + base + b.time, subBudget, subDepth);
         }
       }
     }
@@ -3578,7 +4551,7 @@ export class ParticleAnimator {
       while (this.emitAcc >= 1) {
         this.emitAcc -= 1;
         emitted++;
-        if (this.particles.length >= c.maxNumParticles) {
+        if (!this.ringMode && this.particles.length >= c.maxNumParticles) {
           this.emitAcc = 0;
           break;
         }
@@ -3586,7 +4559,7 @@ export class ParticleAnimator {
         this.emittedInBatch = 0;
         const tCross = activeStart + (emitted - accBefore) / rate;
         const rem = Math.max(0, Math.min(dt, dt - tCross));
-        this.spawn(rem, prevSystemTime + tCross);
+        this.spawn(rem, prevSystemTime + tCross, subBudget, subDepth);
       }
     }
 
@@ -3615,6 +4588,13 @@ export class ParticleAnimator {
       : Math.min(1, gravElapsed);
     for (let i = 0; i < this.particles.length; i++) {
       const p = this.particles[i];
+      /**
+       * P1 PauseUntilReplaced：已到寿命末态的粒子保持画面（不推进位置/自转/曲线），
+       * 直到被新发射的粒子按 FIFO 替换。`p.age` 已在 §0 钳成 `p.life`。
+       */
+      if (this.ringMode === 1 && p.ringPaused) {
+        continue;
+      }
       const pr = p.age / p.life;
       /**
        * 本帧该粒子的模拟步长：出生帧 = 发射后剩余时间，之后 = 全局 `dt`
@@ -3984,6 +4964,47 @@ export class ParticleAnimator {
       if (spin !== 0) {
         p.rot += spin * pdt;
       }
+      /**
+       * P1：Rotation over Lifetime `separateAxes` 的 X/Y 轴角速度（弧度/秒）。
+       * 2D 渲染没有透视相机，这里把本地 X/Y 轴按相机 X/Y 轴做 3D 旋转并正交投影
+       * （与 `rotation3D` 初始朝向同一口径）；Z 轴仍走上方的 `spin` 屏幕滚转。
+       * 只对显式 `rotationSeparateAxes=true` + `rotationCurveX/Y` 的配置生效 ⇒
+       * 旧 config 不进入本段。角度符号采用相机右手系（+X/+Y 正方向旋转）。
+       */
+      if (this.rotSepX || this.rotSepY) {
+        const wx = this.rotSepX
+          ? lifeMulMix(this.rotSepX, pr, mixFor(p.vmix, MIX_ROT_X))
+          : 0;
+        const wy = this.rotSepY
+          ? lifeMulMix(this.rotSepY, pr, mixFor(p.vmix, MIX_ROT_Y))
+          : 0;
+        if (wx) {
+          const a = wx * pdt;
+          const ca = Math.cos(a);
+          const sa = Math.sin(a);
+          let ny = p.txy * ca - p.txz * sa;
+          let nz = p.txy * sa + p.txz * ca;
+          p.txy = ny;
+          p.txz = nz;
+          ny = p.tyy * ca - p.tyz * sa;
+          nz = p.tyy * sa + p.tyz * ca;
+          p.tyy = ny;
+          p.tyz = nz;
+        }
+        if (wy) {
+          const a = wy * pdt;
+          const ca = Math.cos(a);
+          const sa = Math.sin(a);
+          let nx = p.txx * ca + p.txz * sa;
+          let nz = -p.txx * sa + p.txz * ca;
+          p.txx = nx;
+          p.txz = nz;
+          nx = p.tyx * ca + p.tyz * sa;
+          nz = -p.tyx * sa + p.tyz * ca;
+          p.tyx = nx;
+          p.tyz = nz;
+        }
+      }
 
       /**
        * 4.6 丝带轨迹：在**位置积分之后**记点（记的是粒子真实走过的地方）。
@@ -4025,6 +5046,13 @@ export class ParticleAnimator {
           p.trailCount--;
         }
       }
+      /**
+       * P1 PauseUntilReplaced：本帧刚到达寿命末态的粒子做完这次（末段）积分后，
+       * 下一帧起由 `ringPaused` 跳过全部模块。
+       */
+      if (this.ringMode === 1 && p.age >= p.life) {
+        p.ringPaused = true;
+      }
     }
   }
 
@@ -4039,11 +5067,230 @@ export class ParticleAnimator {
      * 与 Unity 掉帧时不快进的行为一致。下限照旧钳 0（负 delta 不回退）。
      */
     const dt = Math.min(Math.max(delta, 0), 1 / 3);
-    this.step(dt);
-    this.buildGeometry();
+    if (!this.subPools.length) {
+      // 旧工程（无 subEmitters）逐位保持原路径
+      this.step(dt);
+      this.buildGeometry();
+      return;
+    }
+    const budget: SubEmitterBudget = {
+      remaining: SUB_EMITTER_SPAWN_BUDGET,
+    };
+    this.updateInternal(dt, budget, 0);
   };
 
   /* ── 几何体刷新 ─────────────────────────────────────────────────────── */
+
+  /**
+   * P1：写入一条丝带的全部三角形（活粒子与 detached 轨迹共用）。
+   *
+   * 折线 = `[头端点, ...trail 点（新→旧）]`；每段 2 个三角形 / 6 个独立顶点。
+   * `hAge` = 头端点的归一化寿命（活粒子恒 0；detached 头端按移除后经过的时间淡出）。
+   * 颜色/宽度由调用方给出（活粒子取当前帧；detached 取冻结值）；材质 tiling/offset
+   * 只在 P1 新 UV 模式（Tile / DistributePerSegment）消费，旧 textureMode=0 路径保持
+   * 逐位不变（不乘 `_Texture_ST`，与旧实现一致）。
+   */
+  private appendTrailRibbon(
+    pos: Float32Array,
+    uvs: Float32Array,
+    muvs: Float32Array,
+    als: Float32Array,
+    scs: Float32Array,
+    rds: Float32Array | null,
+    n: number,
+    hx: number,
+    hy: number,
+    hAge: number,
+    trail: Array<{ x: number; y: number; t: number }>,
+    head: number,
+    count: number,
+    hw: number,
+    cr: number,
+    cg: number,
+    cb: number,
+    ca: number,
+    baseA: number,
+    rdw: number
+  ): number {
+    const cap = this.trailMaxPts;
+    const m = count;
+    const mode = this.trailTextureMode;
+    let prevX = hx;
+    let prevY = hy;
+    let prevA =
+      baseA * alphaAt(this.trailTrailA, 0) * alphaAt(this.trailLifeA, hAge);
+    /** Tile 模式沿丝带累计的已走距离（世界单位，头部 = 0） */
+    let dist = 0;
+    for (let k = 0; k < m; k++) {
+      // 逻辑顺序：k = 0 最新 … m−1 最旧（环形缓冲逻辑下标 m−1−k）
+      const q = trail[(head + m - 1 - k) % cap];
+      let dx = q.x - prevX;
+      let dy = q.y - prevY;
+      const L = Math.hypot(dx, dy);
+      if (L < 1e-6) {
+        continue;
+      }
+      dx /= L;
+      dy /= L;
+      const nx = -dy * hw;
+      const ny = dx * hw;
+      const tPos = (k + 1) / m;
+      const tAge = Math.min(
+        1,
+        Math.max(0, (this.systemTime - q.t) / this.trailLife)
+      );
+      const curA =
+        baseA *
+        alphaAt(this.trailTrailA, tPos) *
+        alphaAt(this.trailLifeA, tAge);
+      let uA: number;
+      let uB: number;
+      if (mode === 1) {
+        /** Tile（Unity 枚举 1）：u 按距离平铺，材质 Tiling/Offset 控制重复率 */
+        uA = dist * this.texScaleX + this.texOffX;
+        dist += L;
+        uB = dist * this.texScaleX + this.texOffX;
+      } else if (mode === 2) {
+        /** DistributePerSegment（Unity 枚举 2）：整条铺一次，顶点视为等距 */
+        uA = (k / m) * this.texScaleX + this.texOffX;
+        uB = ((k + 1) / m) * this.texScaleX + this.texOffX;
+      } else if (this.trailStretch) {
+        /** 旧 textureMode=0 Stretch：保持旧实现（按段均分，不乘材质 ST） */
+        uA = k / m;
+        uB = (k + 1) / m;
+      } else {
+        /** 未实现枚举（3 RepeatPerSegment / 4 Static）：保持旧非 0 回退 */
+        uA = 0;
+        uB = 1;
+      }
+      const ax = prevX + nx;
+      const ay = prevY + ny;
+      const bx = prevX - nx;
+      const by = prevY - ny;
+      const cx2 = q.x + nx;
+      const cy2 = q.y + ny;
+      const dx2 = q.x - nx;
+      const dy2 = q.y - ny;
+      writeTrailVert(
+        pos,
+        uvs,
+        muvs,
+        als,
+        scs,
+        n++,
+        ax,
+        ay,
+        uA,
+        0,
+        prevA,
+        cr,
+        cg,
+        cb,
+        ca,
+        rds,
+        rdw
+      );
+      writeTrailVert(
+        pos,
+        uvs,
+        muvs,
+        als,
+        scs,
+        n++,
+        bx,
+        by,
+        uA,
+        1,
+        prevA,
+        cr,
+        cg,
+        cb,
+        ca,
+        rds,
+        rdw
+      );
+      writeTrailVert(
+        pos,
+        uvs,
+        muvs,
+        als,
+        scs,
+        n++,
+        dx2,
+        dy2,
+        uB,
+        1,
+        curA,
+        cr,
+        cg,
+        cb,
+        ca,
+        rds,
+        rdw
+      );
+      writeTrailVert(
+        pos,
+        uvs,
+        muvs,
+        als,
+        scs,
+        n++,
+        ax,
+        ay,
+        uA,
+        0,
+        prevA,
+        cr,
+        cg,
+        cb,
+        ca,
+        rds,
+        rdw
+      );
+      writeTrailVert(
+        pos,
+        uvs,
+        muvs,
+        als,
+        scs,
+        n++,
+        dx2,
+        dy2,
+        uB,
+        1,
+        curA,
+        cr,
+        cg,
+        cb,
+        ca,
+        rds,
+        rdw
+      );
+      writeTrailVert(
+        pos,
+        uvs,
+        muvs,
+        als,
+        scs,
+        n++,
+        cx2,
+        cy2,
+        uB,
+        0,
+        curA,
+        cr,
+        cg,
+        cb,
+        ca,
+        rds,
+        rdw
+      );
+      prevX = q.x;
+      prevY = q.y;
+      prevA = curA;
+    }
+    return n;
+  }
 
   private buildGeometry(): void {
     /**
@@ -4070,7 +5317,11 @@ export class ParticleAnimator {
      * 跳过是安全的：`rViewportH` 是唯一被跳过的写状态，而它只在**本函数内**读写
      * （先算后用，同一拍一起跳过）⇒ 口径一致，不会读到陈旧值。
      */
-    if (this.particles.length === 0 && this.geometry.drawRange.count === 0) {
+    if (
+      this.particles.length === 0 &&
+      this.detachedTrails.length === 0 &&
+      this.geometry.drawRange.count === 0
+    ) {
       return;
     }
     if (this.uTimeUniform) {
@@ -4139,9 +5390,6 @@ export class ParticleAnimator {
      * 而 `maskUV = in_TEXCOORD0`（`_UV_t.zw = 0`、`_mask_offon = 0`）⇒ 遮罩静止。
      * 这正是"固定平行四边形遮罩内、斜渐变带滑进滑出"的机制。
      */
-    const cd = c.customData;
-    const cdOn = !!(cd && cd.enabled && cd.offon !== 0);
-
     // 整组自转（摩天轮轮毂）
     const gr = c.groupRotation;
     const gAng = gr ? this.groupAngle : 0;
@@ -4222,14 +5470,21 @@ export class ParticleAnimator {
        * CustomDataModule 关闭时 Unity 不产出该流 ⇒ 0；开启时取 `vector0_0` 曲线。
        */
       const rdWeight =
-        this.raodongOn && c.customData && c.customData.enabled
-          ? lifeMul(c.customData.curve, pr)
+        this.raodongOn && this.cdEnabled && this.cdCurveX
+          ? lifeMul(this.cdCurveX, pr)
           : 0;
       // ★ sizeModule 用主系数 MIX_SIZE（= p.vmix 本身；快照/既有回归口径不变）
       let sm = useSize
         ? lifeMul(c.sizeModule.curve, pr, mixFor(p.vmix, MIX_SIZE))
         : 1;
       let smY = sm;
+      /**
+       * P1 Size over Lifetime `separateAxes`：Y 轴用独立曲线 + 独立逐粒子抽签
+       * （`MIX_SIZE_Y`，不消耗 rng）。缺省 / `y` 缺失 ⇒ `smY` 跟随 X，旧口径不变。
+       */
+      if (useSize && this.sizeSepY) {
+        smY = lifeMul(this.sizeSepY, pr, mixFor(p.vmix, MIX_SIZE_Y));
+      }
       /**
        * ── SizeBySpeedModule（P2）：**倍率**乘在 `sizeOverLifetime` 之外 ──
        *
@@ -4371,7 +5626,40 @@ export class ParticleAnimator {
           mixFor(p.vmix, MIX_ALPHA)
         );
       }
-      if (al <= 0.003) {
+      /**
+       * P1 丝带渲染真值（冻结在 Particle 上供 `dieWithParticles=false` 的 detached
+       * 状态使用）。必须在 alpha 早退**之前**写入：粒子若因自身 alpha 被跳过，
+       * 最后一帧真值应记录为 alpha=0（而不是停留在出生初值，死后 detached 反而显现）。
+       */
+      let trailHw = 0;
+      let tR = 1;
+      let tG = 1;
+      let tB = 1;
+      let tA = 1;
+      let tBaseA = 1;
+      if (useTrail) {
+        trailHw = this.trailSizeAffectsWidth
+          ? p.thw * (p.sizeLocalX * sm)
+          : p.thw;
+        tR = this.trailInheritColor ? cr : 1;
+        tG = this.trailInheritColor ? cg : 1;
+        tB = this.trailInheritColor ? cb : 1;
+        tA = this.trailInheritColor ? ca : 1;
+        tBaseA = this.trailInheritColor ? al : 1;
+        p.trHw = trailHw;
+        p.trR = tR;
+        p.trG = tG;
+        p.trB = tB;
+        p.trA = tA;
+        p.trBaseA = tBaseA;
+        p.trRdw = rdWeight;
+      }
+      /**
+       * P1 `inheritParticleColor=false`：丝带不再继承粒子颜色/alpha ⇒ 粒子 alpha
+       * 为 0 也不能把丝带整条跳过；默认 true 仍保持旧的 alpha 早退。
+       */
+      const trailNoInherit = useTrail && !this.trailInheritColor;
+      if (!trailNoInherit && al <= 0.003) {
         continue;
       }
 
@@ -4382,175 +5670,38 @@ export class ParticleAnimator {
        * 否则丝带会比粒子滞后一个 `tstep`，看起来"脱节"。
        *
        * 每段两个三角形（6 个**独立**顶点 —— 本引擎不建索引缓冲，与 quad 同一套约定），
-       * 带宽方向取线段方向的垂线，半宽 = `p.thw`。
+       * 带宽方向取线段方向的垂线，半宽 = 有效丝带半宽（`sizeAffectsWidth` 时乘粒子尺寸）。
        *
-       * alpha 三因子相乘（对应 Unity 的 `inheritParticleColor=true`）：
+       * alpha 三因子相乘（`inheritParticleColor=true`）：
        *   粒子自身 alpha × `colorOverTrail`(沿带位置) × `colorOverLifetime`(点龄)。
-       * UV：`textureMode=0 (Stretch)` ⇒ u 沿带 0→1、v 跨带 0/1。
+       * `inheritParticleColor=false` ⇒ 基色/alpha 取白(1,1,1,1)，只剩两条 trail alpha 曲线。
+       *
+       * UV：0 Stretch 保留旧口径；1 Tile 按弧长 × 材质 Tiling；2 DistributePerSegment
+       * 按段均分 × 材质 Tiling（见 appendTrailRibbon）。
        */
       if (useTrail) {
-        const tp = p.trail;
-        const m = p.trailCount;
-        const cap = this.trailMaxPts;
-        const head = p.trailHead;
-        let prevX = p.x;
-        let prevY = p.y;
-        let prevA =
-          al * alphaAt(this.trailTrailA, 0) * alphaAt(this.trailLifeA, 0);
-        for (let k = 0; k < m; k++) {
-          // 逻辑顺序：k = 0 最新 … m−1 最旧（环形缓冲逻辑下标 m−1−k）
-          const q = tp[(head + m - 1 - k) % cap];
-          let dx = q.x - prevX;
-          let dy = q.y - prevY;
-          const L = Math.hypot(dx, dy);
-          if (L < 1e-6) {
-            continue;
-          }
-          dx /= L;
-          dy /= L;
-          const nx = -dy * p.thw;
-          const ny = dx * p.thw;
-          const tPos = (k + 1) / m;
-          const tAge = Math.min(
-            1,
-            Math.max(0, (this.systemTime - q.t) / this.trailLife)
-          );
-          const curA =
-            al *
-            alphaAt(this.trailTrailA, tPos) *
-            alphaAt(this.trailLifeA, tAge);
-          const uA = this.trailStretch ? k / m : 0;
-          const uB = this.trailStretch ? (k + 1) / m : 1;
-          const ax = prevX + nx;
-          const ay = prevY + ny;
-          const bx = prevX - nx;
-          const by = prevY - ny;
-          const cx2 = q.x + nx;
-          const cy2 = q.y + ny;
-          const dx2 = q.x - nx;
-          const dy2 = q.y - ny;
-          /**
-           * 顶点顺序 a-b-d / a-d-c；直接逐顶点写入（不每段新建 `tri` 的 7 个嵌套数组
-           * ——审查 P2）。数值与原 `tri` 表逐项一致。
-           */
-          writeTrailVert(
-            pos,
-            uvs,
-            muvs,
-            als,
-            scs,
-            n++,
-            ax,
-            ay,
-            uA,
-            0,
-            prevA,
-            cr,
-            cg,
-            cb,
-            ca,
-            rds,
-            rdWeight
-          );
-          writeTrailVert(
-            pos,
-            uvs,
-            muvs,
-            als,
-            scs,
-            n++,
-            bx,
-            by,
-            uA,
-            1,
-            prevA,
-            cr,
-            cg,
-            cb,
-            ca,
-            rds,
-            rdWeight
-          );
-          writeTrailVert(
-            pos,
-            uvs,
-            muvs,
-            als,
-            scs,
-            n++,
-            dx2,
-            dy2,
-            uB,
-            1,
-            curA,
-            cr,
-            cg,
-            cb,
-            ca,
-            rds,
-            rdWeight
-          );
-          writeTrailVert(
-            pos,
-            uvs,
-            muvs,
-            als,
-            scs,
-            n++,
-            ax,
-            ay,
-            uA,
-            0,
-            prevA,
-            cr,
-            cg,
-            cb,
-            ca,
-            rds,
-            rdWeight
-          );
-          writeTrailVert(
-            pos,
-            uvs,
-            muvs,
-            als,
-            scs,
-            n++,
-            dx2,
-            dy2,
-            uB,
-            1,
-            curA,
-            cr,
-            cg,
-            cb,
-            ca,
-            rds,
-            rdWeight
-          );
-          writeTrailVert(
-            pos,
-            uvs,
-            muvs,
-            als,
-            scs,
-            n++,
-            cx2,
-            cy2,
-            uB,
-            0,
-            curA,
-            cr,
-            cg,
-            cb,
-            ca,
-            rds,
-            rdWeight
-          );
-          prevX = q.x;
-          prevY = q.y;
-          prevA = curA;
-        }
+        n = this.appendTrailRibbon(
+          pos,
+          uvs,
+          muvs,
+          als,
+          scs,
+          rds,
+          n,
+          p.x,
+          p.y,
+          0,
+          p.trail,
+          p.trailHead,
+          p.trailCount,
+          trailHw,
+          tR,
+          tG,
+          tB,
+          tA,
+          tBaseA,
+          rdWeight
+        );
         continue; // 丝带粒子不再画 quad
       }
 
@@ -4657,8 +5808,14 @@ export class ParticleAnimator {
        */
       let du = driftU;
       let dv = driftV;
-      if (cdOn) {
-        du += lifeMul(cd.curve, pr);
+      /**
+       * CustomData 的具体渲染目标：`texUV = _offon·in_TEXCOORD1.xy + uv`。
+       * stream 0 component 0/1（Custom1.x/.y）分别加到 u/v；旧 config 只有 `curve`
+       * （= component 0）⇒ v 不加，逐位不变。其余分量/stream 1 无本引擎 shader 消费。
+       */
+      if (this.cdOn) {
+        if (this.cdCurveX) du += lifeMul(this.cdCurveX, pr);
+        if (this.cdCurveY) dv += lifeMul(this.cdCurveY, pr);
       }
 
       // 位置：整组绕枢轴公转；朝向默认保持粒子自身的初始旋转，**不**跟着轮盘倾转；
@@ -4847,8 +6004,11 @@ export class ParticleAnimator {
            *   尺度"，与 quad 的"单位几何"不同，所以 `sX2` / `sY2` 要在**这里**乘，
            *   而不能像 quad 分支那样折进 `aXX/aYX`（那两个在 mesh 分支里根本不参与）。
            */
-          const lx = mp[vi * 2 + 0] * mk * sX2 + ox;
-          const ly = mp[vi * 2 + 1] * mk * sY2 + oy;
+          const lx0 = mp[vi * 2 + 0] * mk * sX2 + ox;
+          const ly0 = mp[vi * 2 + 1] * mk * sY2 + oy;
+          /** P1 3D 轴投影：本地 X/Y 基经相机系 X/Y 旋转后投影到屏幕（缺省不读） */
+          const lx = p.tiltOn ? lx0 * p.txx + ly0 * p.tyx : lx0;
+          const ly = p.tiltOn ? lx0 * p.txy + ly0 * p.tyy : ly0;
           let px = lx * cs - ly * sn;
           let py = lx * sn + ly * cs;
           if (useNqLocal) {
@@ -4893,8 +6053,11 @@ export class ParticleAnimator {
         for (let q = 0; q < 6; q++) {
           const sx = QUAD_SX[q];
           const sy = QUAD_SY[q];
-          const lx = sx * aXX + sy * aYX + ox;
-          const ly = sx * aXY + sy * aYY + oy;
+          const lx0 = sx * aXX + sy * aYX + ox;
+          const ly0 = sx * aXY + sy * aYY + oy;
+          /** P1 3D 轴投影：本地 X/Y 基经相机系 X/Y 旋转后投影到屏幕（缺省不读） */
+          const lx = p.tiltOn ? lx0 * p.txx + ly0 * p.tyx : lx0;
+          const ly = p.tiltOn ? lx0 * p.txy + ly0 * p.tyy : ly0;
           let px = lx * cs - ly * sn;
           let py = lx * sn + ly * cs;
           if (useNqLocal) {
@@ -4933,6 +6096,45 @@ export class ParticleAnimator {
           }
           n++;
         }
+      }
+    }
+
+    /**
+     * P1 `dieWithParticles=false`：活粒子循环后追加 detached 丝带（冻结颜色/宽度，
+     * 头端按移除后年龄经 colorOverLifetime alpha 继续衰减；点数由 step 淘汰）。
+     */
+    if (this.detachedTrails.length > 0) {
+      for (let di = 0; di < this.detachedTrails.length; di++) {
+        const d = this.detachedTrails[di];
+        if (d.count < 1) {
+          continue;
+        }
+        const hAge = Math.min(
+          1,
+          Math.max(0, (this.systemTime - d.ht) / this.trailLife)
+        );
+        n = this.appendTrailRibbon(
+          pos,
+          uvs,
+          muvs,
+          als,
+          scs,
+          rds,
+          n,
+          d.hx,
+          d.hy,
+          hAge,
+          d.trail,
+          d.head,
+          d.count,
+          d.hw,
+          d.cr,
+          d.cg,
+          d.cb,
+          d.ca,
+          d.baseA,
+          d.rdw
+        );
       }
     }
 
@@ -5007,11 +6209,12 @@ export class ParticleAnimator {
     const driftX = Number.isFinite(c.uv.driftX) ? c.uv.driftX : 0;
     const driftY = Number.isFinite(c.uv.driftY) ? c.uv.driftY : 0;
     let u = driftX * this.systemTime;
-    const v = driftY * this.systemTime;
-    const cd = c.customData;
-    if (cd && cd.enabled && cd.offon !== 0 && this.particles.length > 0) {
+    let v = driftY * this.systemTime;
+    if (this.cdOn && this.particles.length > 0) {
       const p = this.particles[0];
-      u += lifeMul(cd.curve, p.age / p.life);
+      const pr = p.age / p.life;
+      if (this.cdCurveX) u += lifeMul(this.cdCurveX, pr);
+      if (this.cdCurveY) v += lifeMul(this.cdCurveY, pr);
     }
     return { u, v };
   };
@@ -5027,6 +6230,9 @@ export class ParticleAnimator {
       texture: this.cfg.textureFileName,
       groupAngleDeg: this.groupAngle / DEG2RAD,
       systemTime: this.systemTime,
+      ringBufferMode: this.ringMode,
+      simulationSpace: this.simWorld ? 'world' : 'local',
+      cullingMode: this.cullingMode,
       vertices: this.geometry.drawRange.count,
       /** `_Texture` 的 UV 平移（见 getUvOffset） */
       uvOffset: this.getUvOffset(),
@@ -5042,6 +6248,19 @@ export class ParticleAnimator {
           (useSize
             ? lifeMul(this.cfg.sizeModule.curve, p.age / p.life, p.vmix)
             : 1),
+        sizeY:
+          p.sizeY *
+          (useSize
+            ? this.sizeSepY
+              ? lifeMul(
+                  this.sizeSepY,
+                  p.age / p.life,
+                  mixFor(p.vmix, MIX_SIZE_Y)
+                )
+              : lifeMul(this.cfg.sizeModule.curve, p.age / p.life, p.vmix)
+            : 1),
+        /** P1 3D 轴投影基 [localX.x, localX.y, localY.x, localY.y]；未启用为 null */
+        tiltBasis: p.tiltOn ? [p.txx, p.txy, p.tyx, p.tyy] : null,
         rotDeg: p.rot / DEG2RAD,
         /** 出生抽定的 startColor（RGBA，终生不变；见 Particle.sc） */
         sc: [p.sc[0], p.sc[1], p.sc[2], p.sc[3]],
@@ -5066,8 +6285,8 @@ export class ParticleAnimator {
          * 且 `step()` 里受 `trail.lifetime` 截断）。
          */
         trailPts: p.trailCount,
-        /** 丝带半宽（世界单位）；未启用时为 0 */
-        trailHalfWidth: p.thw,
+        /** 丝带有效半宽（世界单位；含 sizeAffectsWidth 乘子）；未启用时为 0 */
+        trailHalfWidth: p.trHw,
       })),
     };
   };
@@ -5107,9 +6326,12 @@ export class ParticleAnimator {
    *   本来就配了 `prewarm: true` 的组开；缺省 true 时构造里也会按 `cfg.prewarm` 判定。
    */
   public restart = (rePrewarm?: boolean): void => {
+    /** P5-b：重播父系统时先把所有子实例清空（含 detached 轨迹），勿触发 death 事件 */
+    this.clearSubEmitterInstances();
     // ★ 先"开跑"：`autoplay: false` 的组靠这一步开始工作（见 `started` 的注释）
     this.started = true;
     this.particles.length = 0;
+    this.detachedTrails.length = 0;
     this.systemTime = 0;
     this.groupAngle = 0;
     this.emitAcc = 0;
@@ -5158,8 +6380,11 @@ export class ParticleAnimator {
    * 刷成空顶点；下次 `restart()` / `ensureStarted()` 再重新开跑。
    */
   public clear = (): void => {
+    /** P5-b：清空父系统时连带清空所有子实例（不触发 death 回调） */
+    this.clearSubEmitterInstances();
     this.started = false;
     this.particles.length = 0;
+    this.detachedTrails.length = 0;
     this.systemTime = 0;
     this.groupAngle = 0;
     this.emitAcc = 0;

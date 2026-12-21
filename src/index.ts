@@ -25,7 +25,7 @@ import {
   VideoAnimator,
   ParticleAnimator,
 } from './animator';
-import { Configs } from './config.type';
+import { Configs, ParticleMeshConfig } from './config.type';
 import { ASSET_PATH } from './constants';
 import * as Scene from './initScene';
 import {
@@ -90,7 +90,10 @@ import {
   writeEventState,
 } from './eventOverrides';
 import { loadEventsFile } from './eventsFile';
-import { validateSubEmitters } from './subEmitterConfig';
+import {
+  resolveSubEmitterBindings,
+  validateSubEmitters,
+} from './subEmitterConfig';
 import { readJsonFile } from './assetText';
 import {
   summarizeReport,
@@ -427,8 +430,8 @@ const main = async () => {
    *
    * `subEmitterConfig.ts` 此前只在 `_regress/75` 里被直接 import，`index.ts` 从未
    * 调用 ⇒ 361 行校验器完全没接线（审查 P2）。这里在装配阶段跑一次，把配置错误
-   * 打到控制台；校验本身是纯函数、无副作用，不改变任何运行时行为（P5-b 才真正
-   * 消费 `subEmitters` / `subOnly`）。没有声明两个字段的工程零输出、零开销。
+   * 打到控制台；校验本身是纯函数、无副作用。运行时（P5-b）用同一份校验口径的
+   * `resolveSubEmitterBindings(configs)` 取生效绑定。没有声明两个字段的工程零输出、零开销。
    */
   const subEmitterIssues = validateSubEmitters(configs);
   subEmitterIssues.forEach((w) => {
@@ -585,6 +588,8 @@ const main = async () => {
    *   这与 `cabinGroups.indexOf(name)` 那套"按名匹配"的口径相同。
    */
   const particleByName: { [name: string]: ParticleAnimator } = {};
+  /** subOnly 模板若被 actionEffects/事件级 particles 引用 ⇒ 单独的动作驱动实例（不独立跑） */
+  const actionOnlyAnimators: ParticleAnimator[] = [];
   /**
    * 指针拖尾（仅 `config.pointerTrail.enabled` 为真时创建）。
    *
@@ -2203,6 +2208,41 @@ const main = async () => {
       spineAssetManager.isLoadingComplete() &&
       !Object.entries(threeAssetList).some(([assetPath, texture]) => !texture)
     ) {
+      /**
+       * 粒子实例的统一构造入口（顶层系统与 P5-b 子发射器实例共用）。
+       * 子实例由父系统池按需调用，构造后由父系统 `update()` 递归推进，不加入
+       * `meshUpdateCallbacks`，也不进入独立的 `particleAnimators` 列表。
+       */
+      const makeParticleAnimator = (
+        cfg: ParticleMeshConfig
+      ): ParticleAnimator =>
+        new ParticleAnimator(
+          cfg,
+          threeAssetList[cfg.textureFileName] as THREE.Texture,
+          cfg.maskFileName
+            ? (threeAssetList[cfg.maskFileName] as THREE.Texture | null)
+            : null,
+          // ★ 只有轿厢组才传姿态模式；其余传 undefined（不干预）
+          cabinGroups.indexOf(cfg.name) >= 0 ? cabinMode : undefined,
+          // ★ 同理：只有轿厢组才补"图元自带倾角"，其余传 0（保持解包原样）
+          cabinGroups.indexOf(cfg.name) >= 0 ? cabinSpriteTiltDeg : 0,
+          // raodong_add 独立噪声贴图；缺省与主贴图共用同一张
+          cfg.raodong && cfg.raodong.textureFileName
+            ? (threeAssetList[
+                cfg.raodong.textureFileName
+              ] as THREE.Texture | null)
+            : null
+        );
+      /** 被 actionEffects / 事件级 particles 引用的粒子组名（用于 subOnly 模板的动作特判） */
+      const actionReferencedNames = new Set<string>();
+      Object.keys(actionEffectNames).forEach((k) =>
+        actionEffectNames[k].forEach((n) => actionReferencedNames.add(n))
+      );
+      eventTable.forEach((e) => {
+        if (Array.isArray(e.particles)) {
+          e.particles.forEach((n) => actionReferencedNames.add(n));
+        }
+      });
       configs?.meshes?.forEach((meshConfig) => {
         switch (meshConfig.type) {
           case 'spine': {
@@ -2602,28 +2642,30 @@ const main = async () => {
              * 背景层之间、Layer_02 的粒子在角色之前/之后"不需要另开渲染通道。
              * 参数与依据见 src/animator/ParticleAnimator.ts 顶部注释。
              *
-             * `maskFileName` 只有 saoguang 有；其余 7 个为 undefined ⇒ 构造里
-             * 用 1×1 白图代替（等价于 Unity 空槽采样得 (1,1,1,1)）。
+             * `subOnly: true` = 子发射器模板：**不独立创建/不独立发射**，也不加入
+             * `meshUpdateCallbacks`。只有当 actionEffects / 事件级 `particles` 真的
+             * 引用它时，才额外建一个动作驱动实例（autoplay:false，放进独立的
+             * actionOnlyAnimators 列表），保持既有 actionEffects 行为可动作。
              */
-            const particleAnimator = new ParticleAnimator(
-              meshConfig,
-              threeAssetList[meshConfig?.textureFileName] as THREE.Texture,
-              meshConfig.maskFileName
-                ? (threeAssetList[
-                    meshConfig.maskFileName
-                  ] as THREE.Texture | null)
-                : null,
-              // ★ 只有轿厢组才传姿态模式；其余传 undefined（不干预）
-              cabinGroups.indexOf(meshConfig.name) >= 0 ? cabinMode : undefined,
-              // ★ 同理：只有轿厢组才补"图元自带倾角"，其余传 0（保持解包原样）
-              cabinGroups.indexOf(meshConfig.name) >= 0 ? cabinSpriteTiltDeg : 0,
-              // raodong_add 独立噪声贴图；缺省与主贴图共用同一张
-              meshConfig.raodong && meshConfig.raodong.textureFileName
-                ? (threeAssetList[
-                    meshConfig.raodong.textureFileName
-                  ] as THREE.Texture | null)
-                : null
-            );
+            if (meshConfig.subOnly === true) {
+              if (
+                meshConfig.name &&
+                actionReferencedNames.has(meshConfig.name)
+              ) {
+                const actionCfg: ParticleMeshConfig = Object.assign(
+                  {},
+                  meshConfig,
+                  {
+                    autoplay: false,
+                  }
+                );
+                const actionAnimator = makeParticleAnimator(actionCfg);
+                particleByName[meshConfig.name] = actionAnimator;
+                actionOnlyAnimators.push(actionAnimator);
+              }
+              break;
+            }
+            const particleAnimator = makeParticleAnimator(meshConfig);
             particleAnimators.push(particleAnimator);
             // ★ `config.actionEffects` 按名字找实例 ⇒ 建索引（见 `particleByName` 的说明）
             if (meshConfig.name) {
@@ -2645,6 +2687,35 @@ const main = async () => {
             break;
         }
       });
+
+      /**
+       * P5-b 子发射器接线：**唯一绑定来源** = `resolveSubEmitterBindings(configs)`。
+       * 解析器已剔除 error 绑定、collision/trigger 与闭合环的边；这里只处理 birth/death
+       * （manual 没有调用入口，明确忽略并 warning）。`subOnly` 模板系统在父系统触发时
+       * 由 `subOnlyTemplates` 配置经 factory 实例化，不依赖独立顶层实例。
+       */
+      const resolvedSubBindings = resolveSubEmitterBindings(configs);
+      resolvedSubBindings.forEach((b) => {
+        const trig =
+          b.binding.trigger === undefined ? 'birth' : b.binding.trigger;
+        if (trig === 'manual') {
+          console.warn(
+            '[subEmitters] %s → %s 使用 manual 触发：本引擎无 manual 调用入口，已忽略',
+            b.parent.name,
+            b.target.name
+          );
+        }
+      });
+      if (resolvedSubBindings.length) {
+        const subEmitterFactory = (cfg: ParticleMeshConfig): ParticleAnimator =>
+          makeParticleAnimator(cfg);
+        particleAnimators.forEach((a) =>
+          a.setSubEmitterBindings(resolvedSubBindings, subEmitterFactory)
+        );
+        actionOnlyAnimators.forEach((a) =>
+          a.setSubEmitterBindings(resolvedSubBindings, subEmitterFactory)
+        );
+      }
 
       /**
        * 指针（鼠标）拖尾粒子（可选）。
@@ -3499,12 +3570,16 @@ const main = async () => {
      * trackTime 保持同步（放在 update 之后会稳定落后一帧）。
      */
     if (syncedSpineAnimators.length) {
-      const currentAction = touchController ? touchController.playingAnimation() : '';
+      const currentAction = touchController
+        ? touchController.playingAnimation()
+        : '';
       for (const a of syncedSpineAnimators) {
         a.mirrorCharacterAnimation(currentAction || null);
       }
     }
     meshUpdateCallbacks.forEach((callback) => callback(d));
+    /** subOnly + actionEffects 的动作驱动实例：与主回调同一帧、同一渲染循环推进 */
+    actionOnlyAnimators.forEach((a) => a.update(d));
     if (Scene.renderer && Scene.scene && Scene.camera) {
       Scene.renderer.render(Scene.scene, Scene.camera);
     }

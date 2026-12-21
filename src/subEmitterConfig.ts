@@ -24,12 +24,11 @@
  * ## 它现在是什么 / 不是什么
  *
  * · **是**：`subEmitters` / `subOnly` 两个字段的**唯一校验真源** —— 纯函数、不依赖 three.js、
- *   不改任何运行时行为。
- * · **不是**：引擎还没消费这两个字段（**P5-b 才接线**：事件出口 + 继承注入 + 实例池）。
- *   在此之前，本模块只被 `_regress/75_回归_子发射器结构.ts` 直接调用 ——
- *   于是"结构"是**被机器钉住的**，而不是只写在文档里的一句愿望。
- *   ★ 因为 `index.ts` 还没 import 它，webpack 不会把它打进 `dist/bundle.js`
- *     ⇒ **本轮产物对壁纸行为零影响**（bundle md5 不变，这是可机检的）。
+ *   不修改入参；`resolveSubEmitterBindings()` 复用同一校验结果，供运行时（P5-b）
+ *   解析父/目标与剔除闭合环边。
+ * · **运行时接线**：`index.ts` 装配期调用 `validateSubEmitters(configs)` 打日志，并用
+ *   `resolveSubEmitterBindings(configs)` 把生效绑定交给 `ParticleAnimator`；`_regress/75`
+ *   继续钉住结构规则与解析结果。
  *
  * ## 校验规则（全部来自 Unity 官方语义，逐字见 `config.type.ts` 的 P5 段）
  *
@@ -58,6 +57,7 @@
 import {
   Configs,
   ParticleMeshConfig,
+  SubEmitterBinding,
   SubEmitterInherit,
 } from '@src/config.type';
 
@@ -329,6 +329,15 @@ export function validateSubEmitters(configs: Configs): SubEmitterWarning[] {
   return out;
 }
 
+/** 校验器判定为 `error` 的绑定（`mesh#index`）——**唯一**的作废判据 */
+function erroredBindings(configs: Configs): Set<string> {
+  return new Set(
+    validateSubEmitters(configs)
+      .filter((w) => w.severity === 'error' && w.index !== undefined)
+      .map((w) => `${w.mesh}#${w.index}`)
+  );
+}
+
 /**
  * 把一份 config 里**实际生效**的绑定摊平成 `父名 → [目标名, ...]`（目录用）。
  *
@@ -339,11 +348,7 @@ export function effectiveSubEmitterTargets(configs: Configs): {
   [parent: string]: string[];
 } {
   /** ★ 只排除 `severity === 'error'` 的绑定：`warn` 档（z 不一致 / 非 burst-only / 成环）仍然生效 */
-  const bad = new Set(
-    validateSubEmitters(configs)
-      .filter((w) => w.severity === 'error' && w.index !== undefined)
-      .map((w) => `${w.mesh}#${w.index}`)
-  );
+  const bad = erroredBindings(configs);
   const out: { [parent: string]: string[] } = {};
   const meshes = (configs && configs.meshes) || [];
   meshes.forEach((m) => {
@@ -355,6 +360,99 @@ export function effectiveSubEmitterTargets(configs: Configs): {
         return;
       }
       (out[m.name] = out[m.name] || []).push(b.target);
+    });
+  });
+  return out;
+}
+
+/**
+ * 一条供运行时消费的子发射器绑定：父/目标都已解析为配置对象，
+ * `binding` 保留 config 里的原始字段（不补缺省值、不复制/改写）。
+ */
+export type ResolvedSubEmitterBinding = {
+  /** 父粒子系统（`binding` = `parent.subEmitters[index]`） */
+  parent: ParticleMeshConfig;
+  /** 在 `parent.subEmitters[]` 中的下标（与校验警告的 `index` 对齐） */
+  index: number;
+  /** 原始绑定对象：`trigger` / `inherit` / `probability` / `instances` / `instanceMaxNum` 原样保留 */
+  binding: SubEmitterBinding;
+  /** 已解析的目标粒子系统（`binding.target` 指向的 `ParticleMeshConfig`） */
+  target: ParticleMeshConfig;
+};
+
+/**
+ * 解析一份 config 里**运行时可用**的子发射器绑定（纯函数，不改入参）。
+ *
+ * 规则（不另起一套校验口径）：
+ *   1. 绑定是否作废，完全以 `validateSubEmitters(configs)` 的 `severity === 'error'`
+ *      为准（引用缺失/找不到/自引用/trigger·inherit 非法/数值越界/未实现触发档…）；
+ *      `warn` 档（z 不一致、非 burst-only 等）**仍然保留**。
+ *   2. 按 config 顺序逐条接纳绑定；若加入 `parent → target` 会让已接纳的图成环
+ *      （`target` 已能沿已接纳边回到 `parent`），则**剔除该条会闭合环的边**。
+ *      校验器对环只给一条 `warn`（没有绑定下标），运行时不能继承这种"警告但照跑"，
+ *      否则实例化会无限递归。结果图必为 DAG；具体剔除哪条由遍历顺序确定。
+ *      `manual` 绑定保留在结果里（供告警）但不执行，因此不参与环约束。
+ *
+ * @returns 按 `meshes[]` / `subEmitters[]` 顺序排列的可用绑定；无则 `[]`。永不抛异常。
+ */
+export function resolveSubEmitterBindings(
+  configs: Configs
+): ResolvedSubEmitterBinding[] {
+  const meshes = (configs && configs.meshes) || [];
+  const byName: { [name: string]: ParticleMeshConfig } = {};
+  for (const m of meshes) {
+    if (m && m.type === 'particle' && m.name) {
+      byName[m.name] = m;
+    }
+  }
+  const bad = erroredBindings(configs);
+  const out: ResolvedSubEmitterBinding[] = [];
+  /** 已接纳边的邻接表（环检测只看真正会生效的边） */
+  const adj: { [name: string]: string[] } = {};
+  const reaches = (from: string, want: string): boolean => {
+    if (from === want) {
+      return true;
+    }
+    const seen: { [name: string]: boolean } = { [from]: true };
+    const todo = [from];
+    while (todo.length) {
+      const n = todo.pop() as string;
+      for (const nx of adj[n] || []) {
+        if (nx === want) {
+          return true;
+        }
+        if (!seen[nx]) {
+          seen[nx] = true;
+          todo.push(nx);
+        }
+      }
+    }
+    return false;
+  };
+
+  meshes.forEach((m) => {
+    if (!m || m.type !== 'particle' || !m.name || !m.subEmitters) {
+      return;
+    }
+    m.subEmitters.forEach((b, i) => {
+      if (!b || !b.target || bad.has(`${m.name}#${i}`)) {
+        return;
+      }
+      const target = byName[b.target];
+      if (!target) {
+        return;
+      }
+      const rawTrigger = b.trigger === undefined ? 'birth' : b.trigger;
+      // 闭合环的边直接丢弃（配置顺序确定性地保留先出现的边）。
+      // manual 运行时无调用入口、也不会执行，不参与生效 DAG 的环约束
+      // （否则一条被忽略的 manual 边可能把可用的 birth/death 边误判成环）。
+      if (rawTrigger === 'birth' || rawTrigger === 'death') {
+        if (reaches(b.target, m.name)) {
+          return;
+        }
+        (adj[m.name] = adj[m.name] || []).push(b.target);
+      }
+      out.push({ parent: m, index: i, binding: b, target });
     });
   });
   return out;
