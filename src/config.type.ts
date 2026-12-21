@@ -2632,9 +2632,10 @@ export type ParticleMeshConfig = MeshConfig & {
    * Unity MainModule `simulationSpace`（raw `moveWithTransform`）：
    *   `'local'`（缺省，0）= 粒子跟随发射器；`'world'`（1）= 粒子在世界空间模拟。
    *
-   * 2026-12-21 P2：运行期跟踪发射器（`mesh.position`）的每帧位移：Local 下粒子
-   * 局部坐标不变（世界位置随发射器平移）；World 下把局部坐标反向平移补偿，使
-   * 已发射粒子保持在世界定点。`trail.worldSpace` 的轨迹点按同一规则处理。
+   * 2026-12-21 P2/P3：运行期跟踪发射器 `mesh.position` / `mesh.quaternion` /
+   * `mesh.scale` 的完整 TRS 变化：Local 下粒子局部坐标不变（跟随发射器变换）；
+   * World 下按 `inv(T_new)·T_old` 补偿粒子局部坐标/速度/轨迹，使已发射粒子保持在
+   * 世界定点。`trail.worldSpace` 的轨迹点按同一规则处理。
    * `world` 仍解除 `InheritVelocityModule` 的 Local 守卫（官方语义：Local 下忽略）。
    */
   simulationSpace?: 'local' | 'world';
@@ -3468,6 +3469,28 @@ export type ParticleMeshConfig = MeshConfig & {
      * "从 Shape Transform 中心向外"的径向混合。缺省 0 ⇒ 不生效。
      */
     sphericalDirectionAmount?: number;
+    /**
+     * Unity `ShapeModule.randomPositionAmount`（prefab 本地单位，0..1）：
+     * *"Move the starting positions by a random amount, up to this maximum value."*
+     *
+     * Unity 2022.3 实测（各形状逐轴测分布）：出生时每个本地轴叠加一个均匀随机偏移
+     * `uniform(-1,1) · amount · m_Scale_axis`，在 `m_Rotation` / `m_Position` 之前
+     * 施加（与形状采样点同一本地空间）；`m_Scale_axis` 是 **形状缩放**（不是盒体半长：
+     * Box scale.x=10 时偏移范围 ±10）。缺省 / 0 ⇒ 不消耗 rng、旧工程逐位不变。
+     * 需要时解码器同时写出 `boxZ`（缺省按 1）。
+     */
+    randomPositionAmount?: number;
+    /**
+     * Unity `ShapeModule.alignToDirection`：*"Align particles based on their initial
+     * direction of travel."*
+     *
+     * Unity 2022.3 BakeMesh 实测：出生时把粒子朝向四元数设为 `LookRotation(初始速度)`
+     * （粒子本地 +Z 朝向 **−速度**，本地 +Y 取世界 up 在垂直速度平面的投影；再绕本地
+     * Z 施加 `−startRotation` 滚转）；2D 屏幕看到的是该 3D 过朝向的投影 —— 速度位于
+     * 屏幕平面内时四边形会被**侧向压扁**（本地一个轴投影为 0），不是屏幕内旋转。
+     * 本引擎用粒子级 `tiltBasis` 投影本地 X/Y 轴复现该投影；缺省 false ⇒ 旧路径逐位不变。
+     */
+    alignToDirection?: boolean;
   };
   clamp: {
     enabled: boolean;
@@ -3488,7 +3511,14 @@ export type ParticleMeshConfig = MeshConfig & {
     strength: number;
     frequency: number;
     damping: boolean;
-    /** 2 = High = 3D 噪声 */
+    /**
+     * Unity `ParticleSystemNoiseQuality`：**0 Low(1D) / 1 Medium(2D) / 2 High(3D)**。
+     *
+     * Unity 2022.3 实测（固定坐标网格）：Low 的位移分量分别只依赖单个坐标（`N_x=f(y)`、
+     * `N_y=f(z)`、`N_z=f(x)`，= 三路 1D 势场的 curl 复用）；Medium 用二维势场
+     * （`(y,z)/(z,x)/(x,y)` 三路平面），High 用 3D 势场。三者绝对场不同、幅值
+     * Low > Medium > High。缺省 / 2 ⇒ 与既有 High 路径逐位一致。
+     */
     quality: number;
     positionAmount: number;
     gain: number;
@@ -3575,6 +3605,24 @@ export type ParticleMeshConfig = MeshConfig & {
     strengthY?: number;
     /** `NoiseModule.strengthZ`（仅 `separateAxes = true` 时生效）；缺省回退到 `strength` */
     strengthZ?: number;
+    /**
+     * Unity `NoiseModule.remapEnabled`（2022-12-21 P3）：把**最终噪声值**过 `remap` 曲线。
+     *
+     * Unity 2022.3 实测（固定坐标+已知 remap 曲线）：每个轴的原始噪声分量 `n ∈ [-1,1]`
+     * 先归一化到 `t = (n + 1) / 2 ∈ [0,1]`，再按 remap 曲线求值作为该轴的新分量
+     * （单位 remap 曲线 `0→1` ⇒ `(n+1)/2`；线性 `-1→1` 曲线与未开启 remap 逐值相同；
+     * 常量 2 ⇒ 各轴恒为 2）。`separateAxes` 时三轴分别用 `remap`(X)/`remapY`/`remapZ`；
+     * 否则只用 `remap`。缺省 false ⇒ 不消耗 rng、旧工程逐位不变。
+     * ⚠️ Unity 2022.3 不存在 Multiplicative/Additive remap mode 字段（Inspector 只有开关
+     *    + 曲线）；此处的语义就是该版本的实测唯一口径。
+     */
+    remapEnabled?: boolean;
+    /** Unity `NoiseModule.remap`（= X 轴 remap 曲线；`MinMaxCurve` 的 x 轴为归一化噪声值）。 */
+    remap?: ParticleMinMax;
+    /** `NoiseModule.remapY`：仅 `separateAxes = true` 且 `remapEnabled` 时消费。 */
+    remapY?: ParticleMinMax;
+    /** `NoiseModule.remapZ`：仅 `separateAxes = true` 且 `remapEnabled` 时消费（rotation 取 z）。 */
+    remapZ?: ParticleMinMax;
   };
   /** 整组绕枢轴匀速自转（摩天轮轮毂）。pivot 是**相对本 mesh 原点**的世界单位偏移。
    *  ★ 未挂自转的系统（star / saoguang）在 config 里是 `null` —— 类型必须含 null，
@@ -3855,8 +3903,8 @@ export type ParticleMeshConfig = MeshConfig & {
  *
  * ⚠️ `'collision'` / `'trigger'` 依赖的 **Collision / Trigger 模块本工程明确不复刻**
  * （见 `docs/design/RESEARCH_粒子系统复刻参考.md` §4.16）⇒ 这两个值**声明合法但校验器判 error 并剔除**，
- * 不会执行。`'manual'` 声明合法但**运行时明确忽略**（没有 `TriggerSubEmitter` 调用入口）；
- * 只有 `birth` / `death` 会真正触发。
+ * 不会执行。`'manual'` 由运行期公开 API `ParticleAnimator.triggerManualSubEmitter`
+ * （对应 Unity `ParticleSystem.TriggerSubEmitter`）触发；`birth` / `death` 随粒子事件触发。
  */
 export type SubEmitterTrigger =
   | 'birth'
@@ -3881,10 +3929,12 @@ export type SubEmitterTrigger =
  *                  the parent system, when sampling MainModule curves in the Sub-Emitter**."
  * ```
  *
- * `'duration'`（2026-12-21 P2 实现）：口径按官方逐字 —— 子粒子出生时采样自己的
- *   MainModule 曲线（startLifetime/startSpeed/startSize/startRotation）改用**父系统**
- *   的归一化 `age / duration`（looping 父系统按周期回绕，非循环钳 0..1）；
- *   子实例自身时钟/寿命仍按自身口径运行。其余四位见上。
+ * `'duration'`（2026-12-21 P3 复核）：Unity 2022.3.62f2 探针（Birth/Death/Manual 全覆盖，
+ *   父系统 duration=4 与粒子 lifetime=10 刻意不同）实测——子发射器粒子的 MainModule
+ *   曲线**无论该位是否设置**都按**父粒子归一化寿命 `age / life`** 采样（birth=0、
+ *   death=1、manual=age/life），设置 `InheritDuration` 未观察到任何差异（按该版本
+ *   runtime 行为视为无额外效果；文档描述的"父系统 duration/age"口径未在 2022.3 生效）。
+ *   引擎按实测行为实现：所有子发射器都以父粒子 `pr` 作为初始 MainModule 采样时间。
  */
 export type SubEmitterInherit =
   | 'color'

@@ -398,9 +398,9 @@ def _wire_sub_emitters(
     The decoder emits Unity PPtr target metadata (``meta.sub_emitter_targets``)
     alongside placeholder names because particle names are de-duplicated later
     (``SubEmitter0_2`` etc.) and action prefabs get a ``fx_<state>_`` prefix.
-    Every target referenced by a kept (runtime-valid, acyclic birth/death)
+    Every target referenced by a kept (runtime-valid, acyclic birth/death/manual)
     binding is marked ``subOnly: true`` so it is treated as a template rather
-    than an independent emitter; self-references, manual/collision bindings and
+    than an independent emitter; self-references, collision/trigger bindings and
     cycle-closing edges do not hide their target. Missing/stale references warn
     and drop only that binding; non-sub-emitter particles are untouched.
     """
@@ -488,9 +488,9 @@ def _wire_sub_emitters(
             model.pop("subEmitters", None)
         resolved_lists.append((model, resolved))
 
-    # 只有运行时真的会执行的 birth/death 边才把目标标成 subOnly，并且先按
-    # 配置顺序剔除闭合环的边（与 TS resolver 同口径）。自引用、manual、
-    # collision/trigger、非法字段绑定的目标不能被误标成模板而整组消失。
+    # 只有运行时真的会执行的 birth/death/manual 边才把目标标成 subOnly，并且先按
+    # 配置顺序剔除闭合环的边（与 TS resolver 同口径）。自引用、collision/trigger、
+    # 非法字段绑定的目标不能被误标成模板而整组消失。
     adj: dict[str, list[str]] = {}
 
     def reaches(start: str, want: str) -> bool:
@@ -517,7 +517,10 @@ def _wire_sub_emitters(
                 continue
             if not _sub_binding_runtime_valid(resolved_binding):
                 continue
-            if resolved_binding.get("trigger", "birth") not in ("birth", "death"):
+            if (
+                resolved_binding.get("trigger", "birth")
+                not in ("birth", "death", "manual")
+            ):
                 continue
             if reaches(target_name, parent_name):
                 continue

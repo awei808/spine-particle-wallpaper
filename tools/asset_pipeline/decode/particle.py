@@ -1398,17 +1398,32 @@ def build_particle_model(
         sda = float(shape.get("sphericalDirectionAmount", 0.0) or 0.0)
         if abs(sda) > 1e-9:
             shape_cfg["sphericalDirectionAmount"] = sda
+        # 2026-12-21 P3: randomPositionAmount / alignToDirection (Unity 2022.3 probe).
+        # Emitted only when non-zero/true so calibrated legacy/extended goldens
+        # for every other shape stay byte-identical.
+        rpa = float(shape.get("randomPositionAmount", 0.0) or 0.0)
+        if abs(rpa) > 1e-9:
+            shape_cfg["randomPositionAmount"] = rpa
+            if "boxZ" not in shape_cfg:
+                shape_cfg["boxZ"] = float((shape.get("m_Scale") or {}).get("z", 1.0))
+        if bool(shape.get("alignToDirection", False)):
+            shape_cfg["alignToDirection"] = True
     noise_enabled = bool(noise_m.get("enabled", False))
     noise_strength_curve = noise_m.get("strength") or {}
     noise_strength = float(noise_strength_curve.get("scalar", 1.0))
     if extended and not noise_enabled and int(noise_strength_curve.get("minMaxState", 0) or 0) != 0:
         noise_strength = 0.0
+    quality_raw = noise_m.get("quality", 2)
+    try:
+        noise_quality = int(quality_raw) if quality_raw is not None else 2
+    except (TypeError, ValueError):
+        noise_quality = 2
     noise_cfg: dict[str, Any] = {
         "enabled": noise_enabled,
         "strength": noise_strength,
         "frequency": float(noise_m.get("frequency", 0.5)),
         "damping": bool(noise_m.get("damping", True)),
-        "quality": int(noise_m.get("quality", 2) or 2),
+        "quality": noise_quality,
         "positionAmount": float((noise_m.get("positionAmount") or {}).get("scalar", 1.0)),
         "gain": 1.0,
     }
@@ -1565,6 +1580,18 @@ def build_particle_model(
                 noise_cfg["octaveScale"] = float(noise_m.get("octaveScale", 2.0))
         if noise_m.get("separateAxes"):
             noise_cfg["separateAxes"] = True
+        # 2026-12-21 P3: NoiseModule.remapEnabled + remap/remapY/remapZ curves.
+        # Prefab NoiseModule always carries a default `remap` curve (-1..1), even
+        # when remapEnabled is false; only emit when enabled so calibrated
+        # legacy/extended goldens (all 0 remapEnabled) are unchanged.
+        if bool(noise_m.get("remapEnabled", False)):
+            noise_cfg["remapEnabled"] = True
+            for src_key in ("remap", "remapY", "remapZ"):
+                c = noise_m.get(src_key)
+                if isinstance(c, dict):
+                    noise_cfg[src_key] = _curve(
+                        c, 1.0, 0.0, extended=bool(noise_curve_extended)
+                    )
     if uv_cfg["enabled"]:
         # Raw Unity UVModule has separate `mode` (Grid=0 / Sprites=1) and
         # `timeMode` (Lifetime=0 / Speed=1 / FPS=2).  The old decoder read

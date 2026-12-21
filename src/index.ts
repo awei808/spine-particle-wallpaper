@@ -2690,33 +2690,26 @@ const main = async () => {
       });
 
       /**
-       * P5-b 子发射器接线：**唯一绑定来源** = `resolveSubEmitterBindings(configs)`。
-       * 解析器已剔除 error 绑定、collision/trigger 与闭合环的边；这里只处理 birth/death
-       * （manual 没有调用入口，明确忽略并 warning）。`subOnly` 模板系统在父系统触发时
-       * 由 `subOnlyTemplates` 配置经 factory 实例化，不依赖独立顶层实例。
+       * P5-b/P3 子发射器接线：**唯一绑定来源** = `resolveSubEmitterBindings(configs)`。
+       * 解析器已剔除 error 绑定、collision/trigger 与闭合环的边；birth/death 随粒子
+       * 事件触发，manual 通过 `ParticleAnimator.triggerManualSubEmitter(index)` 公开 API
+       * 触发（本文件不主动调用）。`subOnly` 模板系统在父系统触发时由 factory 实例化，
+       * 不依赖独立顶层实例。
        */
       const resolvedSubBindings = resolveSubEmitterBindings(configs);
-      resolvedSubBindings.forEach((b) => {
-        const trig =
-          b.binding.trigger === undefined ? 'birth' : b.binding.trigger;
-        if (trig === 'manual') {
-          console.warn(
-            '[subEmitters] %s → %s 使用 manual 触发：本引擎无 manual 调用入口，已忽略',
-            b.parent.name,
-            b.target.name
-          );
-        }
-      });
-      if (resolvedSubBindings.length) {
-        const subEmitterFactory = (cfg: ParticleMeshConfig): ParticleAnimator =>
-          makeParticleAnimator(cfg);
-        particleAnimators.forEach((a) =>
-          a.setSubEmitterBindings(resolvedSubBindings, subEmitterFactory)
-        );
-        actionOnlyAnimators.forEach((a) =>
-          a.setSubEmitterBindings(resolvedSubBindings, subEmitterFactory)
-        );
-      }
+      const subEmitterFactory = (cfg: ParticleMeshConfig): ParticleAnimator =>
+        makeParticleAnimator(cfg);
+      /**
+       * ★ 即使 `resolvedSubBindings` 为空也调用 `setSubEmitterBindings`：
+       *   带 `subEmitters` 配置但绑定全被过滤掉的系统会把 prewarm 推迟到这里，
+       *   跳过调用会让它永远不预热（空绑定路径内部会 `flushPendingPrewarm`）。
+       */
+      particleAnimators.forEach((a) =>
+        a.setSubEmitterBindings(resolvedSubBindings, subEmitterFactory)
+      );
+      actionOnlyAnimators.forEach((a) =>
+        a.setSubEmitterBindings(resolvedSubBindings, subEmitterFactory)
+      );
 
       /**
        * 指针（鼠标）拖尾粒子（可选）。

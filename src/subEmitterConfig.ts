@@ -391,7 +391,8 @@ export type ResolvedSubEmitterBinding = {
  *      （`target` 已能沿已接纳边回到 `parent`），则**剔除该条会闭合环的边**。
  *      校验器对环只给一条 `warn`（没有绑定下标），运行时不能继承这种"警告但照跑"，
  *      否则实例化会无限递归。结果图必为 DAG；具体剔除哪条由遍历顺序确定。
- *      `manual` 绑定保留在结果里（供告警）但不执行，因此不参与环约束。
+ *      `manual` 绑定由 `ParticleAnimator.triggerManualSubEmitter()` 触发，和
+ *      `birth`/`death` 一样是可执行边，因此同样参与环约束。
  *
  * @returns 按 `meshes[]` / `subEmitters[]` 顺序排列的可用绑定；无则 `[]`。永不抛异常。
  */
@@ -444,9 +445,13 @@ export function resolveSubEmitterBindings(
       }
       const rawTrigger = b.trigger === undefined ? 'birth' : b.trigger;
       // 闭合环的边直接丢弃（配置顺序确定性地保留先出现的边）。
-      // manual 运行时无调用入口、也不会执行，不参与生效 DAG 的环约束
-      // （否则一条被忽略的 manual 边可能把可用的 birth/death 边误判成环）。
-      if (rawTrigger === 'birth' || rawTrigger === 'death') {
+      // manual 也由公开 API 执行（triggerManualSubEmitter），和 birth/death 一样
+      // 参与环约束；collision/trigger 已被 validator 标 error 不会进入此处。
+      if (
+        rawTrigger === 'birth' ||
+        rawTrigger === 'death' ||
+        rawTrigger === 'manual'
+      ) {
         if (reaches(b.target, m.name)) {
           return;
         }
