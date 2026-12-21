@@ -39,27 +39,31 @@
 > 2026-12-18 已修复并回归（`_regress/115`）：限速 dampen 公式 / 总速度钳制 / by-speed 读钳后速度、
 > 重力不乘 localScale、CurveMode（TwoCurves）、锥形方向 `tan(angle)·ρ/ρ_max`、m_Scale 显式 0、
 > S9 qiqiu/niao `nodeQuat` 位置+速度投影、逐属性独立随机系数、limit=0 零上限、以及 S9 配置补齐。
-> 2026-12-21 已完成 P0/P1 以及 P2 / 剩余项补全（decoder → scene adapter → we_projector → config schema →
+> 2026-12-21 已完成 P0/P1/P2 与 P3 近似项补全（decoder → scene adapter → we_projector → config schema →
 > runtime → Python/TS 回归）：Color RGB 梯度、gravity/startDelay 曲线、形状 15/16/17/18、方向随机量、
-> rateOverDistance、simulationSpace 移动发射器、culling 离屏暂停/补算、Trail textureMode 3/4 + RGB、
-> sortMode、per-key 切线 Hermite、UV SingleRow 解码修复、SubEmitter inherit.duration。详见
+> `alignToDirection` / `randomPositionAmount`、rateOverDistance、simulationSpace 移动发射器
+> （完整 position/rotation/scale TRS 补偿）、culling 离屏暂停/补算（含发射器运动历史重放）、
+> Trail textureMode 3/4 + RGB、sortMode、per-key 切线 Hermite、UV SingleRow 解码修复、
+> Noise quality Low/Medium + remapEnabled/remap + nodeQuat 本地 3D 采样、SubEmitter manual API /
+> prewarm / inherit.duration、以及 S6/S8 本地配置重新生成。详见
 > `docs/reports/REPORT_粒子系统P0补全_2026-12-21.md`、`REPORT_粒子系统P1补全_2026-12-21.md`、
-> `REPORT_粒子系统剩余项_2026-12-21.md`。以下为**仍未做/仍近似**的项，当前 S6/S8/S9 观感可接受，不阻塞发布：
+> `REPORT_粒子系统剩余项_2026-12-21.md`、`REPORT_粒子系统近似项补全_2026-12-21.md`。
+> 以下为**仍未做/仍近似**的项，当前 S6/S8/S9 观感可接受，不阻塞发布：
 
 - **模块近似与未覆盖字段**：
-  - `rotation3D` 以 2D 正交投影近似；Ring Buffer 的模式行为由合成回归固定，尚无 Unity runtime golden 逐值对照；SubEmitter inherit size/duration 也无父/子不同缩放组合的 Unity golden 对照。
-  - `cullingMode` 已按相机可见矩形/视锥实现离屏暂停（`PauseAndCatchup` 分块补算，上限 30s；无 viewport 信息的无头回归按可见处理）。发射器在离屏期间用 `emitterVelocity` 移动并与补算组合时，补算阶段按当前发射器位置近似（未重放历史路径）。
-  - `simulationSpace='world'` 的移动发射器已实现局部坐标反向补偿（`emitterVelocity` 或外部更新 `mesh.position`）；仅跟踪平移，发射器旋转/缩放变更未跟踪。
+  - `rotation3D` 仍以 2D 正交投影近似；Ring Buffer 行为由合成回归与 reference fixture 固定（无 Unity 逐粒子数值数组 golden）；SubEmitter inherit size 的父子不同 `localScale`/`unitScale` 组合仍无 Unity golden（仅合成回归）。
+  - `cullingMode` 已按相机可见矩形/视锥实现离屏暂停（`PauseAndCatchup` 分块补算，上限 30s，见 `_regress/127`）；补算会重放离屏期间的**平移**历史路径与 `rateOverDistance` 插值，但历史旋转/缩放对**新生粒子**的形状姿态不重放（已有粒子的完整 TRS 补偿正常）；离屏可见性判定仍按 `mesh.position + 局部粒子坐标` 近似（未完整变换 mesh 旋转/缩放后的包围盒）。
+  - `simulationSpace='world'` 已跟踪 `mesh.position` / `mesh.quaternion` / `mesh.scale` 的完整 2D 线性投影并补偿粒子位置/速度/轨迹；三维倾斜仅按屏幕投影处理（无透视）。
   - CustomData stream 0 的 component 0/1 用于现有 UV/扰动路径；其他 stream/component 解码保留为 metadata，暂不影响 geometry。
-  - Trail textureMode 3 RepeatPerSegment / 4 Static 与 RGB / TwoGradients 已实现；Static 的冻结 U 按粒子累计世界行程记录（与 Unity 2022.3 实测对齐）。**已有 S6/S8 config 若未重新生成，仍缺 `tangentsA/B`、`colorOver*ColorKeys` 等新字段，会继续走旧的线性/alpha-only 路径**；需要批处理重新生成或同步既有 config。
-  - 形状 Mesh/Sprite 族（`6 Mesh` / `13-14 MeshRenderer/SkinnedMeshRenderer` / `19-20 Sprite*`）仍落圆盘兜底并写 warning：1295 个系统使用数为 0，当前解码器不携带网格/精灵几何数据；Donut / Rectangle / BoxShell / BoxEdge 已实现（`_regress/126`）。`ShapeModule.alignToDirection` / `randomPositionAmount` 未接入运行时（扫描 9 条 randomDirectionAmount 已实现，randomPositionAmount 仅 1 条，alignToDirection 未发现使用）。
-- **SubEmitter 运行边界**：已支持 Birth/Death、概率、有限实例池、递归预算/深度保护及 size/color/rotation/lifetime/duration 继承；Manual / Collision / Trigger 无调用路径而不执行，prewarm 期间不触发子系统。池槽在后续 LRU 复用前保持活动，因此循环子系统会继续模拟。inherit.duration 无 Unity golden 逐值对照（按父系统归一化 age/duration 采样子 MainModule 曲线）。
+  - 形状 Mesh/Sprite 族（`6 Mesh` / `13-14 MeshRenderer/SkinnedMeshRenderer` / `19-20 Sprite*`）仍落圆盘兜底并写 warning：1295 个系统使用数为 0，ShapeModule 的 `m_Mesh`/`m_Sprite` 探针为 `{0,0}`，解码器/本地 asset cache 无该几何数据；`alignToDirection` / `randomPositionAmount` 已实现（`_regress/127`）。Donut / Rectangle / BoxShell / BoxEdge 已实现（`_regress/126`）。
+- **SubEmitter 运行边界**：已支持 Birth/Death/Manual（`ParticleAnimator.triggerManualSubEmitter(index?, particle?)`）、概率、有限实例池、递归预算/深度保护、size/color/rotation/lifetime/duration 继承；prewarm 在 `setSubEmitterBindings` 后补跑并逐帧推进子实例。Collision / Trigger 依赖本工程不复刻的模块数据，仍被校验器剔除。`inherit.duration`：Unity 2022.3.62f2 探针在 Birth/Death/Manual 下观察到 MainModule 曲线始终按父粒子 `age/life` 采样、该位无额外可观测差异，引擎按此实测实现并入库 fixture（`docs/design/RESEARCH…` 所述"父系统 duration/age"口径在该 Unity 版本未生效）。池槽在后续 LRU 复用前保持活动，因此循环子系统会继续模拟。
 - **Noise 的近似**：
-  - 自实现 Perlin/Curl 场 + gain 校准，绝对量级不可与 Unity 逐值对齐；quality Low/Medium 未完整还原；`remapEnabled/remap` 未实现（全包 0 启用）。
-  - `nodeQuat`（S9 qiqiu/niao）下仍用屏幕 `p.x/p.y` 采样、力加在屏幕 x/y，未做本地 3D 坐标投影；需等噪声 3D/专项改造（优先级低）。
-- **Prewarm 非 Unity 精确语义**：当前模拟到粒子数达上限或超时（S9 qiqiu 约 4s 填满 7 颗，Unity 年龄分布更老）；保留现有近似。
+  - 自实现 Perlin/Curl 场 + gain 校准，绝对量级/Perlin hash 不可与 Unity 逐值对齐；quality Low/Medium 已按 Unity 实测的 1D/2D 势场维度实现（相对幅值校准，非逐值）；`remapEnabled/remap` 已按 Unity 2022.3 公式实现（逐轴 `n→curve((n+1)/2)`；该版本不存在 Multiplicative/Additive remap mode 字段，全包仍 0 启用）。
+  - `nodeQuat`（S9 qiqiu/niao）现按节点四元数逆变换到本地 3D 坐标采样噪声再旋回世界投影（`p.z` 保存完整深度），无 `nodeQuat` 路径逐位不变；节点为纯 2D 时的旋转/缩放历史仍按屏幕 2D 近似。
+- **Prewarm 非 Unity 精确语义**：当前模拟到粒子数达上限或超时（S9 qiqiu 约 4s 填满 7 颗，Unity 年龄分布更老）；保留现有近似。子发射器在预热期间正常触发，但预热停止条件仍只看父系统粒子数。
 - **S6 hua01/hua02 `looping=false` 改为常驻循环**：有意适配，非严格 Unity 循环；保留（需原版实录再定）。
-- **Unity 基准未入库**：`_regress/115`、`126` 固化公式与合成数据/本机 Unity 2022.3 实测值，Unity 探针工程/输出不在仓库（本机 `D:\Unity\exp\pprobe`）；可补 reference fixture / golden test。115/126 未强制 public 与 demo config 逐字段同步（public 为本地 gitignored 素材）。
+- **S6/S8 本地生成配置**：已用源资源重新 `unpack`/`project` 到 gitignored 的 `work/extracted` 与 `build/wallpapers`，新 config 含 `tangentsA/B`、`colorKeys` 等字段并通过 `validate`；`Asuna_S8.trail01` 由 profile 显式覆盖为 `legacy`（保持旧契约）。`public/assets/`（本地 S9 开发素材）未批处理同步；如需部署工程同步需另行 copy。
+- **Unity 基准**：reference fixture 已入库 `tools/asset_pipeline/tests/fixtures/unity_particle_reference_2022_3.json`，`_regress/127` 与 Python `test_p3_particle_fixes.py` 对其校验；Unity 探针工程/原始输出仍仅在本机，不入库。
 
 #### 1.5.1 全皮肤粒子模块缺口清单（来源：`work/audit/spine_particle_modules_scan2.json`，2026-12-20）
 
