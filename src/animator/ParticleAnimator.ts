@@ -129,7 +129,9 @@ type SubEmitterSlot = {
 type SubEmitterPool = {
   binding: SubEmitterBinding;
   target: ParticleMeshConfig;
-  trigger: 'birth' | 'death';
+  /** 原 config `subEmitters[]` 下标（Unity `TriggerSubEmitter(index)` 用） */
+  bindingIndex: number;
+  trigger: 'birth' | 'death' | 'manual';
   probability: number;
   inheritSize: boolean;
   inheritColor: boolean;
@@ -156,8 +158,9 @@ type InheritedProps = {
   rot: number;
   lifeFrac: number;
   /**
-   * P2 `InheritDuration`：父系统归一化的 `age / duration`（looping 时按周期回绕，
-   * 非循环钳 0..1）；用于子实例出生时采样 MainModule 的曲线（而不是固定在 t=0）。
+   * 兼容字段：Unity 2022.3 探针显示子发射器 MainModule 曲线始终按父粒子归一化
+   * 寿命 `age / life` 采样（`InheritDuration` 位无额外可观测差异）；实际采样时间
+   * 保存在子实例的 `subEmitterMainT`（与是否声明该继承位无关）。
    */
   durationFrac?: number;
 };
@@ -420,20 +423,33 @@ function noiseScalar(
   z: number,
   oct: number,
   mul: number,
-  scale: number
+  scale: number,
+  quality = 2
 ): number {
+  const scalarLayer = (f: number): number => {
+    if (quality === 2) {
+      return psiLayer(3, x, y, z, f);
+    }
+    const ox = NOISE_OFFSET_X[3];
+    const oy = NOISE_OFFSET_Y[3];
+    const oz = NOISE_OFFSET_Z[3];
+    if (quality === 1) {
+      return perlin3(x * f + ox, y * f + oy, oz);
+    }
+    return perlin3(x * f + ox, oy, oz);
+  };
   if (oct <= 1) {
-    return psiLayer(3, x, y, z, 1);
+    return scalarLayer(1);
   }
   let amp = 1;
   let f = 1;
   let range = 1;
-  let sum = psiLayer(3, x, y, z, 1);
+  let sum = scalarLayer(1);
   for (let k = 1; k < oct; k++) {
     amp *= mul;
     f *= scale;
     range += amp;
-    sum += psiLayer(3, x, y, z, f) * amp;
+    sum += scalarLayer(f) * amp;
   }
   return sum / range;
 }
@@ -488,6 +504,80 @@ function addLayerCurl(
  *   ⚠️ `mul = 0` 时高层的振幅全 0、`Σ振幅 = 1` ⇒ 结果退回单层（用 `k === 0` 直接
  *   `copy` + `range !== 1` 才除 ⇒ 连浮点结合顺序都不引入差异）。
  */
+/**
+ * P3（2026-12-21）：低维势场（Unity `NoiseModule.quality` 实测口径）。
+ *
+ *   · `quality = 2 High(3D)` ⇒ 3D Perlin 势场（原 `psiLayer`，逐位不变）；
+ *   · `quality = 1 Medium(2D)` ⇒ 三路 2D 势场 `(y,z)/(z,x)/(x,y)`（各自用不同偏移）；
+ *   · `quality = 0 Low(1D)` ⇒ 三路 1D 势场 `z/x/y`（各自用不同偏移）。
+ *
+ * 取 curl 后：Low 的 `N_x/N_y/N_z` 分别只依赖 `y/z/x`（固定坐标网格实测）；
+ * Medium 的各分量依赖两个坐标；High 依赖三个坐标。
+ */
+function psiLayerQ(
+  i: number,
+  x: number,
+  y: number,
+  z: number,
+  f: number,
+  quality: number
+): number {
+  if (quality === 2) {
+    return psiLayer(i, x, y, z, f);
+  }
+  const ox = NOISE_OFFSET_X[i];
+  const oy = NOISE_OFFSET_Y[i];
+  const oz = NOISE_OFFSET_Z[i];
+  if (quality === 1) {
+    if (i === 0) {
+      return perlin3(y * f + ox, z * f + oy, oz);
+    }
+    if (i === 1) {
+      return perlin3(z * f + ox, x * f + oy, oz);
+    }
+    return perlin3(x * f + ox, y * f + oy, oz);
+  }
+  if (i === 0) {
+    return perlin3(z * f + ox, oy, oz);
+  }
+  if (i === 1) {
+    return perlin3(x * f + ox, oy, oz);
+  }
+  return perlin3(y * f + ox, oy, oz);
+}
+
+const NOISE_QUALITY_GAIN = [1.65, 1.25, 1];
+
+/** 低维 curl 的单层累加（`quality 0/1`；公式与 `addLayerCurl` 相同，只换势场）。 */
+function addLayerCurlQ(
+  x: number,
+  y: number,
+  z: number,
+  f: number,
+  amp: number,
+  quality: number,
+  out: THREE.Vector3
+): void {
+  const h = NOISE_EPS / f;
+  const inv = amp / (2 * h);
+  const nx =
+    psiLayerQ(2, x, y + h, z, f, quality) -
+    psiLayerQ(2, x, y - h, z, f, quality) -
+    (psiLayerQ(1, x, y, z + h, f, quality) -
+      psiLayerQ(1, x, y, z - h, f, quality));
+  const ny =
+    psiLayerQ(0, x, y, z + h, f, quality) -
+    psiLayerQ(0, x, y, z - h, f, quality) -
+    (psiLayerQ(2, x + h, y, z, f, quality) -
+      psiLayerQ(2, x - h, y, z, f, quality));
+  const nz =
+    psiLayerQ(1, x + h, y, z, f, quality) -
+    psiLayerQ(1, x - h, y, z, f, quality) -
+    (psiLayerQ(0, x, y + h, z, f, quality) -
+      psiLayerQ(0, x, y - h, z, f, quality));
+  out.set(nx * inv, ny * inv, nz * inv);
+}
+
 function curl3(
   x: number,
   y: number,
@@ -495,8 +585,50 @@ function curl3(
   out: THREE.Vector3,
   oct = 1,
   omul = 0.5,
-  oscale = 2
+  oscale = 2,
+  quality = 2
 ): THREE.Vector3 {
+  if (quality !== 0 && quality !== 1) {
+    if (oct > 1) {
+      let amp = 1;
+      let f = 1;
+      let range = 1;
+      for (let k = 0; k < oct; k++) {
+        if (k > 0) {
+          amp *= omul;
+          f *= oscale;
+          range += amp;
+        }
+        addLayerCurl(x, y, z, f, amp, CURL_ACC);
+        if (k === 0) {
+          out.copy(CURL_ACC);
+        } else {
+          out.add(CURL_ACC);
+        }
+      }
+      if (range !== 1) {
+        out.multiplyScalar(1 / range);
+      }
+      return out;
+    }
+    const h = NOISE_EPS;
+    const inv = 1 / (2 * h);
+    const nx =
+      psi(2, x, y + h, z) -
+      psi(2, x, y - h, z) -
+      (psi(1, x, y, z + h) - psi(1, x, y, z - h));
+    const ny =
+      psi(0, x, y, z + h) -
+      psi(0, x, y, z - h) -
+      (psi(2, x + h, y, z) - psi(2, x - h, y, z));
+    const nz =
+      psi(1, x + h, y, z) -
+      psi(1, x - h, y, z) -
+      (psi(0, x, y + h, z) - psi(0, x, y - h, z));
+    return out.set(nx * inv, ny * inv, nz * inv);
+  }
+  const q = quality;
+  const gain = NOISE_QUALITY_GAIN[q];
   if (oct > 1) {
     let amp = 1;
     let f = 1;
@@ -507,7 +639,7 @@ function curl3(
         f *= oscale;
         range += amp;
       }
-      addLayerCurl(x, y, z, f, amp, CURL_ACC);
+      addLayerCurlQ(x, y, z, f, amp, q, CURL_ACC);
       if (k === 0) {
         out.copy(CURL_ACC);
       } else {
@@ -517,23 +649,10 @@ function curl3(
     if (range !== 1) {
       out.multiplyScalar(1 / range);
     }
-    return out;
+    return out.multiplyScalar(gain);
   }
-  const h = NOISE_EPS;
-  const inv = 1 / (2 * h);
-  const nx =
-    psi(2, x, y + h, z) -
-    psi(2, x, y - h, z) -
-    (psi(1, x, y, z + h) - psi(1, x, y, z - h));
-  const ny =
-    psi(0, x, y, z + h) -
-    psi(0, x, y, z - h) -
-    (psi(2, x + h, y, z) - psi(2, x - h, y, z));
-  const nz =
-    psi(1, x + h, y, z) -
-    psi(1, x - h, y, z) -
-    (psi(0, x, y + h, z) - psi(0, x, y - h, z));
-  return out.set(nx * inv, ny * inv, nz * inv);
+  addLayerCurlQ(x, y, z, 1, 1, q, out);
+  return out.multiplyScalar(gain);
 }
 
 /** 数值散度 ∇·N（验收判据用；`oct > 1` 时同样取叠层势场） */
@@ -968,6 +1087,10 @@ function rotVec(x: number, y: number, rot: number): { x: number; y: number } {
 
 /** 3D 向量暂存（四元数旋转用，避免每次分配） */
 const QV_OUT = [0, 0, 0];
+/** Noise nodeQuat 本地/世界坐标转换暂存 */
+const NOISE_SCRATCH = [0, 0, 0];
+/** alignToDirection 四元数旋转换暂存 */
+const ALIGN_SCRATCH = [0, 0, 0];
 
 /**
  * 把 3D 向量按 Unity 世界四元数 `(x,y,z,w)` 旋转，结果写入 `out`（缺省复用模块缓冲）。
@@ -1007,6 +1130,76 @@ function quatRotate3(
  */
 function shapeScale(v: number | undefined): number {
   return typeof v === 'number' && isFinite(v) ? v : 1;
+}
+
+/**
+ * P3：按 Unity `MinMaxCurve` 在任意归一化 `t` 处求值（**不消耗 rng**）。
+ * 用于 `NoiseModule.remap`：Unity 的 remap 曲线输入是归一化噪声值，不是粒子寿命。
+ * mode 0 Constant / 1 Curve / 2 TwoCurves（确定性取两端均值）/ 3 TwoConstants（取 a）。
+ */
+function sampleCurveAt(mm: ParticleMinMax, t: number): number {
+  const mode = Number.isFinite(mm.mode) ? Math.floor(mm.mode as number) : 0;
+  if (mode === 0) {
+    return Number.isFinite(mm.a as number) ? (mm.a as number) : 0;
+  }
+  if (mode === 1) {
+    if (!mm.keysA || !mm.keysA.length) {
+      return Number.isFinite(mm.a as number) ? (mm.a as number) : 0;
+    }
+    const v = curveAt(
+      mm.keysA,
+      t,
+      mm.pre,
+      mm.post,
+      mm.headSlope,
+      mm.tailSlope,
+      mm.tangentsA
+    );
+    return mm.a * v;
+  }
+  if (mode === 2) {
+    const hi =
+      mm.keysA && mm.keysA.length ? sampleCurveAt({ ...mm, mode: 1 }, t) : mm.a;
+    const loFields: ParticleMinMax = {
+      ...mm,
+      mode: 1,
+      a: Number.isFinite(mm.b as number) ? (mm.b as number) : mm.a,
+      keysA: mm.keysB || [],
+      pre: Number.isFinite(mm.preB as number) ? (mm.preB as number) : mm.pre,
+      post: Number.isFinite(mm.postB as number)
+        ? (mm.postB as number)
+        : mm.post,
+      headSlope: Number.isFinite(mm.headSlopeB as number)
+        ? (mm.headSlopeB as number)
+        : mm.headSlope,
+      tailSlope: Number.isFinite(mm.tailSlopeB as number)
+        ? (mm.tailSlopeB as number)
+        : mm.tailSlope,
+      tangentsA: mm.tangentsB,
+    };
+    const lo =
+      mm.keysB && mm.keysB.length ? sampleCurveAt(loFields, t) : loFields.a;
+    return (hi + lo) * 0.5;
+  }
+  return Number.isFinite(mm.a as number) ? (mm.a as number) : 0;
+}
+
+/** Unity 2022.3 NoiseModule 默认 remap 曲线：输入 [0,1] → 输出 [-1,1]（恒等映射）。 */
+const NOISE_REMAP_IDENTITY: ParticleMinMax = {
+  mode: 1,
+  a: 1,
+  b: 0,
+  keysA: [
+    [0, -1],
+    [1, 1],
+  ],
+  keysB: [],
+};
+
+/** 把单个噪声分量按 Unity 2022.3 remap 语义过曲线：`t = clamp((n+1)/2,0,1)`。 */
+function remapNoiseComponent(n: number, curve: ParticleMinMax): number {
+  const t = clamp01((n + 1) * 0.5);
+  return sampleCurveAt(curve, t);
 }
 
 /* ── 逐属性独立的粒子随机系数（2026-12-18，Unity 实测：不同属性的随机量独立）──
@@ -1296,6 +1489,111 @@ function shapeXform(
   return { x: r.x + offX, y: r.y + offY };
 }
 
+/* ── P3 发射器完整 TRS 跟踪（2D 屏幕投影的 2×2 线性部分 + 平移）── */
+
+type EmitterMat2 = {
+  a: number;
+  b: number;
+  c: number;
+  d: number;
+  x: number;
+  y: number;
+};
+
+const EMI_TMP_X = [0, 0, 0];
+const EMI_TMP_Y = [0, 0, 0];
+
+function emitterMat2Of(mesh: any): EmitterMat2 {
+  const pos = (mesh && mesh.position) || { x: 0, y: 0 };
+  const sc = (mesh && mesh.scale) || { x: 1, y: 1 };
+  const q = (mesh && mesh.quaternion) || { x: 0, y: 0, z: 0, w: 1 };
+  const sx = Number.isFinite(sc.x) ? sc.x : 1;
+  const sy = Number.isFinite(sc.y) ? sc.y : 1;
+  if (
+    !Number.isFinite(q.x) ||
+    !Number.isFinite(q.y) ||
+    !Number.isFinite(q.z) ||
+    !Number.isFinite(q.w)
+  ) {
+    return {
+      a: 1,
+      b: 0,
+      c: 0,
+      d: 1,
+      x: Number.isFinite(pos.x) ? pos.x : 0,
+      y: Number.isFinite(pos.y) ? pos.y : 0,
+    };
+  }
+  const vx = quatRotate3(q.x, q.y, q.z, q.w, sx, 0, 0, EMI_TMP_X);
+  const vy = quatRotate3(q.x, q.y, q.z, q.w, 0, sy, 0, EMI_TMP_Y);
+  return {
+    a: vx[0],
+    b: vy[0],
+    c: vx[1],
+    d: vy[1],
+    x: pos.x,
+    y: pos.y,
+  };
+}
+
+function isIdentityMat2(m: EmitterMat2): boolean {
+  return (
+    Math.abs(m.a - 1) < 1e-12 &&
+    Math.abs(m.b) < 1e-12 &&
+    Math.abs(m.c) < 1e-12 &&
+    Math.abs(m.d - 1) < 1e-12
+  );
+}
+
+function mat2Changed(a: EmitterMat2, b: EmitterMat2): boolean {
+  return a.a !== b.a || a.b !== b.b || a.c !== b.c || a.d !== b.d;
+}
+
+/**
+ * 返回旧局部坐标 → 新局部坐标的仿射补偿（世界定点）：
+ *   `local_new = M_new^{-1} · (M_old · local_old + pos_old - pos_new)`
+ * 退化/奇异矩阵时退回纯平移（A=I）。
+ */
+function emitterDeltaAffine(
+  oldM: EmitterMat2,
+  newM: EmitterMat2
+): { a: number; b: number; c: number; d: number; bx: number; by: number } {
+  const det = newM.a * newM.d - newM.b * newM.c;
+  const dxw = oldM.x - newM.x;
+  const dyw = oldM.y - newM.y;
+  if (!Number.isFinite(det) || Math.abs(det) < 1e-12) {
+    if (isIdentityMat2(oldM)) {
+      return { a: 1, b: 0, c: 0, d: 1, bx: dxw, by: dyw };
+    }
+    return { a: 1, b: 0, c: 0, d: 1, bx: 0, by: 0 };
+  }
+  const ia = newM.d / det;
+  const ib = -newM.b / det;
+  const ic = -newM.c / det;
+  const id = newM.a / det;
+  return {
+    a: ia * oldM.a + ib * oldM.c,
+    b: ia * oldM.b + ib * oldM.d,
+    c: ic * oldM.a + id * oldM.c,
+    d: ic * oldM.b + id * oldM.d,
+    bx: ia * dxw + ib * dyw,
+    by: ic * dxw + id * dyw,
+  };
+}
+
+function applyAffine2(
+  a: number,
+  b: number,
+  c: number,
+  d: number,
+  bx: number,
+  by: number,
+  x: number,
+  y: number
+): [number, number] {
+  return [a * x + b * y + bx, c * x + d * y + by];
+}
+
 /* ── P2 shape helpers (BoxShell/BoxEdge thickness, Donut, culling extent) ── */
 
 function clamp01(v: any): number {
@@ -1350,6 +1648,11 @@ function shapeExtentWorld(sh: any, s: number, u: number): [number, number] {
   }
   ex += Math.abs(Number(sh.offsetX) || 0) * su;
   ey += Math.abs(Number(sh.offsetY) || 0) * su;
+  const rpa = Number(sh.randomPositionAmount);
+  if (Number.isFinite(rpa) && rpa > 0) {
+    ex += rpa * scX * su;
+    ey += rpa * scY * su;
+  }
   return [ex, ey];
 }
 
@@ -2073,6 +2376,13 @@ export class ParticleAnimator {
   private nzRotOn = false;
   /** `separateAxes` ⇒ 位置推力逐轴改用 `strength / strengthY / strengthZ` */
   private nzSep = false;
+  /** P3：`quality` 0 Low(1D) / 1 Medium(2D) / 2 High(3D 缺省) */
+  private nzQuality = 2;
+  /** P3：`remapEnabled` 与逐轴 remap 曲线（缺省关闭 ⇒ 旧路径逐位不变） */
+  private nzRemapOn = false;
+  private nzRemapX: ParticleMinMax | null = null;
+  private nzRemapY: ParticleMinMax | null = null;
+  private nzRemapZ: ParticleMinMax | null = null;
   /** 逐轴有效强度（`damping` 与 `strength*` 已折进来；三轴相等 ⇒ 与 P4 之前同式） */
   private nzEffX = 0;
   private nzEffY = 0;
@@ -2227,10 +2537,13 @@ export class ParticleAnimator {
   /** 本地 X/Y/Z 轴经四元数旋转后在**屏幕 xy** 上的投影（2 个分量/轴） */
   private nbxX = 1;
   private nbxY = 0;
+  private nbxZ = 0;
   private nbyX = 0;
   private nbyY = 1;
+  private nbyZ = 0;
   private nbzX = 0;
   private nbzY = 0;
+  private nbzZ = 1;
 
   private particles: Particle[] = [];
 
@@ -2240,6 +2553,13 @@ export class ParticleAnimator {
   private subBindings: ResolvedSubEmitterBinding[] = [];
   private subFactory: SubEmitterInstanceFactory | null = null;
   private subPools: SubEmitterPool[] = [];
+  /**
+   * 子实例的 MainModule 曲线采样时间（父粒子触发时归一化寿命 `pr`；普通系统 null）。
+   * Unity 2022.3 实测：birth=0 / death=1 / manual=age/life。
+   */
+  private subEmitterMainT: number | null = null;
+  /** 构造时因 subEmitters 绑定尚未注入而推迟的 prewarm（setSubEmitterBindings 补跑） */
+  private prewarmPendingWithSubs = false;
   private subTriggerSeq = 0;
   /** 当前实例作为「子发射器实例」被激活时，父粒子提供的继承快照 */
   private inherited: InheritedProps | null = null;
@@ -2282,6 +2602,30 @@ export class ParticleAnimator {
   /** P2：上一帧结束时的发射器世界位置（跟踪外部 mesh.position 变更） */
   private lastEmitterX = 0;
   private lastEmitterY = 0;
+  /** P3：上一帧发射器完整 2D 线性变换（mesh 的 quaternion × scale） */
+  private lastEmitterMat: EmitterMat2 = {
+    a: 1,
+    b: 0,
+    c: 0,
+    d: 1,
+    x: 0,
+    y: 0,
+  };
+  /** P3 `PauseAndCatchup` 离屏期间的发射器位移历史（上限 30s，按帧段） */
+  private cullHist: Array<{
+    dt: number;
+    dx: number;
+    dy: number;
+    x0: number;
+    y0: number;
+    x1: number;
+    y1: number;
+  }> = [];
+  private cullHistDur = 0;
+  /** 补算期间给世界空间新生粒子的历史发射器位置（相对当前最终位置的本地偏移） */
+  private catchupSpawnActive = false;
+  private catchupSpawnBaseX = 0;
+  private catchupSpawnBaseY = 0;
   /** P2：本帧发射器位移（供 rateOverDistance 在帧内路径插值） */
   private emitterMotionDx = 0;
   private emitterMotionDy = 0;
@@ -2518,12 +2862,15 @@ export class ParticleAnimator {
         let v = quatRotate3(qx, qy, qz, qw, 1, 0, 0);
         this.nbxX = v[0];
         this.nbxY = v[1];
+        this.nbxZ = v[2];
         v = quatRotate3(qx, qy, qz, qw, 0, 1, 0);
         this.nbyX = v[0];
         this.nbyY = v[1];
+        this.nbyZ = v[2];
         v = quatRotate3(qx, qy, qz, qw, 0, 0, 1);
         this.nbzX = v[0];
         this.nbzY = v[1];
+        this.nbzZ = v[2];
       }
     }
 
@@ -2625,6 +2972,20 @@ export class ParticleAnimator {
        * frequency"* —— 对每条强度分量都成立），但**乘数只用一条 frequency**。
        */
       this.nzSep = nz.separateAxes === true;
+      const qRaw = Number(nz.quality);
+      this.nzQuality =
+        Number.isFinite(qRaw) && Math.floor(qRaw) === 0
+          ? 0
+          : Number.isFinite(qRaw) && Math.floor(qRaw) === 1
+          ? 1
+          : 2;
+      this.nzRemapOn = nz.remapEnabled === true;
+      if (this.nzRemapOn) {
+        const rx = p1Curve(nz.remap);
+        this.nzRemapX = rx || NOISE_REMAP_IDENTITY;
+        this.nzRemapY = p1Curve(nz.remapY) || NOISE_REMAP_IDENTITY;
+        this.nzRemapZ = p1Curve(nz.remapZ) || NOISE_REMAP_IDENTITY;
+      }
       const k = nz.damping ? nz.frequency : 1;
       this.nzEffX = nz.strength * k;
       this.nzEffY =
@@ -3346,10 +3707,21 @@ export class ParticleAnimator {
     );
     this.lastEmitterX = this.mesh.position.x;
     this.lastEmitterY = this.mesh.position.y;
+    this.lastEmitterMat = emitterMat2Of(this.mesh);
     this.mesh.frustumCulled = false;
     Scene.scene?.add(this.mesh);
 
-    if (meshConfig.prewarm && this.started) {
+    /**
+     * P3：有 `subEmitters` 的系统必须等 `index.ts` 调 `setSubEmitterBindings` 后再
+     * prewarm，否则预热期间 birth/death 触发不到子系统（旧实现直接跳过子发射器）。
+     */
+    this.prewarmPendingWithSubs = !!(
+      meshConfig.prewarm &&
+      this.started &&
+      Array.isArray(meshConfig.subEmitters) &&
+      meshConfig.subEmitters.length > 0
+    );
+    if (meshConfig.prewarm && this.started && !this.prewarmPendingWithSubs) {
       this.prewarm();
     }
   }
@@ -3373,6 +3745,7 @@ export class ParticleAnimator {
     this.subBindings = Array.isArray(bindings) ? bindings : [];
     this.subFactory = factory;
     if (!factory || !this.subBindings.length) {
+      this.flushPendingPrewarm();
       return;
     }
     for (const b of this.subBindings) {
@@ -3384,8 +3757,12 @@ export class ParticleAnimator {
       }
       const rawTrigger =
         b.binding.trigger === undefined ? 'birth' : b.binding.trigger;
-      // manual 无调用入口；collision/trigger 解析器已剔除。这里只保留两档。
-      if (rawTrigger !== 'birth' && rawTrigger !== 'death') {
+      // collision/trigger 解析器已剔除；birth/death 随粒子事件触发，manual 走公开 API。
+      if (
+        rawTrigger !== 'birth' &&
+        rawTrigger !== 'death' &&
+        rawTrigger !== 'manual'
+      ) {
         continue;
       }
       const rawInst = b.binding.instances;
@@ -3425,6 +3802,7 @@ export class ParticleAnimator {
       this.subPools.push({
         binding: b.binding,
         target: b.target,
+        bindingIndex: b.index,
         trigger: rawTrigger,
         probability,
         inheritSize: inhHas('size'),
@@ -3441,6 +3819,78 @@ export class ParticleAnimator {
         skippedProbability: 0,
       });
     }
+    this.flushPendingPrewarm();
+  };
+
+  private flushPendingPrewarm(): void {
+    if (!this.prewarmPendingWithSubs) {
+      return;
+    }
+    this.prewarmPendingWithSubs = false;
+    this.prewarm();
+    this.buildGeometry();
+  }
+
+  /**
+   * P3：手动触发 `trigger: 'manual'` 子发射器（Unity `ParticleSystem.TriggerSubEmitter`）。
+   *
+   * @param subEmitterIndex 原 config `subEmitters[]` 下标（省略 = 触发全部 manual 绑定）
+   * @param particle 指定父粒子（省略 = 对当前全部父粒子各触发一次）
+   * @returns 实际触发的子实例事件数
+   *
+   * 每次事件仍逐条掷 `probability` 骰子，并受单次调用预算/深度上限保护；子实例
+   * 首帧不额外推进（`pendingDt = null`，下一帧起按父系统更新节拍模拟）。
+   */
+  public triggerManualSubEmitter = (
+    subEmitterIndex?: number,
+    particle?: any
+  ): number => {
+    if (!this.subPools.length) {
+      return 0;
+    }
+    let wantIndex: number | null = null;
+    if (subEmitterIndex !== undefined && subEmitterIndex !== null) {
+      const n = Math.floor(Number(subEmitterIndex));
+      if (!Number.isFinite(n)) return 0;
+      wantIndex = n;
+      const hit = this.subPools.some(
+        (pool) => pool.trigger === 'manual' && pool.bindingIndex === wantIndex
+      );
+      if (!hit) return 0;
+    } else {
+      const anyManual = this.subPools.some((pool) => pool.trigger === 'manual');
+      if (!anyManual) return 0;
+    }
+    const list = particle ? [particle] : this.particles;
+    if (!list.length) {
+      return 0;
+    }
+    const budget: SubEmitterBudget = {
+      remaining: SUB_EMITTER_SPAWN_BUDGET,
+    };
+    let fired = 0;
+    for (let i = 0; i < list.length; i++) {
+      const p = list[i];
+      if (!p) continue;
+      let before = 0;
+      for (let k = 0; k < this.subPools.length; k++) {
+        before += this.subPools[k].triggers;
+      }
+      this.triggerSubEmitters(
+        p,
+        'manual',
+        budget,
+        0,
+        null,
+        wantIndex === null ? undefined : wantIndex
+      );
+      let after = 0;
+      for (let k = 0; k < this.subPools.length; k++) {
+        after += this.subPools[k].triggers;
+      }
+      fired += after - before;
+    }
+    return fired;
   };
 
   /** 便捷入口：直接吃整份 configs（内部只调用 `resolveSubEmitterBindings`）。 */
@@ -3465,6 +3915,7 @@ export class ParticleAnimator {
       }
     }
     this.subTriggerSeq = 0;
+    this.subEmitterMainT = null;
   }
 
   /** 父粒子在 `pr` 处的当前渲染尺寸（世界单位，含 Size over Lifetime）。 */
@@ -3499,9 +3950,9 @@ export class ParticleAnimator {
     const size = pool.inheritSize ? this.parentSizeAt(p, pr) : [1, 1];
     let durationFrac: number | undefined;
     if (pool.inheritDuration) {
-      const cyc = Math.max(0.01, this.cfg.cycleSec);
-      const tAge = Math.max(0, this.systemTime) / cyc;
-      durationFrac = this.looping ? modPos(tAge, 1) : Math.min(1, tAge);
+      // Unity 2022.3 实测所有子发射器 MainModule 曲线都按父粒子归一化寿命采样；
+      // 该位保留在快照里（兼容读取），不再改用父系统的 systemTime/cycle。
+      durationFrac = Math.max(0, Math.min(1, pr));
     }
     return {
       sizeX: size[0],
@@ -3523,10 +3974,11 @@ export class ParticleAnimator {
    */
   private triggerSubEmitters(
     p: Particle,
-    trigger: 'birth' | 'death',
+    trigger: 'birth' | 'death' | 'manual',
     budget: SubEmitterBudget | undefined,
     depth: number,
-    remainingDt: number
+    remainingDt: number | null,
+    onlyPoolIndex?: number
   ): void {
     if (!budget || !this.subPools.length) {
       return;
@@ -3536,9 +3988,14 @@ export class ParticleAnimator {
         ? 0
         : p.life > 0
         ? Math.max(0, Math.min(1, p.age / p.life))
-        : 1;
+        : trigger === 'death'
+        ? 1
+        : 0;
     for (const pool of this.subPools) {
       if (pool.trigger !== trigger) {
+        continue;
+      }
+      if (onlyPoolIndex !== undefined && pool.bindingIndex !== onlyPoolIndex) {
         continue;
       }
       if (depth >= SUB_EMITTER_MAX_DEPTH) {
@@ -3561,7 +4018,8 @@ export class ParticleAnimator {
         pool,
         p,
         this.makeInherited(pool, p, pr),
-        Math.max(0, remainingDt)
+        remainingDt === null ? null : Math.max(0, remainingDt),
+        pr
       );
     }
   }
@@ -3571,7 +4029,8 @@ export class ParticleAnimator {
     pool: SubEmitterPool,
     p: Particle,
     inherited: InheritedProps | null,
-    remainingDt: number
+    remainingDt: number | null,
+    mainT: number
   ): void {
     let slot: SubEmitterSlot | null = null;
     for (const s of pool.slots) {
@@ -3653,6 +4112,7 @@ export class ParticleAnimator {
     // 从头起播（清旧粒子/旧 detached 轨迹 + 复位时钟），随后注入本次继承快照
     child.restart(false);
     child.inherited = inherited;
+    child.subEmitterMainT = Math.max(0, Math.min(1, mainT));
   }
 
   /**
@@ -3768,10 +4228,7 @@ export class ParticleAnimator {
      * `InheritDuration`：子实例的 MainModule 曲线按父系统归一化 `age/duration`
      * 采样；无该继承位 / 普通粒子维持旧口径（t=0，逐位不变）。
      */
-    const mainT =
-      this.inherited && this.inherited.durationFrac !== undefined
-        ? this.inherited.durationFrac
-        : 0;
+    const mainT = this.subEmitterMainT !== null ? this.subEmitterMainT : 0;
 
     const baseLife = Math.max(0.05, spawnValue(c.startLifetime, r, mainT));
     /**
@@ -3818,8 +4275,8 @@ export class ParticleAnimator {
      *     `game` ⇒ `−0° + 15° = +15°`，叠上素材自带的 −15° ⇒ **0°（竖直）✓ 与修复前一致**。
      *     （代价：`gravity` 档由 −15° 变 +15°，镜像了；S9 用到该档需重看一次。）
      */
-    const rotDeg =
-      -(this.cabinMode === 'game'
+    const startRotRaw =
+      this.cabinMode === 'game'
         ? 0
         : spawnValue(
             this.startRot3D && this.startRotZ
@@ -3827,7 +4284,9 @@ export class ParticleAnimator {
               : c.startRotation,
             r,
             mainT
-          ) / DEG2RAD) +
+          );
+    const rotDeg =
+      -(startRotRaw / DEG2RAD) +
       this.spriteTiltDeg +
       /* Local 对齐：无 nodeQuat 时节点绕 Z 的旋角并入图元朝向；
          ★ 有 nodeQuat 时由 buildGeometry 用四元数在屏幕上的 2D 基统一投影（含 Y/X 轴翻转
@@ -4003,6 +4462,15 @@ export class ParticleAnimator {
     const scX = shapeScale(sh && sh.boxX);
     const scY = shapeScale(sh && sh.boxY);
     const scZ = shapeScale(sh && sh.boxZ);
+    /**
+     * P3 `ShapeModule.randomPositionAmount`（Unity 2022.3 实测）：每轴均匀叠加
+     * `uniform(-1,1) · amount · m_Scale_axis`（在 m_Rotation / m_Position 之前）。
+     * 缺省 0 ⇒ 不调用 rng（旧路径抽签序列不变）。
+     */
+    const rpaRaw = sh && sh.enabled ? Number(sh.randomPositionAmount) : 0;
+    const rpa = Number.isFinite(rpaRaw) && rpaRaw > 0 ? rpaRaw : 0;
+    const rpaOff = (scale: number): number =>
+      rpa > 0 ? (r.next() * 2 - 1) * rpa * scale : 0;
     const offLX = (sh && sh.offsetX) || 0;
     const offLY = (sh && sh.offsetY) || 0;
     const offX = offLX * s * u;
@@ -4020,6 +4488,7 @@ export class ParticleAnimator {
       return {
         x: this.nbxX * px + this.nbyX * py + this.nbzX * lz,
         y: this.nbxY * px + this.nbyY * py + this.nbzY * lz,
+        z: this.nbxZ * px + this.nbyZ * py + this.nbzZ * lz,
       };
     };
     /** `nodeQuat` 路径的本地方向向量 → 世界（屏幕 x/y + 深度 z）单位向量 */
@@ -4111,21 +4580,23 @@ export class ParticleAnimator {
         // 弧内随机（官方 "Random: Unity generates particles randomly around the arc"）
         phi = r.next() * (sh.arc ?? 360) * DEG2RAD;
       }
+      const cpx = Math.cos(phi) * rho * scX;
+      const cpy = Math.sin(phi) * rho * scY;
+      const rpx = rpaOff(scX);
+      const rpy = rpaOff(scY);
+      const rpz = rpaOff(scZ);
+      const px0 = rpa > 0 ? cpx + rpx : cpx;
+      const py0 = rpa > 0 ? cpy + rpy : cpy;
+      const pz0 = rpa > 0 ? rpz : 0;
       let wp: { x: number; y: number };
       if (useNq) {
-        const q = placeNq(
-          Math.cos(phi) * rho * scX,
-          Math.sin(phi) * rho * scY,
-          0
-        );
+        const q = placeNq(px0, py0, pz0);
         wp = { x: q.x * s * u, y: q.y * s * u };
+        p.z = q.z * s * u;
       } else {
-        const rr = rotVec(
-          Math.cos(phi) * rho * scX,
-          Math.sin(phi) * rho * scY,
-          rot
-        );
+        const rr = rotVec(px0, py0, rot);
         wp = { x: rr.x * s * u + offX, y: rr.y * s * u + offY };
+        if (rpa > 0) p.z = pz0 * s * u;
       }
       p.x = wp.x;
       p.y = wp.y;
@@ -4172,13 +4643,21 @@ export class ParticleAnimator {
        */
       const R12 = sh.radius || 0; // prefab 本地单位
       const x12 = R12 * (r.next() * 2 - 1);
+      const rpx = rpaOff(scX);
+      const rpy = rpaOff(scY);
+      const rpz = rpaOff(scZ);
+      const ex0 = rpa > 0 ? x12 * scX + rpx : x12 * scX;
+      const ey0 = rpa > 0 ? rpy : 0;
+      const ez0 = rpa > 0 ? rpz : 0;
       let wp: { x: number; y: number };
       if (useNq) {
-        const q = placeNq(x12 * scX, 0, 0);
+        const q = placeNq(ex0, ey0, ez0);
         wp = { x: q.x * s * u, y: q.y * s * u };
+        p.z = q.z * s * u;
       } else {
-        const rr = rotVec(x12 * scX, 0, rot);
+        const rr = rotVec(ex0, ey0, rot);
         wp = { x: rr.x * s * u + offX, y: rr.y * s * u + offY };
+        if (rpa > 0) p.z = ez0 * s * u;
       }
       p.x = wp.x;
       p.y = wp.y;
@@ -4224,14 +4703,22 @@ export class ParticleAnimator {
       const byL = shapeScale(sh.boxY);
       const ox = (r.next() - 0.5) * bxL;
       const oy = (r.next() - 0.5) * byL;
+      const rpx = rpaOff(Math.abs(bxL));
+      const rpy = rpaOff(Math.abs(byL));
+      const rpz = rpaOff(Math.abs(scZ));
+      const ox2 = rpa > 0 ? ox + rpx : ox;
+      const oy2 = rpa > 0 ? oy + rpy : oy;
+      const oz2 = rpa > 0 ? rpz : 0;
       if (useNq) {
-        const q = placeNq(ox, oy, 0);
+        const q = placeNq(ox2, oy2, oz2);
         p.x = q.x * s * u;
         p.y = q.y * s * u;
+        p.z = q.z * s * u;
       } else {
-        const off = rotVec(ox, oy, rot);
+        const off = rotVec(ox2, oy2, rot);
         p.x = offX + off.x * s * u;
         p.y = offY + off.y * s * u;
+        if (rpa > 0) p.z = oz2 * s * u;
       }
       p.localRot = rot;
       const spd = spawnValue(c.startSpeed, r, mainT) * s * u * spdMul;
@@ -4283,16 +4770,23 @@ export class ParticleAnimator {
       const lx = npos[0] * bxL;
       const ly = npos[1] * byL;
       const lz = npos[2] * bzL;
+      const rpx = rpaOff(Math.abs(bxL));
+      const rpy = rpaOff(Math.abs(byL));
+      const rpz = rpaOff(Math.abs(bzL));
+      const lx2 = rpa > 0 ? lx + rpx : lx;
+      const ly2 = rpa > 0 ? ly + rpy : ly;
+      const lz2 = rpa > 0 ? lz + rpz : lz;
       if (useNq) {
-        const q = placeNq(lx, ly, lz);
+        const q = placeNq(lx2, ly2, lz2);
         p.x = q.x * s * u;
         p.y = q.y * s * u;
+        p.z = q.z * s * u;
       } else {
-        const rr = rotVec(lx, ly, rot);
+        const rr = rotVec(lx2, ly2, rot);
         p.x = offX + rr.x * s * u;
         p.y = offY + rr.y * s * u;
         // 2D render drops local z; retain it in p.z for depth/sort 语义（与 Donut 一致）
-        p.z = lz * s * u;
+        p.z = lz2 * s * u;
       }
       p.localRot = rot;
       const spd = spawnValue(c.startSpeed, r, mainT) * s * u * spdMul;
@@ -4339,15 +4833,22 @@ export class ParticleAnimator {
       const lx = cphi * ringR;
       const ly = sphi * ringR;
       const lz = rr * sth;
+      const rpx = rpaOff(Math.abs(scX));
+      const rpy = rpaOff(Math.abs(scY));
+      const rpz = rpaOff(Math.abs(scZ));
+      const dpx = lx * scX + (rpa > 0 ? rpx : 0);
+      const dpy = ly * scY + (rpa > 0 ? rpy : 0);
+      const dpz = lz * scZ + (rpa > 0 ? rpz : 0);
       if (useNq) {
-        const q = placeNq(lx * scX, ly * scY, lz * scZ);
+        const q = placeNq(dpx, dpy, dpz);
         p.x = q.x * s * u;
         p.y = q.y * s * u;
+        p.z = q.z * s * u;
       } else {
-        const rr2 = rotVec(lx * scX, ly * scY, rot);
+        const rr2 = rotVec(dpx, dpy, rot);
         p.x = offX + rr2.x * s * u;
         p.y = offY + rr2.y * s * u;
-        p.z = lz * scZ * s * u;
+        p.z = dpz * s * u;
       }
       p.localRot = rot;
       const spd = spawnValue(c.startSpeed, r, mainT) * s * u * spdMul;
@@ -4513,16 +5014,20 @@ export class ParticleAnimator {
             (sh.arc ?? 360) *
             DEG2RAD
           : r.next() * (sh.arc ?? 360) * DEG2RAD;
+      const rpx = rpaOff(scX);
+      const rpy = rpaOff(scY);
+      const rpz = rpaOff(scZ);
       if (useNq) {
         // 本地采样：`x,y` 是底面圆盘（经 m_Scale 各轴缩放），`z` 是 ConeVolume 轴向位移；
         // 形状自转/平移与节点四元数投影由 placeNq 统一施加。
         const q = placeNq(
-          Math.cos(phi) * rho * invSu * scX,
-          Math.sin(phi) * rho * invSu * scY,
-          t * invSu
+          Math.cos(phi) * rho * invSu * scX + (rpa > 0 ? rpx : 0),
+          Math.sin(phi) * rho * invSu * scY + (rpa > 0 ? rpy : 0),
+          t * invSu + (rpa > 0 ? rpz : 0)
         );
         p.x = q.x * su;
         p.y = q.y * su;
+        p.z = q.z * su;
       } else {
         const wp = shapeXform(
           Math.cos(phi) * rho,
@@ -4533,9 +5038,17 @@ export class ParticleAnimator {
           offX,
           offY
         );
-        // 轴向位移沿 `emitDir`（绕 Z 的旋转不改变本地 +Z 的投影）⇒ 在变换之外单独叠加
-        p.x = axX * t + wp.x;
-        p.y = axY * t + wp.y;
+        if (rpa > 0) {
+          const ro = rotVec(rpx * su, rpy * su, rot);
+          // 轴向位移沿 `emitDir`；随机位置偏移同样在 m_Rotation 之后叠加
+          p.x = axX * t + wp.x + ro.x;
+          p.y = axY * t + wp.y + ro.y;
+          p.z = rpz * su;
+        } else {
+          // 轴向位移沿 `emitDir`（绕 Z 的旋转不改变本地 +Z 的投影）⇒ 在变换之外单独叠加
+          p.x = axX * t + wp.x;
+          p.y = axY * t + wp.y;
+        }
       }
       p.localRot = rot;
 
@@ -4599,8 +5112,15 @@ export class ParticleAnimator {
         offX,
         offY
       );
-      p.x = wp.x;
-      p.y = wp.y;
+      if (rpa > 0) {
+        const ro = rotVec(rpaOff(scX) * s * u, rpaOff(scY) * s * u, rot);
+        p.x = wp.x + ro.x;
+        p.y = wp.y + ro.y;
+        p.z = rpaOff(scZ) * s * u;
+      } else {
+        p.x = wp.x;
+        p.y = wp.y;
+      }
       p.localRot = rot;
       const spd = spawnValue(c.startSpeed, r, mainT) * s * u * spdMul;
       p.vx = Math.cos(dirAngle) * spd;
@@ -4687,10 +5207,133 @@ export class ParticleAnimator {
         }
       }
     }
+    /**
+     * P3 `ShapeModule.alignToDirection`（Unity 2022.3 BakeMesh 实测定案）：
+     *   · 出生时把粒子朝向四元数设为 `LookRotation(初始速度)`（本地 +Z 指向 **−速度**，
+     *     +Y 取世界 up 在垂直速度平面的投影），再绕本地 Z 施加 `−startRotation` 滚转；
+     *   · 速度先在发射器本地坐标里建基，再按节点变换投到世界屏幕（Unity 探针
+     *     nodeZ45 / 3D 对角速度均吻合：本地轴投影 X/Y 直接存入 `tiltBasis`）。
+     *   · 与旧 `rotation3D` 同理，`p.rot` 初始值清 0（滚转已折进投影基，避免双旋）；
+     *     后续 rotationOverLifetime 仍以屏幕滚转叠加（2D 投影近似）。
+     *   · 缺省 false / 速度为 0 ⇒ 完全不进入本段（旧工程逐位不变、不消耗 rng）。
+     */
+    if (sh && sh.enabled && sh.alignToDirection === true) {
+      const vlenA = Math.sqrt(p.vx * p.vx + p.vy * p.vy + p.vz * p.vz);
+      if (vlenA > 1e-9) {
+        let lvx = p.vx / vlenA;
+        let lvy = p.vy / vlenA;
+        let lvz = p.vz / vlenA;
+        if (this.hasNq) {
+          const lv = quatRotate3(
+            -this.nqx,
+            -this.nqy,
+            -this.nqz,
+            this.nqw,
+            lvx,
+            lvy,
+            lvz,
+            ALIGN_SCRATCH
+          );
+          lvx = lv[0];
+          lvy = lv[1];
+          lvz = lv[2];
+        } else if (c.nodeRotZ) {
+          const nr = -c.nodeRotZ * DEG2RAD;
+          const rl = rotVec(lvx, lvy, nr);
+          lvx = rl.x;
+          lvy = rl.y;
+        }
+        // local +Z = -velocity; local +Y = up projected perpendicular to Z
+        const zx = -lvx;
+        const zy = -lvy;
+        const zz = -lvz;
+        let yx = -zy * zx;
+        let yy = 1 - zy * zy;
+        let yz = -zy * zz;
+        let yl = Math.sqrt(yx * yx + yy * yy + yz * yz);
+        if (yl < 1e-6) {
+          // forward parallel to up: deterministic fallback (probe not observed)
+          yx = 0;
+          yy = 0;
+          yz = 1;
+          yl = 1;
+        }
+        yx /= yl;
+        yy /= yl;
+        yz /= yl;
+        const xx0 = yy * zz - yz * zy;
+        const xy0 = yz * zx - yx * zz;
+        const xz0 = yx * zy - yy * zx;
+        // Unity startRotation positive rotates clockwise on screen => Rz(-startRotRaw)
+        const theta = -startRotRaw;
+        const ct = Math.cos(theta);
+        const st = Math.sin(theta);
+        let Xx = ct * xx0 + st * yx;
+        let Xy = ct * xy0 + st * yy;
+        let Xz = ct * xz0 + st * yz;
+        let Yx = -st * xx0 + ct * yx;
+        let Yy = -st * xy0 + ct * yy;
+        let Yz = -st * xz0 + ct * yz;
+        if (this.hasNq) {
+          const wx = quatRotate3(
+            this.nqx,
+            this.nqy,
+            this.nqz,
+            this.nqw,
+            Xx,
+            Xy,
+            Xz,
+            ALIGN_SCRATCH
+          );
+          Xx = wx[0];
+          Xy = wx[1];
+          Xz = wx[2];
+          const wy = quatRotate3(
+            this.nqx,
+            this.nqy,
+            this.nqz,
+            this.nqw,
+            Yx,
+            Yy,
+            Yz,
+            ALIGN_SCRATCH
+          );
+          Yx = wy[0];
+          Yy = wy[1];
+          Yz = wy[2];
+        } else if (c.nodeRotZ) {
+          const nr = c.nodeRotZ * DEG2RAD;
+          const rx = rotVec(Xx, Xy, nr);
+          const ry = rotVec(Yx, Yy, nr);
+          Xx = rx.x;
+          Xy = rx.y;
+          Yx = ry.x;
+          Yy = ry.y;
+        }
+        p.txx = Xx;
+        p.txy = Xy;
+        p.txz = Xz;
+        p.tyx = Yx;
+        p.tyy = Yy;
+        p.tyz = Yz;
+        p.tiltOn = true;
+        p.rot = 0;
+      }
+    }
     // rateOverDistance 沿发射器帧内路径发射时的历史位置偏移（世界屏幕单位）
     if (spawnOffX !== 0 || spawnOffY !== 0) {
       p.x += spawnOffX;
       p.y += spawnOffY;
+    }
+    /**
+     * P3 `PauseAndCatchup` 运动历史重放：世界空间下，补算期间出生的粒子应按
+     * **历史发射器位置**而非当前（补算结束时）发射器位置定世界坐标。这里叠加的
+     * 偏移 = 当前历史段终点相对最终发射器位置（已转回最终 mesh 本地坐标）。
+     * 局部空间粒子跟随发射器，不需要该偏移。
+     */
+    if (this.catchupSpawnActive && this.simWorld) {
+      p.x += this.catchupSpawnBaseX;
+      p.y += this.catchupSpawnBaseY;
     }
 
     /**
@@ -4923,7 +5566,17 @@ export class ParticleAnimator {
     );
     let t = 0;
     while (this.particles.length < cap && t < limit) {
-      this.step(PREWARM_DT);
+      /**
+       * P3：预热期间同样推进已触发的子发射器（每个 PREWARM_DT 重新发预算，
+       * 与"多帧 update"同一口径）——否则带 subEmitters 的系统开场子粒子缺席。
+       */
+      const budget: SubEmitterBudget | undefined = this.subPools.length
+        ? { remaining: SUB_EMITTER_SPAWN_BUDGET }
+        : undefined;
+      this.step(PREWARM_DT, budget, 0);
+      if (budget) {
+        this.updateActiveSubEmitters(PREWARM_DT, budget, 0);
+      }
       t += PREWARM_DT;
     }
     // 预热只为"开场就有料"，不该把摩天轮提前转过去
@@ -5292,6 +5945,11 @@ export class ParticleAnimator {
         /**
          * 采样坐标（**频率缩放前**的粒子本地空间）。`nzScrollOn === false` ⇒ 走下面那支
          * **原式**（`p.x × q`），连浮点结合顺序都不动 ⇒ 逐位等于 P4 之前。
+         *
+         * P3（2026-12-21）：`nodeQuat` 路径先按节点四元数逆变换把粒子世界坐标
+         * (`p.x,p.y,p.z`) 转回**发射器本地 3D 坐标**再采样；算出的本地噪声向量再
+         * 旋回世界三轴加到 `vx/vy/vz`（旧实现直接采样屏幕 p.x/p.y 并只加屏幕 x/y）。
+         * 无 `nodeQuat` 时逐位走原路径。
          */
         let sx = 0;
         let sy = 0;
@@ -5308,16 +5966,102 @@ export class ParticleAnimator {
               pr,
               mixFor(p.vmix, MIX_NOISE_SCROLL)
             ) * this.systemTime;
-          sx = (p.x / (s * u) + off) * freq;
-          sy = (p.y / (s * u) + off) * freq;
-          sz = off * freq;
-          curl3(sx, sy, sz, nv, this.nzOct, this.nzOctMul, this.nzOctScale);
+          if (this.hasNq) {
+            const lw = quatRotate3(
+              -this.nqx,
+              -this.nqy,
+              -this.nqz,
+              this.nqw,
+              p.x,
+              p.y,
+              p.z,
+              NOISE_SCRATCH
+            );
+            sx = (lw[0] / (s * u) + off) * freq;
+            sy = (lw[1] / (s * u) + off) * freq;
+            sz = (lw[2] / (s * u) + off) * freq;
+          } else {
+            sx = (p.x / (s * u) + off) * freq;
+            sy = (p.y / (s * u) + off) * freq;
+            sz = off * freq;
+          }
+          curl3(
+            sx,
+            sy,
+            sz,
+            nv,
+            this.nzOct,
+            this.nzOctMul,
+            this.nzOctScale,
+            this.nzQuality
+          );
         } else {
-          sx = p.x * q;
-          sy = p.y * q;
-          curl3(sx, sy, 0, nv, this.nzOct, this.nzOctMul, this.nzOctScale);
+          if (this.hasNq) {
+            const lw = quatRotate3(
+              -this.nqx,
+              -this.nqy,
+              -this.nqz,
+              this.nqw,
+              p.x,
+              p.y,
+              p.z,
+              NOISE_SCRATCH
+            );
+            sx = lw[0] * q;
+            sy = lw[1] * q;
+            sz = lw[2] * q;
+          } else {
+            sx = p.x * q;
+            sy = p.y * q;
+          }
+          curl3(
+            sx,
+            sy,
+            sz,
+            nv,
+            this.nzOct,
+            this.nzOctMul,
+            this.nzOctScale,
+            this.nzQuality
+          );
         }
-        if (this.nzSep) {
+        /**
+         * P3 `remapEnabled`：Unity 2022.3 实测把每个轴的原始噪声分量 `n` 归一化为
+         * `t=(n+1)/2` 后过 remap 曲线并**替换**该分量；未开启时逐位走原路径。
+         */
+        if (this.nzRemapOn) {
+          const rmx = this.nzRemapX || NOISE_REMAP_IDENTITY;
+          const rmy = this.nzSep ? this.nzRemapY || rmx : rmx;
+          const rmz = this.nzSep ? this.nzRemapZ || rmx : rmx;
+          nv.set(
+            remapNoiseComponent(nv.x, rmx),
+            remapNoiseComponent(nv.y, rmy),
+            remapNoiseComponent(nv.z, rmz)
+          );
+        }
+        if (this.hasNq) {
+          /**
+           * 本地噪声向量 → 世界向量：`separateAxes` 的强度按本地轴逐轴乘；
+           * 非分轴时三轴共用 `nzEffX`（与旧 2D 路径相同强度口径）。
+           */
+          const k = c.noise.positionAmount * c.noise.gain * s * u * pdt;
+          const lfx = nv.x * this.nzEffX;
+          const lfy = nv.y * (this.nzSep ? this.nzEffY : this.nzEffX);
+          const lfz = nv.z * (this.nzSep ? this.nzEffZ : this.nzEffX);
+          const w = quatRotate3(
+            this.nqx,
+            this.nqy,
+            this.nqz,
+            this.nqw,
+            lfx,
+            lfy,
+            lfz,
+            NOISE_SCRATCH
+          );
+          p.vx += w[0] * k;
+          p.vy += w[1] * k;
+          p.vz += w[2] * k;
+        } else if (this.nzSep) {
           /** `separateAxes`：官方 *"Control the strength … independently on each axis."* */
           const k = c.noise.positionAmount * c.noise.gain * s * u * pdt;
           p.vx += nv.x * this.nzEffX * k;
@@ -5342,7 +6086,12 @@ export class ParticleAnimator {
             pr,
             mixFor(p.vmix, MIX_NOISE_ROT)
           );
-          p.rot -= nv.z * this.nzEffX * rAmt * DEG2RAD * pdt;
+          const rotEff = this.hasNq
+            ? this.nzSep
+              ? this.nzEffZ
+              : this.nzEffX
+            : this.nzEffX;
+          p.rot -= nv.z * rotEff * rAmt * DEG2RAD * pdt;
         }
         /**
          * `sizeAmount` 的调制源 = **第 4 路标量场**（见 `noiseScalar`）。
@@ -5355,8 +6104,15 @@ export class ParticleAnimator {
             sz,
             this.nzOct,
             this.nzOctMul,
-            this.nzOctScale
+            this.nzOctScale,
+            this.nzQuality
           );
+          if (this.nzRemapOn) {
+            p.nzS = remapNoiseComponent(
+              p.nzS,
+              this.nzRemapX || NOISE_REMAP_IDENTITY
+            );
+          }
         }
       }
 
@@ -5746,6 +6502,88 @@ export class ParticleAnimator {
     }
   }
 
+  /**
+   * P3：完整 2D 仿射补偿（`mesh.position` + `mesh.quaternion` + `mesh.scale`）。
+   * 与旧 `applyEmitterMotion` 同语义：只有 `simWorld` 的粒子坐标/速度与
+   * `trail.worldSpace`（含 detached）轨迹点保持世界定点；Local 粒子不动。
+   */
+  private applyEmitterMotionAffine(oldM: EmitterMat2, newM: EmitterMat2): void {
+    const D = emitterDeltaAffine(oldM, newM);
+    const tf = (obj: { x: number; y: number }): void => {
+      const [nx, ny] = applyAffine2(
+        D.a,
+        D.b,
+        D.c,
+        D.d,
+        D.bx,
+        D.by,
+        obj.x,
+        obj.y
+      );
+      obj.x = nx;
+      obj.y = ny;
+    };
+    const tv = (obj: { vx: number; vy: number }): void => {
+      const nx = D.a * obj.vx + D.b * obj.vy;
+      const ny = D.c * obj.vx + D.d * obj.vy;
+      obj.vx = nx;
+      obj.vy = ny;
+    };
+    if (this.simWorld) {
+      const ps = this.particles;
+      for (let i = 0; i < ps.length; i++) {
+        const p = ps[i];
+        tf(p);
+        tv(p);
+        const nlx = D.a * p.lx + D.b * p.ly + D.bx;
+        const nly = D.c * p.lx + D.d * p.ly + D.by;
+        p.lx = nlx;
+        p.ly = nly;
+        const ntsx = D.a * p.trailStepX + D.b * p.trailStepY + D.bx;
+        const ntsy = D.c * p.trailStepX + D.d * p.trailStepY + D.by;
+        p.trailStepX = ntsx;
+        p.trailStepY = ntsy;
+      }
+    }
+    if (this.trailOn && (this.simWorld || this.trailWorldSpace)) {
+      const shiftTrail = (
+        tr: Array<{ x: number; y: number; t: number; u?: number }>
+      ) => {
+        for (let i = 0; i < tr.length; i++) {
+          if (tr[i]) tf(tr[i]);
+        }
+      };
+      const ps = this.particles;
+      for (let i = 0; i < ps.length; i++) {
+        shiftTrail(ps[i].trail);
+      }
+      for (let i = 0; i < this.detachedTrails.length; i++) {
+        const d = this.detachedTrails[i];
+        shiftTrail(d.trail);
+        const [dhx, dhy] = applyAffine2(
+          D.a,
+          D.b,
+          D.c,
+          D.d,
+          D.bx,
+          D.by,
+          d.hx,
+          d.hy
+        );
+        d.hx = dhx;
+        d.hy = dhy;
+      }
+    }
+  }
+
+  private resetCullHistory(): void {
+    this.cullHist = [];
+    this.cullHistDur = 0;
+    this.catchupSpawnActive = false;
+    this.catchupSpawnBaseX = 0;
+    this.catchupSpawnBaseY = 0;
+  }
+
   /** P2：Automatic(0) 按 Unity 官方语义：looping ⇒ Pause，one-shot ⇒ AlwaysSimulate。 */
   private effectiveCullingMode(): number {
     if (this.cullingMode !== 0) {
@@ -5892,20 +6730,28 @@ export class ParticleAnimator {
      */
     const rawDelta = Math.max(delta, 0);
     const dt = Math.min(rawDelta, 1 / 3);
-    // P2：可选的配置发射器速度（世界单位/s）+ 外部对 mesh.position 的修改都跟踪；
-    // 位移按「上一帧末位置 → 本帧末位置」计算（外部改位置发生在 update 之前）。
+    // P2/P3：可选的配置发射器速度（世界单位/s）+ 外部对 mesh TRS 的修改都跟踪；
+    // 位移按「上一帧末位置 → 本帧末位置」计算（外部改变换发生在 update 之前）。
     const startX = this.lastEmitterX;
     const startY = this.lastEmitterY;
+    const oldMat = this.lastEmitterMat;
     if (this.emitterVelX !== 0 || this.emitterVelY !== 0) {
       this.mesh.position.x += this.emitterVelX * dt;
       this.mesh.position.y += this.emitterVelY * dt;
     }
+    const newMat = emitterMat2Of(this.mesh);
     const moveDx = this.mesh.position.x - startX;
     const moveDy = this.mesh.position.y - startY;
     this.lastEmitterX = this.mesh.position.x;
     this.lastEmitterY = this.mesh.position.y;
-    if (moveDx !== 0 || moveDy !== 0) {
-      this.applyEmitterMotion(moveDx, moveDy);
+    this.lastEmitterMat = newMat;
+    const matChanged = mat2Changed(oldMat, newMat);
+    if (moveDx !== 0 || moveDy !== 0 || matChanged) {
+      if (isIdentityMat2(oldMat) && isIdentityMat2(newMat)) {
+        this.applyEmitterMotion(moveDx, moveDy);
+      } else {
+        this.applyEmitterMotionAffine(oldMat, newMat);
+      }
     }
     // P2：离屏剔除（无 viewport 信息的无头回归按可见处理）
     const effCull = this.effectiveCullingMode();
@@ -5916,8 +6762,39 @@ export class ParticleAnimator {
             CATCHUP_MAX_SEC,
             this.catchupAcc + rawDelta
           );
+          /**
+           * P3：记录离屏期间发射器位移历史（上限 `CATCHUP_MAX_SEC`）。
+           * 补算时按历史段重放发射器路径：世界空间新生粒子落在历史位置，
+           * `rateOverDistance` 沿历史帧内路径插值。
+           */
+          if (rawDelta > 1e-12) {
+            const dtH = Math.min(rawDelta, CATCHUP_MAX_SEC);
+            const frac = dtH / rawDelta;
+            const dxH = moveDx * frac;
+            const dyH = moveDy * frac;
+            const x1 = this.mesh.position.x;
+            const y1 = this.mesh.position.y;
+            this.cullHist.push({
+              dt: dtH,
+              dx: dxH,
+              dy: dyH,
+              x0: x1 - dxH,
+              y0: y1 - dyH,
+              x1,
+              y1,
+            });
+            this.cullHistDur += dtH;
+            while (
+              this.cullHistDur > CATCHUP_MAX_SEC + 1e-9 &&
+              this.cullHist.length > 1
+            ) {
+              const old = this.cullHist.shift()!;
+              this.cullHistDur -= old.dt;
+            }
+          }
         } else {
           this.catchupAcc = 0;
+          this.resetCullHistory();
         }
         this.cullingPaused = true;
         return;
@@ -5926,11 +6803,60 @@ export class ParticleAnimator {
     } else {
       this.cullingPaused = false;
       this.catchupAcc = 0;
+      this.resetCullHistory();
     }
     if (effCull === 1 && this.catchupAcc > 0) {
-      // PauseAndCatchup：补算离屏欠账（分 ≤1/3s 步，避免单步超大 dt 破坏积分）
+      /**
+       * PauseAndCatchup：补算离屏欠账（分 ≤1/3s 步，避免单步超大 dt 破坏积分）。
+       * P3：按记录的发射器运动历史逐段重放（不再一律按当前发射器位置）；
+       * 无历史（例如上一帧仍在 Pause 模式/配置热切换）时退回零位移补算。
+       */
       let backlog = this.catchupAcc;
       this.catchupAcc = 0;
+      const hist = this.cullHist;
+      this.resetCullHistory();
+      const finalX = this.mesh.position.x;
+      const finalY = this.mesh.position.y;
+      const invFinalDet = newMat.a * newMat.d - newMat.b * newMat.c;
+      const invF =
+        Number.isFinite(invFinalDet) && Math.abs(invFinalDet) > 1e-12
+          ? {
+              a: newMat.d / invFinalDet,
+              b: -newMat.b / invFinalDet,
+              c: -newMat.c / invFinalDet,
+              d: newMat.a / invFinalDet,
+            }
+          : { a: 1, b: 0, c: 0, d: 1 };
+      for (let hi = 0; hi < hist.length && backlog > 1e-9; hi++) {
+        const h = hist[hi];
+        if (!(h.dt > 1e-12)) continue;
+        let segLeft = Math.min(h.dt, backlog);
+        if (segLeft <= 1e-9) break;
+        const frac = segLeft / h.dt;
+        let t0 = 0;
+        while (segLeft > 1e-9 && backlog > 1e-9) {
+          const chunk = Math.min(segLeft, 1 / 3, backlog);
+          const t1 = t0 + chunk;
+          const px0 = h.x0 + ((h.dx * frac) / segLeft) * t0;
+          const py0 = h.y0 + ((h.dy * frac) / segLeft) * t0;
+          const px1 = h.x0 + ((h.dx * frac) / segLeft) * t1;
+          const py1 = h.y0 + ((h.dy * frac) / segLeft) * t1;
+          const chunkDx = px1 - px0;
+          const chunkDy = py1 - py0;
+          // 本补算 chunk 终点相对最终发射器位置 → 转回最终 mesh 本地坐标
+          // （必须按 chunk 终点而不是整段终点：一个历史段可能被拆成多个 ≤1/3s chunk）
+          const wx = px1 - finalX;
+          const wy = py1 - finalY;
+          this.catchupSpawnBaseX = invF.a * wx + invF.b * wy;
+          this.catchupSpawnBaseY = invF.c * wx + invF.d * wy;
+          this.catchupSpawnActive = true;
+          this.runStepWithBudget(chunk, chunkDx, chunkDy);
+          this.catchupSpawnActive = false;
+          t0 = t1;
+          segLeft -= chunk;
+          backlog -= chunk;
+        }
+      }
       while (backlog > 1e-9) {
         const chunk = Math.min(backlog, 1 / 3);
         this.runStepWithBudget(chunk, 0, 0);
@@ -7347,10 +8273,12 @@ export class ParticleAnimator {
     this.emitDistAcc = 0;
     this.catchupAcc = 0;
     this.cullingPaused = false;
+    this.resetCullHistory();
     this.emitterMotionDx = 0;
     this.emitterMotionDy = 0;
     this.lastEmitterX = this.mesh.position.x;
     this.lastEmitterY = this.mesh.position.y;
+    this.lastEmitterMat = emitterMat2Of(this.mesh);
     this.burstFired = {};
     this.emittedInBatch = 0;
     this.batchCount = 1;
@@ -7407,10 +8335,12 @@ export class ParticleAnimator {
     this.emitDistAcc = 0;
     this.catchupAcc = 0;
     this.cullingPaused = false;
+    this.resetCullHistory();
     this.emitterMotionDx = 0;
     this.emitterMotionDy = 0;
     this.lastEmitterX = this.mesh.position.x;
     this.lastEmitterY = this.mesh.position.y;
+    this.lastEmitterMat = emitterMat2Of(this.mesh);
     this.burstFired = {};
     this.emittedInBatch = 0;
     this.batchCount = 1;
