@@ -680,7 +680,8 @@ class WireSubEmittersTest(unittest.TestCase):
         self.assertNotIn("instanceMaxNum", bare["model"]["subEmitters"][0])
 
     def test_only_executed_acyclic_bindings_mark_target_sub_only(self):
-        # 自引用、manual、collision 与环上被丢弃的边不能让目标/父被误标 subOnly
+        # 自引用、collision 与环上被丢弃的边不能让目标/父被误标 subOnly；
+        # P3 起 manual 可执行（triggerManualSubEmitter）⇒ 目标应标 subOnly
         selfp = self._item(
             "selfp",
             10,
@@ -716,7 +717,7 @@ class WireSubEmittersTest(unittest.TestCase):
         self.assertEqual(warnings, [])
         self.assertNotIn("subOnly", selfp["model"])
         self.assertTrue(selfp["model"]["subEmitters"])
-        self.assertNotIn("subOnly", manual_t["model"])
+        self.assertTrue(manual_t["model"]["subOnly"])
         self.assertNotIn("subOnly", coll_t["model"])
         # a→b kept (marks b), b→a closes cycle and is not applied (a stays top-level)
         self.assertNotIn("subOnly", cyc_a["model"])

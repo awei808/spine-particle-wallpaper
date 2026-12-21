@@ -1,0 +1,249 @@
+{
+  "meta": {
+    "name": "unity-particlesystem-reference-2022.3.62f2",
+    "unity_version": "2022.3.62f2",
+    "probe_notes": [
+      "Synthetic Unity Editor probe results captured 2026-12-21 from the local pprobe project (not committed; no game assets).",
+      "All fixtures are deterministic synthetic parameters (no game data). Values are rounded from Unity 2022.3.62f2 BatchMode output."
+    ],
+    "source_scripts": [
+      "Phase3Probe.cs (shape align/randomPosition, noise quality/remap, inherit duration)",
+      "Phase3Probe2.cs (align BakeMesh, noise grid, subemitter prewarm)",
+      "Phase3Probe3.cs (noise grid fixed positions, remap formula, incremental subemitters)",
+      "Phase3Probe4.cs / Phase3Probe5.cs / Phase3Probe6.cs (subemitter inherit duration & manual trigger)",
+      "Phase3Probe7.cs (alignToDirection projected quad basis)"
+    ]
+  },
+  "shape_align_to_direction": {
+    "semantics": "particle quaternion maps local +Z to -normalize(initial velocity); local +Y is world up projected perpendicular to that axis; local +X = Y cross Z; local roll around +Z is -startRotation (Unity clockwise screen). A 2D screen view projects local X/Y axes; an in-plane velocity collapses one projected axis to zero.",
+    "projected_basis_cases": [
+      {
+        "label": "circle_velocity_plus_X",
+        "velocity_world": [1.0, 0.0, 0.0],
+        "start_rotation_deg": 0.0,
+        "node_z_deg": 0.0,
+        "screen_basis_x": [0.0, 0.0],
+        "screen_basis_y": [0.0, 1.0]
+      },
+      {
+        "label": "circle_velocity_plus_X_rot30",
+        "velocity_world": [1.0, 0.0, 0.0],
+        "start_rotation_deg": 30.0,
+        "node_z_deg": 0.0,
+        "screen_basis_x": [0.0, -0.5],
+        "screen_basis_y": [0.0, 0.8660254]
+      },
+      {
+        "label": "circle_velocity_plus_X_nodeZ45",
+        "velocity_world": [0.7071068, 0.7071068, 0.0],
+        "start_rotation_deg": 0.0,
+        "node_z_deg": 45.0,
+        "screen_basis_x": [0.0, 0.0],
+        "screen_basis_y": [-0.7071068, 0.7071068]
+      },
+      {
+        "label": "box_velocity_plus_Z",
+        "velocity_world": [0.0, 0.0, 1.0],
+        "start_rotation_deg": 0.0,
+        "node_z_deg": 0.0,
+        "screen_basis_x": [-1.0, 0.0],
+        "screen_basis_y": [0.0, 1.0]
+      },
+      {
+        "label": "sphere_diagonal_xz",
+        "velocity_world": [0.96791756, 0.00010132, 0.25126803],
+        "start_rotation_deg": 0.0,
+        "node_z_deg": 0.0,
+        "screen_basis_x": [-0.25126803, 0.00010132],
+        "screen_basis_y": [0.0, 1.0]
+      }
+    ]
+  },
+  "shape_random_position_amount": {
+    "semantics": "Per particle and local axis: uniform(-1,1) * randomPositionAmount * ShapeModule.m_Scale_axis, added before m_Rotation/m_Position. It uses the full m_Scale axis (not half-extent).",
+    "cases": [
+      {
+        "shape": "Box",
+        "shape_scale": [10.0, 2.0, 1.0],
+        "radius": 1.0,
+        "amount": 1.0,
+        "base_xy_half_extents": [5.0, 1.0],
+        "offset_half_extents": [10.0, 2.0, 1.0],
+        "observed_box_xyz": [[-14.594, 13.811], [-2.643, 2.825], [-1.272, 1.416]]
+      },
+      {
+        "shape": "Box",
+        "shape_scale": [100.0, 20.0, 10.0],
+        "radius": 1.0,
+        "amount": 1.0,
+        "base_xy_half_extents": [50.0, 10.0],
+        "offset_half_extents": [100.0, 20.0, 10.0],
+        "observed_box_xyz": [[-145.942, 138.111], [-26.427, 28.252], [-12.723, 14.165]]
+      },
+      {
+        "shape": "Circle",
+        "shape_scale": [10.0, 1.0, 1.0],
+        "radius": 5.0,
+        "radius_thickness": 0.0,
+        "amount": 1.0,
+        "observed_ring_xyz": [[-59.11, 59.25], [-5.96, 5.97], [-1.0, 1.0]]
+      }
+    ]
+  },
+  "noise_quality": {
+    "enum": { "Low": 0, "Medium": 1, "High": 2 },
+    "unity_grid_dt": 0.02,
+    "unity_grid_strength": 1.0,
+    "unity_grid_frequency": 0.5,
+    "unity_grid_position_amount": 1.0,
+    "line_dependency": {
+      "Low": {
+        "N_x": "y",
+        "N_y": "z",
+        "N_z": "x",
+        "derivation": "curl of potential (psi0=p1(z), psi1=p1(x), psi2=p1(y))"
+      },
+      "Medium": {
+        "potential_components": ["p2(y,z)", "p2(z,x)", "p2(x,y)"],
+        "dependency": "each velocity component depends on the two coordinates of its plane plus the two subtracted derivative terms"
+      },
+      "High": {
+        "potential_components": ["p3(x,y,z)"],
+        "dependency": "all three coordinates"
+      }
+    },
+    "unity_displacement_mean_abs_xyz": {
+      "Low": [0.08584, 0.07524, 0.08664],
+      "Medium": [0.05117, 0.06085, 0.07088],
+      "High": [0.04674, 0.05308, 0.05589]
+    }
+  },
+  "noise_remap": {
+    "semantics": "Each raw noise vector component n is mapped to curve time t = clamp((n+1)/2, 0, 1); remap curve output (times its MinMaxCurve multiplier) replaces that component. There is no Multiplicative/Additive mode field in Unity 2022.3 NoiseModule; remapEnabled is a boolean toggle.",
+    "steps": 0.02,
+    "sample_positions": [[1.25, 0.0, 0.0], [0.0, 1.25, 0.0], [0.7, -0.3, 1.1]],
+    "samples": {
+      "base_displacement": [
+        [-0.00457108, 0.00459719868, 0.005479908],
+        [0.00562969455, 0.00119256973, 0.007424811],
+        [0.0175058246, -0.01704523, 0.00445282459]
+      ],
+      "identity_curve_0_to_1": [
+        [0.00771439075, 0.0122985989, 0.0127399536],
+        [0.0128148468, 0.0105962753, 0.0137124062],
+        [0.0187529325, 0.00147739053, 0.0122264624]
+      ],
+      "linear_curve_minus1_to_1": [
+        [-0.00457108, 0.00459719868, 0.005479908],
+        [0.00562969455, 0.00119256973, 0.0074248123],
+        [0.0175058246, -0.01704523, 0.00445282459]
+      ],
+      "constant_2": [
+        [0.04, 0.04, 0.04],
+        [0.04, 0.04, 0.04],
+        [0.04, 0.04, 0.04]
+      ]
+    }
+  },
+  "curves_hermite": {
+    "keys": [[0.0, 0.0], [1.0, 1.0]],
+    "tangents": [[0.0, 4.0], [5.0, 0.0]],
+    "samples": [{ "t": 0.5, "value": 0.375 }],
+    "tolerance": 1e-6
+  },
+  "shapes_donut_boxshell": {
+    "donut": {
+      "radius": 5.0,
+      "donutRadius": 2.0,
+      "radiusThickness": 0.0,
+      "rxy_range": [3.0, 7.0],
+      "tube_radius": 2.0,
+      "direction": "unit vector from tube center outward"
+    },
+    "box_shell": {
+      "scale": [10.0, 6.0, 4.0],
+      "thickness": [0.0, 0.0, 0.0],
+      "max_normalized_abs_coord": 1.0,
+      "direction": [0.0, 0.0, 1.0]
+    },
+    "box_edge": {
+      "scale": [10.0, 6.0, 4.0],
+      "thickness": [0.0, 0.0, 0.0],
+      "two_largest_normalized_abs_coords": 1.0,
+      "direction": [0.0, 0.0, 1.0]
+    },
+    "rectangle": {
+      "boxX": 10.0,
+      "boxY": 6.0,
+      "xy_half_extents": [5.0, 3.0],
+      "z": 0.0,
+      "direction": [0.0, 0.0, 1.0]
+    }
+  },
+  "trail_texture_modes": {
+    "RepeatPerSegment": {
+      "mode": 3,
+      "uv_step_per_segment": 1.0,
+      "wrapS": "Repeat"
+    },
+    "Static": {
+      "mode": 4,
+      "historical_u_frozen": true,
+      "head_u_formula": "-(accumulated world distance) * textureUvScale.x + textureUvOffset.x",
+      "wrapS": "Repeat"
+    }
+  },
+  "rate_over_distance": {
+    "rate": 2.0,
+    "unit_move": 1.0,
+    "emitted": 2,
+    "fractional_birth_positions": [0.5, 1.0]
+  },
+  "ring_buffer": {
+    "PauseUntilReplaced": {
+      "mode": 1,
+      "age_clamped_at_life": true,
+      "waits_for_fifo_replacement": true
+    },
+    "LoopUntilReplaced": {
+      "mode": 2,
+      "normalized_age_loops_over_range": true
+    }
+  },
+  "sub_emitter_inherit_duration": {
+    "parent_system_duration": 4.0,
+    "parent_particle_lifetime": 10.0,
+    "manual_trigger_parent_age": 2.0,
+    "child_main_curves": {
+      "startLifetime": { "v0": 1.0, "v1": 11.0 },
+      "startSpeed": { "v0": 0.0, "v1": 10.0 },
+      "startSize": { "v0": 1.0, "v1": 11.0 },
+      "startRotation_deg": { "v0": 0.0, "v1": 10.0 }
+    },
+    "observed_at_parent_age_over_life_0_2": {
+      "startLifetime": 3.0,
+      "startSpeed": 2.0,
+      "startSize": 3.0,
+      "startRotation_deg": 114.591667,
+      "same_with_inherit_duration_bit": true
+    },
+    "observed_birth_pr_0": {
+      "startSize": 1.0,
+      "startSpeed": 0.0
+    },
+    "observed_death_pr_1": {
+      "startSize": 11.0,
+      "startSpeed": 10.0
+    },
+    "notes": "Unity 2022.3.62f2 probe: InheritDuration (bit 16) produced no observable difference in Birth/Death/Manual triggers; child MainModule curves sampled parent particle normalized lifetime age/life in all cases."
+  },
+  "prewarm_sub_emitter": {
+    "parent_duration": 1.0,
+    "parent_looping": true,
+    "parent_prewarm": true,
+    "parent_rate_over_time": 2.0,
+    "child_burst": 1,
+    "immediate_after_play": { "parent_particles": 1, "child_particles": 10 },
+    "notes": "Unity prewarm ran sub-emitter Birth triggers; exact particle counts are Unity prewarm-specific (this repo's engine uses a documented steady-state prewarm approximation)."
+  }
+}

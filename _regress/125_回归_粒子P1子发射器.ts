@@ -248,23 +248,37 @@ console.log('='.repeat(78));
   const rig = buildRig([parent, child, notParticle]);
   const pools = rig.pools();
   chk(
-    '只接受 birth/death：error/collision/trigger/manual 均不建池',
-    pools.length === 1 &&
-      pools[0].target === 'child' &&
-      pools[0].trigger === 'birth',
+    '接受 birth/death/manual：error/collision/trigger 不建池；manual 保留为手动池',
+    pools.length === 2 &&
+      pools.some((p: any) => p.target === 'child' && p.trigger === 'birth') &&
+      pools.some((p: any) => p.target === 'child' && p.trigger === 'manual'),
     `pools=${pools.map((p: any) => p.target + ':' + p.trigger).join(',')}`
   );
   chk(
-    'resolver 自身保留 manual（结构合法）但运行时过滤掉',
+    'resolver 自身保留 manual（结构合法，公开 API 可触发）',
     resolveSubEmitterBindings(rig.configs).some(
       (b: any) => b.binding.trigger === 'manual'
     )
   );
   rig.update(0.1);
+  const manualPool = rig.pools().find((p: any) => p.trigger === 'manual');
   chk(
-    'birth 有效绑定触发 1 次，error/manual 没有创建额外实例',
-    rig.pools()[0].triggers === 1 && rig.factoryCount === 1,
-    `triggers=${rig.pools()[0].triggers} factory=${rig.factoryCount}`
+    'birth 有效绑定触发 1 次，manual 未调用前不自动触发',
+    rig.pools().find((p: any) => p.trigger === 'birth').triggers === 1 &&
+      manualPool.triggers === 0 &&
+      rig.factoryCount === 1,
+    `triggers=${rig.pools().map((p: any) => p.triggers)} factory=${
+      rig.factoryCount
+    }`
+  );
+  const manualFired = rig.parent.triggerManualSubEmitter(4);
+  const manualPoolAfter = rig.pools().find((p: any) => p.trigger === 'manual');
+  chk(
+    'triggerManualSubEmitter(bindingIndex=4) 触发 manual 池 1 次并实例化子系统',
+    manualFired === 1 &&
+      manualPoolAfter.triggers === 1 &&
+      rig.factoryCount === 2,
+    `fired=${manualFired} triggers=${manualPoolAfter.triggers} factory=${rig.factoryCount}`
   );
 }
 
@@ -560,7 +574,8 @@ console.log('='.repeat(78));
     near(cSnap.age, 0.1, 1e-4),
     `age=${cSnap.age}`
   );
-  // P2：InheritDuration 用父系统归一化 age/duration 采样子 InitialModule 曲线
+  // P3：Unity 2022.3 实测子发射器 MainModule 曲线按父粒子归一化寿命采样
+  // （birth=0；InheritDuration 位未观察到额外行为）
   const pDur = makeBase('pdur', {
     cycleSec: 10,
     startLifetime: K(10),
@@ -588,8 +603,8 @@ console.log('='.repeat(78));
   const cDurSnap = rigDur.created[0].getSnapshot().particles[0];
   // 父 age/duration = 0.1/10 = 0.01；curve(0.01)=2+2*0.01=2.02（t=0 时会是 2.0）
   chk(
-    'inherit duration：子 startSize 曲线在父 age/duration=0.01 处采样 ⇒ 2.02（非 2.0）',
-    near(cDurSnap.size, 2.02, 1e-4),
+    'inherit duration：birth 触发按父粒子归一化寿命 pr=0 采样 ⇒ 2.0',
+    near(cDurSnap.size, 2.0, 1e-4),
     `size=${cDurSnap.size}`
   );
 

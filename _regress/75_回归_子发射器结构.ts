@@ -629,20 +629,19 @@ function main() {
       cyc2R[0].binding.target === 'b'
   );
 
-  /* manual 边不执行，不参与环约束：a --manual--> b 不阻止 b --birth--> a */
+  /* P3：manual 也由公开 API 执行，因此要参与环约束：
+     a --manual--> b 先保留，b --birth--> a 会闭合环 ⇒ 后者被剔除 */
   const MANCYC = CFG([
     P('a', { subEmitters: [{ target: 'b', trigger: 'manual' }] }),
     P('b', { subEmitters: [{ target: 'a', trigger: 'birth' }] }),
   ]);
   const mancycR = resolveSubEmitterBindings(MANCYC);
   chk(
-    'manual 边保留在解析结果但不参与环检测（b→a birth 仍保留）',
-    mancycR.length === 2 &&
+    'manual 边可执行并参与环检测（b→a birth 闭合环被剔除，仅留 a→b manual）',
+    mancycR.length === 1 &&
       mancycR[0].parent.name === 'a' &&
       mancycR[0].binding.trigger === 'manual' &&
-      mancycR[1].parent.name === 'b' &&
-      mancycR[1].binding.target === 'a' &&
-      mancycR[1].binding.trigger === 'birth',
+      mancycR[0].binding.target === 'b',
     mancycR
       .map(
         (r: any) => `${r.parent.name}->${r.binding.target}:${r.binding.trigger}`
