@@ -2578,13 +2578,66 @@ export type ParticleMeshConfig = MeshConfig & {
    *     保持零回归；如需严格逐值复刻可后续单独开）。
    */
   looping?: boolean;
+  /**
+   * Unity `ParticleSystem.ringBufferMode`（Main module）:
+   *   0 = Disabled（缺省，标准寿命行为）
+   *   1 = PauseUntilReplaced（寿命到点后停在末态，占住槽位直到被新粒子替换）
+   *   2 = LoopUntilReplaced（寿命到点后回到循环区间继续播，直到被新粒子替换）
+   *
+   * 本引擎按环形缓冲容量 `maxNumParticles` 实现：满员时新发射按**出生顺序 FIFO**
+   * 替换最旧粒子；缺省 / 0 ⇒ 与旧版逐位一致（满员停发、寿命到点回收）。
+   * ⚠️ 旧 TODO 把 1/2 写成 "Looping/Ping-Pong"；Unity 枚举实际是
+   * `PauseUntilReplaced=1` / `LoopUntilReplaced=2`（Pause 不是 Ping-Pong）。
+   */
+  ringBufferMode?: number;
+  /**
+   * Unity `ParticleSystem.ringBufferLoopRange`：归一化寿命循环区间 `[start, end]`
+   *（`0..1`，缺省 `[0, 1]`；循环时从 `end` 回绕到 `start`）。
+   * 仅 `ringBufferMode === 2` 消费；非法区间（`end <= start`）回退 `[0, 1]`。
+   * 解码器从 raw `{x, y}` 写成 `[x, y]`。
+   */
+  ringBufferLoopRange?: [number, number];
+  /**
+   * Unity `ParticleSystem.cullingMode`：
+   *   0 = Automatic / 1 = PauseAndCatchup / 2 = Pause / 3 = AlwaysSimulate。
+   *
+   * 本引擎的粒子系统没有视锥/离屏剔除（`frustumCulled = false`，`update()` 每帧
+   * 无条件推进，暂停由 WE 的 rAF 总闸负责）⇒ 系统不存在"被剔除"状态，所有档位
+   * 等价于 AlwaysSimulate：不会在离屏时停表，因此 PauseAndCatchup 也没有需要补的
+   * 时间。字段仍完整校验/声明，供数据层无损保留枚举。
+   */
+  cullingMode?: number;
+  /**
+   * Unity MainModule `simulationSpace`（raw `moveWithTransform`）：
+   *   `'local'`（缺省，0）= 粒子跟随发射器；`'world'`（1）= 粒子在世界空间模拟。
+   * 本引擎的发射器是静止节点 ⇒ 两种空间轨迹逐位相同；`'world'` 额外解除
+   * `InheritVelocityModule` 的 Local 守卫（Unity 官方语义：Local 下忽略该模块）。
+   */
+  simulationSpace?: 'local' | 'world';
   startLifetime: ParticleMinMax;
   startSpeed: ParticleMinMax;
   startSize: ParticleMinMax;
   startSizeY: ParticleMinMax;
   startSizeZ: ParticleMinMax;
   size3D: boolean;
+  /** Legacy Z（2D 屏幕滚转）初始旋转；`startRotation3D` 未开启时仍只消费这一项 */
   startRotation: ParticleMinMax;
+  /**
+   * Unity `InitialModule.rotation3D`：开启后初始旋转按 X/Y/Z 三轴欧拉角给出。
+   * ⚠️ **本项目 2D 近似（未在 Unity 实测等价）**：把粒子视为面向相机的 quad，
+   * ×Z 仍走现有屏幕滚转（取反号），×X/Y 用正交投影把 quad 本地轴投到屏幕：
+   * 固定欧拉顺序 `Rz(-startZ) · Ry(startY) · Rx(startX)`；X 绕相机 X 轴 ⇒ 高度乘
+   * `cos(X)`，Y 绕相机 Y 轴 ⇒ 宽度乘 `cos(Y)`，同时开启有剪切，`|det|` 可到 0
+   * （侧对相机消失）。无透视缩放/无真实相机俯仰，故不等同 Unity 3D 渲染。
+   * 缺省 / false ⇒ 忽略 X/Y/Z 新字段，走 legacy `startRotation`，旧 config 逐位不变。
+   */
+  startRotation3D?: boolean;
+  /** `startRotationX` 的 MinMaxCurve（弧度，raw 同名） */
+  startRotationX?: ParticleMinMax;
+  /** `startRotationY` 的 MinMaxCurve（弧度，raw 同名） */
+  startRotationY?: ParticleMinMax;
+  /** `startRotationZ`（弧度）；缺省回退 legacy `startRotation` */
+  startRotationZ?: ParticleMinMax;
   /**
    * Unity `InitialModule.gravityModifier` —— **缩放 `Physics.gravity`**（官方：
    * "Gravity Modifier: Scales the gravity value set in the Physics window.
@@ -2627,7 +2680,20 @@ export type ParticleMeshConfig = MeshConfig & {
    * `+2°/s → -2°/s`，整段寿命净转角 0、最大摆幅 10°；冻结在 t=0 会变 40° 斜转）。
    */
   rotationEnabled: boolean;
+  /** Rotation over Lifetime 的 Z 轴角速度（raw 序列化的 `curve`；2D 屏幕滚转） */
   rotationCurve: ParticleMinMax;
+  /**
+   * Unity `RotationModule.separateAxes`：开启后 X/Y/Z 三轴独立。
+   * ⚠️ **本项目 2D 近似**：Z 仍由 `rotationCurve` 驱动屏幕滚转；X/Y 按相机
+   * X/Y 轴（右手系、X 再 Y）逐帧旋转本地轴基并正交投影（与 `startRotation3D`
+   * 同一投影口径；不是 Unity 3D 逐值等价）。缺省 / false ⇒ 忽略 X/Y 字段，
+   * 旧 config 逐位不变。
+   */
+  rotationSeparateAxes?: boolean;
+  /** Rotation over Lifetime 的 X 轴角速度（弧度/秒，raw `x`） */
+  rotationCurveX?: ParticleMinMax;
+  /** Rotation over Lifetime 的 Y 轴角速度（弧度/秒，raw `y`） */
+  rotationCurveY?: ParticleMinMax;
   /**
    * `VelocityModule`（Velocity over Lifetime）。
    *
@@ -2856,7 +2922,19 @@ export type ParticleMeshConfig = MeshConfig & {
       scale?: number;
     };
   };
-  sizeModule: { enabled: boolean; curve: ParticleMinMax };
+  /**
+   * Unity `SizeModule`（Size over Lifetime）。
+   * `curve` 是 X 轴（Unity 序列化里的主曲线 `curve`）；`separateAxes = true` 时
+   * Y 使用 `y` 曲线（缺省回退 `curve`），Z 仅保留数据（2D 渲染不消费厚度）。
+   * 缺省 `separateAxes` / 无 `y` ⇒ 与旧版逐位一致（Y 跟随 X）。
+   */
+  sizeModule: {
+    enabled: boolean;
+    curve: ParticleMinMax;
+    separateAxes?: boolean;
+    y?: ParticleMinMax;
+    z?: ParticleMinMax;
+  };
   /**
    * 有效 alpha / RGB 随寿命的曲线（已按 Unity 语义折算过；见 alphaSource）。
    *
@@ -3145,8 +3223,37 @@ export type ParticleMeshConfig = MeshConfig & {
     enabled: boolean;
     /** = 材质 `_offon`：是否把 `in_TEXCOORD1` 这一项加进来（只有 saoguang 是 1） */
     offon: number;
-    /** = `vector0_0` 的 MinMaxCurve（mode=1 曲线，scalar=0.3，keys (0.004639,+1)→(1,−1)） */
+    /**
+     * Legacy 别名 = `vector0_0` 的 MinMaxCurve（stream 0 component 0）。
+     * 旧 config 只写这个字段；新 decoder 可继续写它，同时把 2×4 全量写进 `vectors`。
+     */
     curve: ParticleMinMax;
+    /**
+     * Unity `CustomDataModule` 的曲线对象，解码器按原始键名输出 `vector0_0` …
+     * `vector1_3`（stream 0 = `Custom1XYZW` → `in_TEXCOORD1`；stream 1 = `Custom2XYZW`
+     * → `in_TEXCOORD2`）。缺失 / null = 0。**只有 stream 0 的 component 0/1 有本引擎
+     * 已实现的着色器目标**（`_Texture` 的 UV 平移 `texUV = _offon·Custom1.xy + uv`；
+     * 以及 raodong 的 `in_TEXCOORD1.x` 权重）；`vector0_2`/`vector0_3` 与整条 stream 1
+     * 属 metadata-only，本引擎不臆造 shader 行为。`curve` 缺省时 component 0 回退到
+     * `vectors.vector0_0`（运行时宽容接受 2×4 数组，配置契约以 keyed 对象为准）。
+     */
+    vectors?: Partial<
+      Record<
+        | 'vector0_0'
+        | 'vector0_1'
+        | 'vector0_2'
+        | 'vector0_3'
+        | 'vector1_0'
+        | 'vector1_1'
+        | 'vector1_2'
+        | 'vector1_3',
+        ParticleMinMax | null
+      >
+    >;
+    /** 原始 `CustomDataModule.mode0/mode1`（元数据） */
+    modes?: [number, number];
+    /** 原始 `vectorComponentCount0/1`（元数据） */
+    componentCounts?: [number, number];
     // 注：平移量**只加在 `_Texture` 上**，`_mask` 的 UV 恒为 `in_TEXCOORD0`（不动）——
     // 依据是 `_UV_t.zw = 0` 且 `_mask_offon = 0`（8 个材质实测），故不需要开关字段。
   };
@@ -3441,8 +3548,86 @@ export type ParticleMeshConfig = MeshConfig & {
      * 语义与 `startSize` **同单位同缩放**：世界宽度 = 取值 × `localScale` × `unitScale`。
      */
     width: ParticleMinMax;
-    /** `TrailModule.textureMode`：实测 0 = Stretch（整张贴图沿丝带拉满） */
+    /**
+     * `TrailModule.textureMode`（Unity `ParticleSystemTrailTextureMode`，原始序列化值）：
+     *   · 0 = **Stretch**（缺省）—— 贴图沿整条丝带拉一次；本引擎保留旧实现口径
+     *     `u = 段序号 / 总段数`（按段均分，不是按弧长；旧 config 逐位不变）。
+     *   · 1 = **Tile** —— 沿丝带按距离平铺，重复率受材质 Tiling 控制（官方：
+     *     *"Repeat the texture along the trail. To set the tiling rate, use
+     *     Material.SetTextureScale."*）。本引擎实现 `u = 累计弧长(世界单位) ×
+     *     textureUvScale.x + textureUvOffset.x`（`_Texture_ST`）；⚠️ 2D 引擎没有
+     *     Unity 的 trail material 独立材质槽，复用粒子 `_Texture` 的 Tiling/Offset。
+     *   · 2 = **DistributePerSegment** —— 整条丝带贴图只铺一次，但假设所有顶点等距
+     *     （官方注释：*"Map the texture once along the entire length of the trail,
+     *     assuming all vertices are evenly spaced."*）⇒ `u = 段序号 / 总段数`，
+     *     再施加 `_Texture_ST`。
+     *   · 3 = RepeatPerSegment / 4 = Static：本引擎尚未实现，保持旧版非 0 回退
+     *     （每段 u 0→1 = tiling=1 的 RepeatPerSegment 近似）。
+     *
+     * ★ 2026-12-21 对照 `UnityCsReference` `ParticleSystemEnums.cs`：
+     *   `Stretch=0, Tile=1, DistributePerSegment=2, RepeatPerSegment=3, Static=4`
+     *   （旧 TODO 扫描表把 mode 1/2 标签写反，源码为准）。
+     */
     textureMode: number;
+    /**
+     * Unity `TrailModule` 其余 P1 解码字段（metadata；当前 2D 渲染不消费）：
+     * `mode` 0 Particles / 1 Ribbon、`ratio`（存活粒子生成轨迹比例，显式 0 保留）、
+     * `ribbonCount`、`sizeAffectsLifetime`、`attachRibbonsToTransform`、
+     * `splitSubEmitterRibbons`、`generateLightingData`。
+     */
+    mode?: number;
+    ratio?: number;
+    ribbonCount?: number;
+    sizeAffectsLifetime?: boolean;
+    attachRibbonsToTransform?: boolean;
+    splitSubEmitterRibbons?: boolean;
+    generateLightingData?: boolean;
+    /**
+     * `TrailModule.sizeAffectsWidth`（Unity 默认 false）：开启后粒子尺寸作为丝带宽度
+     * 的乘子（官方 ScriptReference：*"Set whether the particle size acts as a multiplier
+     * on top of the trail width."* / 手册 *"the Trail width is multiplied by the particle
+     * size."*）。
+     *
+     * 单位口径（本引擎 2D 近似，已在注释中标明未在 Unity 实测）：
+     *   · `widthOverTrail` 与 `startSize` 都是 prefab/本地单位，只经一次
+     *     `localScale × unitScale` 换算到世界；
+     *   · 乘子 = **当前有效粒子本地尺寸**（prefab 单位）：`startSize` × `sizeScale` ×
+     *     Size over Lifetime / Size by Speed / Noise（取 X 轴），**不含** `localScale ×
+     *     unitScale`（否则会把世界宽再乘世界尺寸，双重缩放）；
+     *   · `worldHalfWidth = (widthOverTrail · 该本地尺寸乘子 / 2) × localScale × unitScale`。
+     *     例：`width=2, startSize=4, localScale=2, unitScale=3`（无其他倍率）⇒
+     *     本地宽 `8` → 世界全宽 `48`（半宽 `24`），而不是 `2·6 × 4·6 = 288`。
+     * ⚠️ 近似：Unity 逐轨迹点/逐帧求值细节未公开，本引擎每帧用整条丝带一个宽度
+     * （与既有 `width` 口径一致）；非等比缩放/Separate Axes 下只取 X 轴尺寸。
+     */
+    sizeAffectsWidth?: boolean;
+    /**
+     * `TrailModule.inheritParticleColor`（Unity 默认 true）：官方 *"Toggle whether the
+     * trail inherits the particle color as its starting color."*。
+     * false ⇒ 丝带不继承粒子的 startColor / Color over Lifetime / ColorBySpeed 与粒子
+     * alpha 门控，基色取白 `(1,1,1,1)`，仅由 `colorOverTrail` / `colorOverLifetime` 的
+     * alpha 键调制。⚠️ 本引擎丝带着色只带 alpha（RGB 统一走 `uStartColor`，现有资产
+     * 的 trail 颜色键均为纯白）；若资产给非白 RGB 键，此近似会丢 RGB。
+     */
+    inheritParticleColor?: boolean;
+    /**
+     * `TrailModule.dieWithParticles`（Unity 默认 true）：true ⇒ 粒子死亡时丝带立即消失；
+     * false ⇒ 粒子移除后把轨迹点转入**独立 detached 状态**，继续按 `lifetime` 淘汰并
+     * 用 `colorOverLifetime` alpha 衰减，直到所有点自然过期（官方：*"When false, each
+     * trail persists until all its points have naturally expired, based on its lifetime."*）。
+     * 本引擎冻结粒子死亡前的丝带颜色/宽度，并以移除时刻为“头端点”的年龄起点；
+     * ⚠️ 近似：Unity 内部逐点生命周期/颜色槽未公开，这里沿用本引擎既有的
+     * “按点龄采样 colorOverLifetime”口径。
+     */
+    dieWithParticles?: boolean;
+    /**
+     * `TrailModule.worldSpace`（Unity 默认 false）：官方 *"Drop new trail points in
+     * world space, regardless of Particle System Simulation Space."*。
+     * ⚠️ 本引擎发射器是**静止节点**（无逐帧变换/位移，2D 分层渲染），因此 true/false
+     * 在当前静态场景下观测等价；字段完整保留供数据层无损表达，**不声称支持移动发射器**
+     * （移动发射器下“轨迹点是否跟随变换”的差异未实现/未验证）。
+     */
+    worldSpace?: boolean;
     /**
      * `colorOverTrail` 的 alpha 键 `[[t, a], ...]`，`t` = **沿丝带的位置**（0 = 头部，
      * 即粒子当前所在处；1 = 尾部）。
@@ -3465,7 +3650,9 @@ export type ParticleMeshConfig = MeshConfig & {
   /* ═══════════════════════════════════════════════════════════════════════════
    * ── P5「Sub Emitters」· 结构定案（2026-10-17）─────────────────────────────
    *
-   * ⚠️ **本轮只定结构与校验（P5-a），引擎尚未消费这两个字段**（P5-b 才接线）。
+   * ✅ **P5-a 结构/校验 + P5-b 运行时已接线（2026-12-21）**：
+   *    运行时只消费 `birth` / `death` 两档；`collision` / `trigger` 被校验器判 error 并剔除，
+   *    `manual` 因无调用入口被运行时明确忽略（仅保留声明）；继承位 `duration` 也不参与运行时继承。
    *    但类型即契约：数据层可以照此产出，校验器 `src/subEmitterConfig.ts` 会拦住
    *    引用缺失 / 自引用 / 成环 / 枚举非法；`_regress/75_回归_子发射器结构.ts` 钉住这些规则。
    *
@@ -3518,15 +3705,18 @@ export type ParticleMeshConfig = MeshConfig & {
   /**
    * 本系统作为**父**时声明的子发射器绑定。缺省 / `[]` ⇒ 无（现状）。
    *
-   * 触发时机 = 父**粒子**的 Birth / Death（引擎侧在 `spawn()` 与死亡判定处取事件），
-   * 每次事件按 `probability` 掷一次骰子，命中则在**该粒子所在位置**实例化 `target`。
+   * 触发时机 = 父**粒子**的 Birth / Death（在 `spawn()` 与寿命到期 / ring buffer 替换的移除点
+   * 取事件，每颗粒子每个事件恰好一次；`clear()` / `restart()` 不触发）。每次事件按
+   * `probability` 用父系统确定性 RNG 掷一次骰子，命中则在**该粒子所在世界/屏幕位置 + 父系统 z**
+   * 激活池中的一个 `target` 实例。
    */
   subEmitters?: SubEmitterBinding[];
 
   /**
    * `true` ⇒ **本系统永不独立发射**，只作为子发射器的**实例模板**被克隆
-   * （不进 `index.ts` 的 `meshUpdateCallbacks`、不按自己的 `emission` 跑）。
-   * 缺省 `false` ⇒ 现状。
+   * （`index.ts` 不创建顶层常驻实例、不进 `meshUpdateCallbacks`、不按自己的 `emission` 跑）。
+   * 若 actionEffects / 事件级 `particles` 确实按名字引用它，另建一个 `autoplay:false` 的
+   * 动作驱动实例放入 `particleByName`（仍不独立发射）。缺省 `false` ⇒ 现状。
    *
    * ⚠️ 与 `autoplay: false` **不重叠、不合并**：
    *   · `autoplay: false` = "建出来但先不跑，等 `restart()`"（动作特效那批用的，S8/S6 正在用）；
@@ -3543,8 +3733,9 @@ export type ParticleMeshConfig = MeshConfig & {
  * P5 · 子发射器的触发时机（官方 `ParticleSystemSubEmitterType`）。
  *
  * ⚠️ `'collision'` / `'trigger'` 依赖的 **Collision / Trigger 模块本工程明确不复刻**
- * （见 `docs/design/RESEARCH_粒子系统复刻参考.md` §4.16）⇒ 这两个值**声明合法但引擎只警告忽略**，
- * 绝不静默吞掉（否则 config 里写着"有碰撞子发射器"而实际什么都不发生）。
+ * （见 `docs/design/RESEARCH_粒子系统复刻参考.md` §4.16）⇒ 这两个值**声明合法但校验器判 error 并剔除**，
+ * 不会执行。`'manual'` 声明合法但**运行时明确忽略**（没有 `TriggerSubEmitter` 调用入口）；
+ * 只有 `birth` / `death` 会真正触发。
  */
 export type SubEmitterTrigger =
   | 'birth'
@@ -3570,7 +3761,8 @@ export type SubEmitterTrigger =
  * ```
  *
  * ⚠️ `'duration'` 的口径很怪（"子粒子采样自己的 MainModule 曲线时改用**父系统**的
- *   duration/age"）但**是逐字**的 ⇒ 实现时按它做，并在代码里标为**低优先级/存疑**。
+ *   duration/age"）但**是逐字**的 ⇒ 运行时**明确不支持/忽略该位**（保留声明），
+ *   其余四位按下列语义实现。
  */
 export type SubEmitterInherit =
   | 'color'
@@ -3614,8 +3806,9 @@ export type SubEmitterBinding = {
    */
   instances?: number;
   /**
-   * 每个实例的**粒子上限**（工程侧旋钮，不是 Unity 字段）。缺省 ⇒ 由数据层按
-   * `min(target.maxNumParticles, ceil(1.5 × max(Σburst, rateOverTime × 实例存活秒数)))` 反推。
+   * 每个实例的**粒子上限**（工程侧旋钮，不是 Unity 字段）。缺省 ⇒ 由数据层
+   * （`tools/asset_pipeline/adapters/scene_model.py` `_wire_sub_emitters`）按
+   * `min(target.maxNumParticles, ceil(1.5 × max(Σburst, rateOverTime × 最长寿命秒数)))` 反推。
    *
    * ⚠️ **不能照搬 target 的 `maxNumParticles`**：实测该字段 `1000 → 367` 条
    *   （1000 是 Unity 模板默认值）⇒ 照搬会让"每边 `instances: 8`"的代价达到

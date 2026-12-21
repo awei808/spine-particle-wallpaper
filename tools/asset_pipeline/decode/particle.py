@@ -230,7 +230,7 @@ def _trail_config(tt: dict[str, Any]) -> dict[str, Any] | None:
     tr = tt.get("TrailModule") or {}
     if not tr.get("enabled", False):
         return None
-    return {
+    out: dict[str, Any] = {
         "enabled": True,
         "lifetime": float((tr.get("lifetime") or {}).get("scalar", 0.5)),
         "minVertexDistance": float(tr.get("minVertexDistance", 0.2)),
@@ -240,6 +240,291 @@ def _trail_config(tt: dict[str, Any]) -> dict[str, Any] | None:
         "colorOverLifetimeAlpha": _alpha_keys(tr.get("colorOverLifetime") or {}, prepend_hold=True),
         "maxPoints": 64,
     }
+    # P1 TrailModule flags/modes: emit only non-default values so trail configs
+    # whose serialized flags are default stay byte-identical to older outputs.
+    # (Unity defaults: mode=0, ratio=1, ribbonCount=1, worldSpace=false,
+    # dieWithParticles=true, sizeAffectsWidth/Lifetime=false,
+    # inheritParticleColor=true, attach/split/lighting=false.)
+    if int(tr.get("mode", 0) or 0) != 0:
+        out["mode"] = int(tr.get("mode", 0) or 0)
+    ratio_raw = tr.get("ratio", 1.0)
+    ratio = 1.0 if ratio_raw is None else float(ratio_raw)
+    if abs(ratio - 1.0) > 1e-9:
+        out["ratio"] = ratio
+    ribbon_raw = tr.get("ribbonCount", 1)
+    ribbon_count = 1 if ribbon_raw is None else int(ribbon_raw)
+    if ribbon_count != 1:
+        out["ribbonCount"] = ribbon_count
+    if bool(tr.get("worldSpace", False)):
+        out["worldSpace"] = True
+    if not bool(tr.get("dieWithParticles", True)):
+        out["dieWithParticles"] = False
+    if bool(tr.get("sizeAffectsWidth", False)):
+        out["sizeAffectsWidth"] = True
+    if bool(tr.get("sizeAffectsLifetime", False)):
+        out["sizeAffectsLifetime"] = True
+    if not bool(tr.get("inheritParticleColor", True)):
+        out["inheritParticleColor"] = False
+    if bool(tr.get("attachRibbonsToTransform", False)):
+        out["attachRibbonsToTransform"] = True
+    if bool(tr.get("splitSubEmitterRibbons", False)):
+        out["splitSubEmitterRibbons"] = True
+    if bool(tr.get("generateLightingData", False)):
+        out["generateLightingData"] = True
+    return out
+
+
+def _size_module_cfg(size_m: dict[str, Any], extended: bool) -> dict[str, Any]:
+    """SizeModule with optional separate-axis curves (P1).
+
+    Existing ``curve`` is Unity's X axis. ``y``/``z`` and ``separateAxes`` are
+    only emitted when the module is enabled with ``separateAxes=true``; disabled
+    modules often retain ``separateAxes=true`` from editor edits (false
+    positives in the audit scan) and must not alter legacy output.
+    """
+    out: dict[str, Any] = {
+        "enabled": bool(size_m.get("enabled", False)),
+        "curve": _curve(size_m.get("curve") or {}, 1.0, 1.0, extended=extended),
+    }
+    if out["enabled"] and bool(size_m.get("separateAxes", False)):
+        out["separateAxes"] = True
+        out["y"] = _curve(size_m.get("y") or {}, 1.0, 1.0, extended=extended)
+        out["z"] = _curve(size_m.get("z") or {}, 1.0, 1.0, extended=extended)
+    return out
+
+
+def _rotation_separate_axes_fields(
+    rot_m: dict[str, Any], extended: bool
+) -> dict[str, Any]:
+    """RotationModule separate-axis fields (P1).
+
+    Unity serializes the Z curve as ``RotationModule.curve`` (already emitted as
+    ``rotationCurve``) and X/Y as ``x`` / ``y``. Only enabled + separateAxes
+    modules are emitted; disabled modules keep their stale ``separateAxes``
+    flags out of the config.
+    """
+    if not bool(rot_m.get("enabled", False)) or not bool(
+        rot_m.get("separateAxes", False)
+    ):
+        return {}
+    return {
+        "rotationSeparateAxes": True,
+        "rotationCurveX": _curve(rot_m.get("x") or {}, 0.0, 0.0, extended=extended),
+        "rotationCurveY": _curve(rot_m.get("y") or {}, 0.0, 0.0, extended=extended),
+    }
+
+
+def _start_rotation_3d_fields(
+    init: dict[str, Any], extended: bool
+) -> dict[str, Any]:
+    """InitialModule 3D start rotation (P1).
+
+    Unity serialization carries ``rotation3D``, ``startRotationX``,
+    ``startRotationY`` and the legacy ``startRotation`` (the Z axis; no
+    ``startRotationZ`` key exists in the shipped typetrees). When a newer
+    serializer does provide ``startRotationZ`` use it, otherwise fall back to
+    ``startRotation``. Existing ``startRotation`` remains untouched.
+    """
+    if not bool(init.get("rotation3D", False)):
+        return {}
+    raw_z = init.get("startRotationZ")
+    if not isinstance(raw_z, dict):
+        raw_z = init.get("startRotation") or {}
+    return {
+        "startRotation3D": True,
+        "startRotationX": _curve(
+            init.get("startRotationX") or {}, 0.0, 0.0, extended=extended
+        ),
+        "startRotationY": _curve(
+            init.get("startRotationY") or {}, 0.0, 0.0, extended=extended
+        ),
+        "startRotationZ": _curve(raw_z, 0.0, 0.0, extended=extended),
+    }
+
+
+# Unity CustomDataModule: 2 streams (vector0_/vector1_) x 4 components.
+_CUSTOM_DATA_COMPONENTS = 4
+_CUSTOM_DATA_STREAMS = 2
+
+
+def _custom_data_cfg(
+    cd_m: dict[str, Any], mat: dict[str, Any], extended: bool
+) -> dict[str, Any]:
+    """CustomDataModule → legacy ``curve`` (vector0_0) + full decoded vectors.
+
+    ``curve`` stays the legacy/raodong consumer (``vector0_0``) for exact old
+    output. Only when the module is enabled do we add the full component/stream
+    metadata: ``componentCounts`` / ``modes`` plus ``vectors`` keyed by Unity
+    names for every non-zero component. Emitting these is decoder coverage;
+    the engine currently consumes only ``curve``.
+    """
+    out: dict[str, Any] = {
+        "enabled": bool(cd_m.get("enabled", False)),
+        "offon": float(mat.get("offon", 0.0)),
+        "curve": _curve(cd_m.get("vector0_0") or {}, 0.0, 0.0, extended=extended),
+    }
+    if not out["enabled"]:
+        return out
+    vectors: dict[str, Any] = {}
+    for stream in range(_CUSTOM_DATA_STREAMS):
+        for comp in range(_CUSTOM_DATA_COMPONENTS):
+            key = f"vector{stream}_{comp}"
+            raw_curve = cd_m.get(key)
+            if not isinstance(raw_curve, dict):
+                continue
+            decoded = _curve(raw_curve, 0.0, 0.0, extended=extended)
+            if not _curve_is_zero(decoded):
+                vectors[key] = decoded
+    # Only emit the new metadata/vectors when there is real component/stream
+    # data beyond the legacy vector0_0 alias (`curve`). A vector0_0-only
+    # module therefore keeps the exact pre-P1 output shape.
+    extra_vectors = {k: v for k, v in vectors.items() if k != "vector0_0"}
+    counts = [
+        int(cd_m.get("vectorComponentCount0", 0) or 0),
+        int(cd_m.get("vectorComponentCount1", 0) or 0),
+    ]
+    modes = [
+        int(cd_m.get("mode0", 0) or 0),
+        int(cd_m.get("mode1", 0) or 0),
+    ]
+    # Serialized defaults are 4 components per stream and Disabled(0)/Vector(1)
+    # modes; anything outside those needs the metadata preserved too.
+    nondefault_meta = any(c != 4 for c in counts) or any(m not in (0, 1) for m in modes)
+    if extra_vectors or nondefault_meta:
+        out["componentCounts"] = counts
+        out["modes"] = modes
+        if vectors:
+            out["vectors"] = vectors
+    return out
+
+
+_SUB_EMITTER_TRIGGERS = {
+    0: "birth",
+    1: "collision",
+    2: "death",
+    3: "trigger",
+    4: "manual",
+}
+_SUB_EMITTER_INHERIT_BITS = (
+    (1 << 0, "color"),
+    (1 << 1, "size"),
+    (1 << 2, "rotation"),
+    (1 << 3, "lifetime"),
+    (1 << 4, "duration"),
+)
+
+
+def _sub_emitter_config(
+    store: BundleStore,
+    source_bundle: str,
+    source_env: Any,
+    sub_m: dict[str, Any],
+    candidates: list[str],
+    warnings: list[str] | None,
+    node_label: str,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Decode enabled ``SubModule.subEmitters`` PPtr bindings (P1).
+
+    Returns ``(bindings, target_keys)``; ``target_keys`` is parallel to
+    ``bindings`` and carries the resolved target PPtr identity (bundle/path_id)
+    so the scene adapter can remap ``target`` to its final, de-duplicated mesh
+    name. Null PPtrs are Unity's template residue and are skipped silently;
+    non-null stale/wrong-type PPtrs are warned and skipped.
+    """
+    if not sub_m.get("enabled", False):
+        return [], []
+    bindings: list[dict[str, Any]] = []
+    target_keys: list[dict[str, Any]] = []
+    entries = sub_m.get("subEmitters") or []
+    if not isinstance(entries, list):
+        return [], []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        ref = entry.get("emitter") or {}
+        if not isinstance(ref, dict):
+            continue
+        pid = int(ref.get("m_PathID", 0) or 0)
+        if not pid:
+            continue
+        fid = int(ref.get("m_FileID", 0) or 0)
+        pptr = {"m_FileID": fid, "m_PathID": pid}
+        target_obj, target_rel, target_env = resolve_pptr(
+            store, source_bundle, source_env, pptr, candidates
+        )
+        if target_obj is None or target_env is None:
+            _warn(
+                warnings,
+                f"particle {node_label}: sub-emitter target PPtr "
+                f"(file={fid}, path={pid}) is stale/unresolved; binding skipped",
+            )
+            continue
+        ttype = getattr(getattr(target_obj, "type", None), "name", None)
+        if ttype and ttype != "ParticleSystem":
+            _warn(
+                warnings,
+                f"particle {node_label}: sub-emitter target {pid} is {ttype}, "
+                "not a ParticleSystem; binding skipped",
+            )
+            continue
+        target_tt = read_typetree(target_obj)
+        go_ref = target_tt.get("m_GameObject") or {}
+        go_obj, _go_rel, _go_env = resolve_pptr(
+            store,
+            target_rel or source_bundle,
+            target_env,
+            go_ref if isinstance(go_ref, dict) else {},
+            candidates,
+        )
+        if go_obj is None:
+            _warn(
+                warnings,
+                f"particle {node_label}: sub-emitter target {pid} has no "
+                "resolvable GameObject; binding skipped",
+            )
+            continue
+        target_name = str(read_typetree(go_obj).get("m_Name") or "")
+        if not target_name:
+            _warn(
+                warnings,
+                f"particle {node_label}: sub-emitter target {pid} GameObject "
+                "has no name; binding skipped",
+            )
+            continue
+        trigger_id = int(entry.get("type", 0) or 0)
+        trigger = _SUB_EMITTER_TRIGGERS.get(trigger_id)
+        if trigger is None:
+            _warn(
+                warnings,
+                f"particle {node_label}: sub-emitter trigger type {trigger_id} "
+                "is unknown; binding skipped",
+            )
+            continue
+        binding: dict[str, Any] = {"target": target_name, "trigger": trigger}
+        props = int(entry.get("properties", 0) or 0)
+        if props:
+            inherit = [
+                name for bit, name in _SUB_EMITTER_INHERIT_BITS if props & bit
+            ]
+            if inherit:
+                binding["inherit"] = inherit
+        prob = entry.get("emitProbability", 1.0)
+        try:
+            prob_f = float(prob)
+        except (TypeError, ValueError):
+            prob_f = 1.0
+        if abs(prob_f - 1.0) > 1e-9:
+            binding["probability"] = round(prob_f, 6)
+        target_pid = int(getattr(target_obj, "path_id", 0) or pid)
+        bindings.append(binding)
+        target_keys.append(
+            {
+                "bundle": target_rel or source_bundle,
+                "pid": target_pid,
+                "name": target_name,
+            }
+        )
+    return bindings, target_keys
 
 
 def _raodong_fields(mat: dict[str, Any]) -> dict[str, Any] | None:
@@ -1076,19 +1361,14 @@ def build_particle_model(
             for axis in ("y", "z"):
                 e[axis] = _curve(mod.get(axis) or {}, 1.0, 1.0, extended=extended)
         extras[dst_key] = e
-    if int(ps.get("moveWithTransform", 0) or 0) == 1:
-        unsupported.append("world-space simulation (particles stay at the emitter in this engine)")
-    if bool(init.get("rotation3D", False)):
-        unsupported.append("3D start rotation (only the Z component is visible)")
-    if bool(size_m.get("separateAxes", False)) and size_m.get("enabled"):
-        unsupported.append("size over lifetime on separate axes (engine uses the X curve)")
-    if bool(rot_m.get("separateAxes", False)) and rot_m.get("enabled"):
-        unsupported.append("rotation over lifetime on separate axes (engine uses the Z curve)")
-    sub_m = ps.get("SubModule") or {}
-    if sub_m.get("enabled") and sub_m.get("subEmitters"):
-        unsupported.append("sub emitters (not wired in the engine)")
-    if int(ps.get("ringBufferMode", 0) or 0) != 0:
-        unsupported.append(f"ringBufferMode={int(ps.get('ringBufferMode', 0) or 0)}")
+    move_with_transform = int(ps.get("moveWithTransform", 0) or 0)
+    if move_with_transform not in (0, 1):
+        # Unity 2 = Custom (moveWithCustomTransform PPtr); not observed in the
+        # shipped prefabs and not representable by the config contract.
+        unsupported.append(
+            f"moveWithTransform={move_with_transform} (Custom simulation space)"
+        )
+    ring_buffer_mode = int(ps.get("ringBufferMode", 0) or 0)
     shape_type_i = int(shape.get("type", 0) or 0)
     if shape.get("enabled") and shape_type_i not in SUPPORTED_SHAPE_TYPES:
         unsupported.append(f"shape type {_SHAPE_NAMES.get(shape_type_i, shape_type_i)} (falls back to the cone sampler)")
@@ -1198,21 +1478,14 @@ def build_particle_model(
         "rotationEnabled": bool(rot_m.get("enabled", False)),
         "rotationCurve": _curve(rot_m.get("curve") or {}, 0.0, 0.0, extended=extended),
         "velocity": vel_cfg,
-        "sizeModule": {
-            "enabled": bool(size_m.get("enabled", False)),
-            "curve": _curve(size_m.get("curve") or {}, 1.0, 1.0, extended=extended),
-        },
+        "sizeModule": _size_module_cfg(size_m, extended),
         "colorModule": _color_module_cfg(
             col_m,
             extended,
             respect_disabled=respect_color_module_enabled,
         ),
         "uv": uv_cfg,
-        "customData": {
-            "enabled": bool(cd_m.get("enabled", False)),
-            "offon": float(mat.get("offon", 0.0)),
-            "curve": _curve(cd_m.get("vector0_0") or {}, 0.0, 0.0, extended=extended),
-        },
+        "customData": _custom_data_cfg(cd_m, mat, extended),
         "emission": {
             "rateOverTime": _curve(em.get("rateOverTime") or {}, 0.0, 10.0, extended=extended),
             "bursts": bursts,
@@ -1224,6 +1497,23 @@ def build_particle_model(
         "groupRotation": None,
         "renderer": renderer,
     }
+    # P1 optional fields: only emitted when present / non-default so older
+    # configs without these Unity features stay byte-identical.
+    model.update(_rotation_separate_axes_fields(rot_m, extended))
+    model.update(_start_rotation_3d_fields(init, extended))
+    if ring_buffer_mode != 0:
+        model["ringBufferMode"] = ring_buffer_mode
+        loop_range = ps.get("ringBufferLoopRange")
+        if isinstance(loop_range, dict):
+            model["ringBufferLoopRange"] = [
+                float(loop_range.get("x", 0.0)),
+                float(loop_range.get("y", 1.0)),
+            ]
+    culling_mode = int(ps.get("cullingMode", 0) or 0)
+    if culling_mode != 0:
+        model["cullingMode"] = culling_mode
+    if move_with_transform == 1:
+        model["simulationSpace"] = "world"
     model.update(_texture_st_fields(main_tex, "texture"))
     model.update(_texture_st_fields(mask_tex, "mask"))
     raodong_cfg = _raodong_fields(mat)
@@ -1267,6 +1557,12 @@ def build_particle_model(
             model[key] = extras[key]
     for item in unsupported:
         _warn(warnings, f"particle {node_label}: {item}")
+    sub_m = ps.get("SubModule") or {}
+    sub_bindings, sub_targets = _sub_emitter_config(
+        store, source_bundle, source_env, sub_m, candidates, warnings, node_label
+    )
+    if sub_bindings:
+        model["subEmitters"] = sub_bindings
     # source metadata (stripped from config.json by projector)
     meta = {
         "unit_texture_file": str(main_tex["name"]) + ".png",
@@ -1293,6 +1589,10 @@ def build_particle_model(
         "path": raw.get("path", ""),
         "unsupported": unsupported,
     }
+    if raw.get("ps_pid") is not None:
+        meta["ps_pid"] = raw.get("ps_pid")
+    if sub_targets:
+        meta["sub_emitter_targets"] = sub_targets
     return {"model": model, "meta": meta}
 
 

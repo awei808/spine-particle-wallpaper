@@ -270,6 +270,261 @@ def _mount_action_particles(
     return mounted_any
 
 
+def _curve_peak(cfg: dict[str, Any] | None) -> float:
+    """Conservative maximum of a decoded ``ParticleMinMax`` (for pool sizing)."""
+    if not isinstance(cfg, dict):
+        return 0.0
+
+    def num(v: Any) -> float:
+        try:
+            return float(v)
+        except (TypeError, ValueError):
+            return 0.0
+
+    mode = int(num(cfg.get("mode", 0)))
+    a = num(cfg.get("a", 0.0))
+    b = num(cfg.get("b", 0.0))
+
+    def peak(scale: float, keys: Any) -> float:
+        if isinstance(keys, list) and keys:
+            vals = []
+            for k in keys:
+                if isinstance(k, (list, tuple)) and len(k) >= 2:
+                    vals.append(scale * num(k[1]))
+            if vals:
+                return max(0.0, max(vals))
+        return max(0.0, scale)
+
+    if mode == 0:
+        return max(0.0, a)
+    if mode == 1:
+        return peak(a, cfg.get("keysA"))
+    if mode == 2:
+        return max(peak(a, cfg.get("keysA")), peak(b, cfg.get("keysB")))
+    if mode == 3:
+        return max(0.0, a, b)
+    return max(0.0, abs(a), abs(b))
+
+
+def _infer_instance_max_num(target_model: dict[str, Any]) -> int | None:
+    """Derive ``instanceMaxNum`` for a sub-emitter binding from its target.
+
+    The config contract (``SubEmitterBinding.instanceMaxNum``) asks the data
+    layer to avoid copying a template-default ``maxNumParticles`` (often
+    1000): per instance only live particles matter,
+    ``ceil(1.5 × max(Σburst, rateOverTime × startLifetimeMax))``, clamped to
+    ``target.maxNumParticles``. Returns ``None`` when the target model lacks
+    the fields needed to estimate, leaving the binding unchanged.
+    """
+    raw_max = target_model.get("maxNumParticles")
+    if isinstance(raw_max, bool) or not isinstance(raw_max, (int, float)):
+        return None
+    max_n = int(raw_max)
+    if max_n < 1:
+        return None
+    emission = target_model.get("emission")
+    if not isinstance(emission, dict):
+        return None
+    bursts = emission.get("bursts")
+    burst_total = 0.0
+    if isinstance(bursts, list):
+        for b in bursts:
+            if isinstance(b, dict):
+                burst_total += _curve_peak(b.get("count"))
+    rate = _curve_peak(emission.get("rateOverTime"))
+    life = _curve_peak(target_model.get("startLifetime"))
+    estimated = max(burst_total, rate * life)
+    cap = int(math.ceil(1.5 * estimated - 1e-9)) if estimated > 0 else 1
+    return max(1, min(max_n, cap))
+
+
+_SUB_EMITTER_INHERITS = {"color", "size", "rotation", "lifetime", "duration"}
+_SUB_EMITTER_RUNTIME_TRIGGERS = {"birth", "death", "manual"}
+
+
+def _sub_binding_runtime_valid(binding: dict[str, Any]) -> bool:
+    """Mirror the TS validator/resolver's binding-level error checks (subset).
+
+    Only used to decide whether a binding may mark its target ``subOnly`` and
+    participate in the DAG cycle check. Unsupported collision/trigger bindings
+    and structurally invalid bindings are dropped by the runtime, so they must
+    not hide an otherwise independently emitted target.
+    """
+    target = binding.get("target")
+    if not isinstance(target, str) or not target:
+        return False
+    if "trigger" in binding:
+        trig = binding.get("trigger")
+    else:
+        trig = "birth"
+    if trig not in _SUB_EMITTER_RUNTIME_TRIGGERS:
+        return False
+    if "inherit" in binding:
+        inh = binding.get("inherit")
+        if inh != "nothing" and inh != "all":
+            if not isinstance(inh, list) or any(
+                k not in _SUB_EMITTER_INHERITS for k in inh
+            ):
+                return False
+
+    def num_ok(v: Any) -> bool:
+        return (
+            isinstance(v, (int, float))
+            and not isinstance(v, bool)
+            and math.isfinite(float(v))
+        )
+
+    if "probability" in binding:
+        p = binding.get("probability")
+        if not num_ok(p) or not (0.0 <= float(p) <= 1.0):
+            return False
+    if "instances" in binding:
+        inst = binding.get("instances")
+        if not num_ok(inst) or not (1.0 <= float(inst) <= 64.0):
+            return False
+    if "instanceMaxNum" in binding:
+        im = binding.get("instanceMaxNum")
+        if not num_ok(im) or float(im) < 1.0:
+            return False
+    return True
+
+
+def _wire_sub_emitters(
+    particle_models: list[dict[str, Any]],
+    warnings: list[str] | None = None,
+) -> None:
+    """Resolve ``subEmitters[].target`` PPtr identities to final mesh names.
+
+    The decoder emits Unity PPtr target metadata (``meta.sub_emitter_targets``)
+    alongside placeholder names because particle names are de-duplicated later
+    (``SubEmitter0_2`` etc.) and action prefabs get a ``fx_<state>_`` prefix.
+    Every target referenced by a kept (runtime-valid, acyclic birth/death)
+    binding is marked ``subOnly: true`` so it is treated as a template rather
+    than an independent emitter; self-references, manual/collision bindings and
+    cycle-closing edges do not hide their target. Missing/stale references warn
+    and drop only that binding; non-sub-emitter particles are untouched.
+    """
+    if not particle_models:
+        return
+    by_identity: dict[tuple[str, int, Any], dict[str, Any]] = {}
+    by_identity_any: dict[tuple[str, int], dict[str, Any]] = {}
+    by_name: dict[str, list[dict[str, Any]]] = {}
+    for item in particle_models:
+        model = item.get("model") or {}
+        meta = item.get("meta") or {}
+        name = str(model.get("name") or "")
+        if name:
+            by_name.setdefault(name, []).append(item)
+        pid = meta.get("ps_pid")
+        if pid:
+            try:
+                key = (str(meta.get("source_bundle") or ""), int(pid))
+            except (TypeError, ValueError):
+                continue
+            by_identity[(key[0], key[1], meta.get("effect_id"))] = item
+            by_identity_any.setdefault(key, item)
+    resolved_lists: list[
+        tuple[dict[str, Any], list[tuple[dict[str, Any], dict[str, Any]]]]
+    ] = []
+    for item in particle_models:
+        model = item.get("model") or {}
+        meta = item.get("meta") or {}
+        bindings = model.get("subEmitters")
+        if not isinstance(bindings, list) or not bindings:
+            continue
+        refs = meta.get("sub_emitter_targets")
+        if not isinstance(refs, list):
+            refs = []
+        parent_name = str(model.get("name") or "particle")
+        resolved: list[tuple[dict[str, Any], dict[str, Any]]] = []
+        for idx, binding in enumerate(bindings):
+            if not isinstance(binding, dict):
+                continue
+            ref = refs[idx] if idx < len(refs) and isinstance(refs[idx], dict) else None
+            target_item: dict[str, Any] | None = None
+            if ref is not None and ref.get("pid"):
+                try:
+                    ref_bundle = str(
+                        ref.get("bundle") or meta.get("source_bundle") or ""
+                    )
+                    key = (ref_bundle, int(ref["pid"]))
+                except (TypeError, ValueError):
+                    key = None
+                if key is not None:
+                    target_item = by_identity.get(
+                        (key[0], key[1], meta.get("effect_id"))
+                    ) or by_identity_any.get(key)
+            if target_item is None and ref is None:
+                # Manually authored / synthetic model without PPtr metadata:
+                # fall back to a unique name match.
+                raw_target = str(binding.get("target") or "")
+                matches = by_name.get(raw_target) or []
+                if len(matches) == 1:
+                    target_item = matches[0]
+            if target_item is None:
+                raw_target = str(binding.get("target") or "?")
+                pid = (ref or {}).get("pid")
+                if warnings is not None:
+                    warnings.append(
+                        f"particle {parent_name}: sub-emitter target {raw_target!r}"
+                        + (f" (pid {pid})" if pid is not None else "")
+                        + " cannot be mapped to a mesh in this scene; binding dropped"
+                    )
+                continue
+            target_model = target_item.get("model") or {}
+            resolved_binding = dict(binding)
+            resolved_binding["target"] = str(target_model.get("name") or "")
+            if (
+                "instanceMaxNum" not in resolved_binding
+                or resolved_binding.get("instanceMaxNum") is None
+            ):
+                inferred = _infer_instance_max_num(target_model)
+                if inferred is not None:
+                    resolved_binding["instanceMaxNum"] = inferred
+            resolved.append((resolved_binding, target_item))
+        if resolved:
+            model["subEmitters"] = [rb for rb, _ in resolved]
+        else:
+            model.pop("subEmitters", None)
+        resolved_lists.append((model, resolved))
+
+    # 只有运行时真的会执行的 birth/death 边才把目标标成 subOnly，并且先按
+    # 配置顺序剔除闭合环的边（与 TS resolver 同口径）。自引用、manual、
+    # collision/trigger、非法字段绑定的目标不能被误标成模板而整组消失。
+    adj: dict[str, list[str]] = {}
+
+    def reaches(start: str, want: str) -> bool:
+        if start == want:
+            return True
+        seen = {start: True}
+        todo = [start]
+        while todo:
+            node = todo.pop()
+            for nxt in adj.get(node) or []:
+                if nxt == want:
+                    return True
+                if nxt not in seen:
+                    seen[nxt] = True
+                    todo.append(nxt)
+        return False
+
+    for model, resolved in resolved_lists:
+        parent_name = str(model.get("name") or "")
+        for resolved_binding, target_item in resolved:
+            target_model = target_item.get("model") or {}
+            target_name = str(target_model.get("name") or "")
+            if not parent_name or not target_name or target_name == parent_name:
+                continue
+            if not _sub_binding_runtime_valid(resolved_binding):
+                continue
+            if resolved_binding.get("trigger", "birth") not in ("birth", "death"):
+                continue
+            if reaches(target_name, parent_name):
+                continue
+            adj.setdefault(parent_name, []).append(target_name)
+            target_model["subOnly"] = True
+
+
 def _slot_matches(mapping: dict[str, Any], keys: list[str]) -> Any:
     if not mapping:
         return None
@@ -1127,6 +1382,7 @@ def build_scene_model(
             name = f"{base}_{idx}"
             model["name"] = name
         _used_particle_names.add(name)
+    _wire_sub_emitters(particle_models, warnings)
 
     scene = {
         "schema": 1,

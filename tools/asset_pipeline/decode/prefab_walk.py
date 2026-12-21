@@ -788,6 +788,7 @@ class _WalkContext:
                 "scaling_mode": int(ps_tt.get("scalingMode", 0) or 0),
                 "local_zdeg": local_z,
                 "ps": ps_tt,
+                "ps_pid": int(getattr(ps_obj, "path_id", 0) or 0),
                 "psr": psr_tt,
                 "materials": mats,
                 "mesh": mesh_ref,

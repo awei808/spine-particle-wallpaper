@@ -7,6 +7,7 @@ import math
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from tools.asset_pipeline.adapters.action_effects import sanitize_particle_name
 from tools.asset_pipeline.adapters.events_builder import (
@@ -21,7 +22,11 @@ from tools.asset_pipeline.adapters.events_builder import (
     write_events_jsonc,
 )
 from tools.asset_pipeline.adapters.jsonc import load_jsonc, strip_jsonc
-from tools.asset_pipeline.adapters.scene_model import _mount_action_particles, build_scene_model
+from tools.asset_pipeline.adapters.scene_model import (
+    _mount_action_particles,
+    _wire_sub_emitters,
+    build_scene_model,
+)
 from tools.asset_pipeline.adapters.we_projector import (
     _build_meshes,
     _clean_particle_model,
@@ -36,8 +41,12 @@ from tools.asset_pipeline.decode.particle import (
     _alpha_keys,
     _color_module_cfg,
     _curve,
+    _custom_data_cfg,
+    _rotation_separate_axes_fields,
     _scalar_curve_value,
+    _size_module_cfg,
     _start_color_gradient,
+    _start_rotation_3d_fields,
     _texture_st_fields,
     _trail_config,
     build_particle_model,
@@ -1311,6 +1320,341 @@ class BatchTargetTest(unittest.TestCase):
         self.assertEqual(len(targets), 1)
         self.assertEqual(targets[0]["dress_id"], 1)
         self.assertEqual(targets[0]["runtime"], "spine")
+
+
+class P1ParticleFieldsTest(unittest.TestCase):
+    """Focused synthetic coverage for P1 particle decoder/projection fields."""
+
+    def _raw(self, **ps_over):
+        ps = {
+            "scalingMode": 0,
+            "EmissionModule": {
+                "enabled": True,
+                "rateOverTime": {"minMaxState": 0, "scalar": 1.0},
+            },
+            "InitialModule": {
+                "enabled": True,
+                "maxNumParticles": 8,
+                "startLifetime": {"minMaxState": 0, "scalar": 1.0},
+                "startSpeed": {"minMaxState": 0, "scalar": 0.0},
+                "startSize": {"minMaxState": 0, "scalar": 1.0},
+                "startRotation": {"minMaxState": 0, "scalar": 0.0},
+                "startColor": {
+                    "minMaxState": 0,
+                    "maxColor": {"r": 1, "g": 1, "b": 1, "a": 1},
+                },
+            },
+            "ShapeModule": {"enabled": True, "type": 10},
+        }
+        ps.update(ps_over)
+        return {
+            "node_name": "p",
+            "path": "Root/P",
+            "wsx": 1.0,
+            "local_scale": [1.0, 1.0, 1.0],
+            "wq": (0.0, 0.0, 0.0, 1.0),
+            "lq": (0.0, 0.0, 0.0, 1.0),
+            "ps": ps,
+            "ps_pid": 777,
+            "psr": {},
+            "materials": [{"fid": 0, "pid": 1}],
+            "source_bundle": "x.ab",
+        }
+
+    def _build(self, raw, **kw):
+        mat = {
+            "name": "m",
+            "main_tex": {"name": "T"},
+            "mask_tex": None,
+            "additive": False,
+            "alphe": 1.0,
+            "drift_x": 0.0,
+            "drift_y": 0.0,
+            "uv_t_declared": False,
+        }
+        store = mock.Mock()
+        store.get.return_value = object()
+        with mock.patch(
+            "tools.asset_pipeline.decode.particle.describe_material",
+            return_value=mat,
+        ):
+            return build_particle_model(store, raw, [], **kw)
+
+    def test_helpers_decode_p1_fields_and_defaults_stay_legacy(self):
+        self.assertEqual(
+            set(_size_module_cfg({"enabled": False, "separateAxes": True}, False)),
+            {"enabled", "curve"},
+        )
+        size = _size_module_cfg(
+            {
+                "enabled": True,
+                "separateAxes": True,
+                "curve": {"minMaxState": 0, "scalar": 1.0},
+                "y": {"minMaxState": 0, "scalar": 2.0},
+                "z": {"minMaxState": 0, "scalar": 3.0},
+            },
+            False,
+        )
+        self.assertEqual((size["separateAxes"], size["y"]["a"], size["z"]["a"]), (True, 2.0, 3.0))
+        self.assertEqual(
+            _rotation_separate_axes_fields(
+                {"enabled": False, "separateAxes": True, "x": {}}, False
+            ),
+            {},
+        )
+        rot = _rotation_separate_axes_fields(
+            {
+                "enabled": True,
+                "separateAxes": True,
+                "x": {"minMaxState": 0, "scalar": 0.25},
+                "y": {"minMaxState": 0, "scalar": 0.5},
+            },
+            False,
+        )
+        self.assertEqual((rot["rotationSeparateAxes"], rot["rotationCurveX"]["a"], rot["rotationCurveY"]["a"]), (True, 0.25, 0.5))
+        r3d = _start_rotation_3d_fields(
+            {
+                "rotation3D": True,
+                "startRotation": {"minMaxState": 0, "scalar": 0.2},
+                "startRotationX": {"minMaxState": 0, "scalar": 1.2},
+                "startRotationY": {"minMaxState": 0, "scalar": -0.4},
+            },
+            False,
+        )
+        self.assertEqual(r3d["startRotationZ"]["a"], 0.2)
+        self.assertEqual((r3d["startRotationX"]["a"], r3d["startRotationY"]["a"]), (1.2, -0.4))
+        self.assertEqual(_start_rotation_3d_fields({}, False), {})
+
+        trail = _trail_config(
+            {
+                "TrailModule": {
+                    "enabled": True,
+                    "textureMode": 2,
+                    "ratio": 0.0,
+                    "worldSpace": True,
+                    "dieWithParticles": False,
+                    "sizeAffectsWidth": True,
+                    "inheritParticleColor": False,
+                }
+            }
+        )
+        self.assertEqual(trail["textureMode"], 2)
+        self.assertEqual(trail["ratio"], 0.0)
+        self.assertTrue(trail["worldSpace"])
+        self.assertFalse(trail["dieWithParticles"])
+        self.assertTrue(trail["sizeAffectsWidth"])
+        self.assertFalse(trail["inheritParticleColor"])
+        default_trail = _trail_config({"TrailModule": {"enabled": True}})
+        for key in ("ratio", "worldSpace", "dieWithParticles", "sizeAffectsWidth", "inheritParticleColor"):
+            self.assertNotIn(key, default_trail)
+
+        legacy_cd = _custom_data_cfg(
+            {
+                "enabled": True,
+                "mode0": 1,
+                "mode1": 0,
+                "vectorComponentCount0": 4,
+                "vectorComponentCount1": 4,
+                "vector0_0": {"minMaxState": 1, "scalar": 1.0, "maxCurve": {"m_Curve": []}},
+            },
+            {"offon": 1.0},
+            False,
+        )
+        self.assertEqual(set(legacy_cd), {"enabled", "offon", "curve"})
+        cd = _custom_data_cfg(
+            {
+                "enabled": True,
+                "mode0": 1,
+                "mode1": 1,
+                "vectorComponentCount0": 4,
+                "vectorComponentCount1": 4,
+                "vector0_0": {"minMaxState": 0, "scalar": 0.5},
+                "vector0_1": {"minMaxState": 0, "scalar": 0.07},
+                "vector1_0": {"minMaxState": 0, "scalar": 1.14},
+            },
+            {"offon": 0.0},
+            False,
+        )
+        self.assertEqual(cd["componentCounts"], [4, 4])
+        self.assertEqual(cd["modes"], [1, 1])
+        self.assertEqual(set(cd["vectors"]), {"vector0_0", "vector0_1", "vector1_0"})
+
+    def test_build_particle_model_p1_fields_and_default_preservation(self):
+        from types import SimpleNamespace
+        ps101 = SimpleNamespace(
+            path_id=101, type=SimpleNamespace(name="ParticleSystem")
+        )
+        go201 = SimpleNamespace(path_id=201)
+
+        def fake_resolve(_store, bundle, env, pptr, _cands):
+            pid = int((pptr or {}).get("m_PathID", 0) or 0)
+            if pid == 101:
+                return ps101, bundle, env
+            if pid == 201:
+                return go201, bundle, env
+            return None, None, None
+
+        def fake_read(obj):
+            if obj is ps101:
+                return {"m_GameObject": {"m_PathID": 201}}
+            if obj is go201:
+                return {"m_Name": "SubEmitter0"}
+            return {}
+
+        raw = self._raw(
+            SizeModule={
+                "enabled": True,
+                "separateAxes": True,
+                "curve": {"minMaxState": 0, "scalar": 1.0},
+                "y": {"minMaxState": 0, "scalar": 2.0},
+                "z": {"minMaxState": 0, "scalar": 3.0},
+            },
+            RotationModule={
+                "enabled": True,
+                "separateAxes": True,
+                "curve": {"minMaxState": 0, "scalar": 0.3},
+                "x": {"minMaxState": 0, "scalar": 0.1},
+                "y": {"minMaxState": 0, "scalar": 0.2},
+            },
+            ringBufferMode=2,
+            ringBufferLoopRange={"x": 0.25, "y": 0.75},
+            cullingMode=3,
+            moveWithTransform=1,
+            TrailModule={
+                "enabled": True,
+                "textureMode": 1,
+                "worldSpace": True,
+                "inheritParticleColor": False,
+            },
+            CustomDataModule={
+                "enabled": True,
+                "mode0": 1,
+                "mode1": 0,
+                "vectorComponentCount0": 4,
+                "vectorComponentCount1": 4,
+                "vector0_0": {"minMaxState": 0, "scalar": 0.3},
+                "vector0_2": {"minMaxState": 0, "scalar": 0.9},
+            },
+            SubModule={
+                "enabled": True,
+                "subEmitters": [
+                    {"emitter": {"m_FileID": 0, "m_PathID": 0}, "type": 0},
+                    {"emitter": {"m_FileID": 0, "m_PathID": 101}, "type": 2,
+                     "properties": 3, "emitProbability": 0.5},
+                ],
+            },
+        )
+        raw["ps"]["InitialModule"].update(
+            {
+                "rotation3D": True,
+                "startRotation": {"minMaxState": 0, "scalar": 0.4},
+                "startRotationX": {"minMaxState": 0, "scalar": 1.1},
+                "startRotationY": {"minMaxState": 0, "scalar": 1.2},
+            }
+        )
+        warnings: list[str] = []
+        with mock.patch(
+            "tools.asset_pipeline.decode.particle.resolve_pptr",
+            side_effect=fake_resolve,
+        ), mock.patch(
+            "tools.asset_pipeline.decode.particle.read_typetree",
+            side_effect=fake_read,
+        ):
+            built = self._build(raw, warnings=warnings)
+        model = built["model"]
+        self.assertEqual((model["sizeModule"]["y"]["a"], model["sizeModule"]["z"]["a"]), (2.0, 3.0))
+        self.assertEqual(model["rotationCurve"]["a"], 0.3)
+        self.assertEqual(model["rotationCurveX"]["a"], 0.1)
+        self.assertEqual(model["rotationCurveY"]["a"], 0.2)
+        self.assertTrue(model["rotationSeparateAxes"])
+        self.assertEqual(model["startRotationZ"]["a"], 0.4)
+        self.assertEqual((model["startRotationX"]["a"], model["startRotationY"]["a"]), (1.1, 1.2))
+        self.assertEqual(model["ringBufferMode"], 2)
+        self.assertEqual(model["ringBufferLoopRange"], [0.25, 0.75])
+        self.assertEqual(model["cullingMode"], 3)
+        self.assertEqual(model["simulationSpace"], "world")
+        self.assertEqual(model["trail"]["textureMode"], 1)
+        self.assertTrue(model["trail"]["worldSpace"])
+        self.assertFalse(model["trail"]["inheritParticleColor"])
+        self.assertEqual(set(model["customData"]["vectors"]), {"vector0_0", "vector0_2"})
+        self.assertEqual(
+            model["subEmitters"],
+            [{"target": "SubEmitter0", "trigger": "death",
+              "inherit": ["color", "size"], "probability": 0.5}],
+        )
+        self.assertEqual(
+            built["meta"]["sub_emitter_targets"],
+            [{"bundle": "x.ab", "pid": 101, "name": "SubEmitter0"}],
+        )
+        self.assertFalse(any("not wired yet" in w for w in warnings))
+
+        # baseline/no P1 fields: no new keys (old output shape preserved)
+        baseline = self._build(self._raw())["model"]
+        for key in (
+            "rotationSeparateAxes", "startRotation3D", "ringBufferMode",
+            "cullingMode", "simulationSpace", "subEmitters", "subOnly",
+        ):
+            self.assertNotIn(key, baseline)
+        self.assertEqual(set(baseline["sizeModule"]), {"enabled", "curve"})
+        self.assertEqual(set(baseline["customData"]), {"enabled", "offon", "curve"})
+
+    def test_projector_and_wire_sub_emitters_keep_p1_contract(self):
+        model = {
+            "type": "particle",
+            "name": "p",
+            "sizeModule": {"enabled": True, "curve": {}, "separateAxes": True, "y": {}, "z": {}},
+            "rotationSeparateAxes": True,
+            "rotationCurveX": {},
+            "rotationCurveY": {},
+            "startRotation3D": True,
+            "startRotationX": {},
+            "startRotationY": {},
+            "startRotationZ": {},
+            "ringBufferMode": 2,
+            "ringBufferLoopRange": [0.0, 1.0],
+            "cullingMode": 3,
+            "simulationSpace": "world",
+            "customData": {"enabled": True, "offon": 0.0, "curve": {}, "vectors": {"vector0_2": {}}},
+            "trail": {"enabled": True, "worldSpace": True, "ratio": 0.0},
+            "subEmitters": [{"target": "SubEmitter0", "trigger": "birth"}],
+            "subOnly": True,
+            "meta_only": 1,
+        }
+        clean = _clean_particle_model(model)
+        for key in (
+            "rotationSeparateAxes", "rotationCurveX", "rotationCurveY",
+            "startRotation3D", "startRotationX", "startRotationY", "startRotationZ",
+            "ringBufferMode", "ringBufferLoopRange", "cullingMode", "simulationSpace",
+            "subEmitters", "subOnly",
+        ):
+            self.assertIn(key, clean)
+        self.assertEqual(clean["customData"]["vectors"], {"vector0_2": {}})
+        self.assertEqual(clean["trail"]["ratio"], 0.0)
+        meshes = _build_meshes(
+            {"textures": [], "spines": [], "particles": [{"model": model}]}, {}
+        )
+        self.assertEqual(meshes[0]["simulationSpace"], "world")
+        self.assertEqual(meshes[0]["subEmitters"][0]["target"], "SubEmitter0")
+
+        # identity-safe target remap: duplicate names resolve by PPtr path_id
+        def item(name, pid, **extra):
+            model = {"type": "particle", "name": name, **extra}
+            return {"model": model, "meta": {"ps_pid": pid, "source_bundle": "b.ab"}}
+        pa = item("glow", 1, subEmitters=[{"target": "SubEmitter0", "trigger": "birth"}])
+        pa["meta"]["sub_emitter_targets"] = [{"bundle": "b.ab", "pid": 201, "name": "SubEmitter0"}]
+        pb = item("glow_2", 2, subEmitters=[{"target": "SubEmitter0", "trigger": "birth"}])
+        pb["meta"]["sub_emitter_targets"] = [{"bundle": "b.ab", "pid": 202, "name": "SubEmitter0"}]
+        po = item("orphan", 3, subEmitters=[{"target": "SubEmitter0", "trigger": "birth"}])
+        po["meta"]["sub_emitter_targets"] = [{"bundle": "b.ab", "pid": 999, "name": "SubEmitter0"}]
+        items = [pa, item("SubEmitter0", 201), pb, item("SubEmitter0_2", 202), po]
+        warn: list[str] = []
+        _wire_sub_emitters(items, warn)
+        self.assertEqual(pa["model"]["subEmitters"][0]["target"], "SubEmitter0")
+        self.assertEqual(pb["model"]["subEmitters"][0]["target"], "SubEmitter0_2")
+        self.assertTrue(items[1]["model"]["subOnly"])
+        self.assertTrue(items[3]["model"]["subOnly"])
+        self.assertNotIn("subEmitters", po["model"])
+        self.assertTrue(any("cannot be mapped to a mesh" in w for w in warn))
 
 
 if __name__ == "__main__":
