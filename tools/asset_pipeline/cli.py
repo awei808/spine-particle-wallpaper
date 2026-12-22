@@ -68,7 +68,12 @@ from tools.asset_pipeline.adapters.events_builder import build_events
 from tools.asset_pipeline.adapters.scene_model import (
     _candidates_for,
     build_scene_model,
+)
+from tools.asset_pipeline.profiles import (
+    CANDIDATE_WARNING_PREFIX,
+    LEGACY_NO_OVERRIDE_WARNING,
     load_profile,
+    profile_public_summary,
 )
 from tools.asset_pipeline.adapters.we_projector import (
     build_config_document,
@@ -663,6 +668,48 @@ def _profiles_dir(args: argparse.Namespace) -> Path:
     return REPO_ROOT / "tools" / "asset_pipeline" / "profiles"
 
 
+def _generated_profiles_dir(args: argparse.Namespace) -> Path:
+    raw = getattr(args, "generated_profiles_dir", None)
+    if raw:
+        return Path(raw).expanduser()
+    return DEFAULT_WORK_DIR / "generated-profiles"
+
+
+def _load_profile_for(args: argparse.Namespace, slug: str) -> dict:
+    return load_profile(
+        slug,
+        profiles_dir=_profiles_dir(args),
+        override_path=getattr(args, "override", None),
+        generated_profiles_dir=_generated_profiles_dir(args),
+        repo_root=REPO_ROOT,
+    )
+
+
+def _reject_shared_override(override: Optional[str], targets: list[dict]) -> None:
+    """A single --override must not be silently reused across batch targets."""
+    if not override or len(targets) <= 1:
+        return
+    slugs = [_skin_slug(t) for t in targets]
+    preview = ", ".join(slugs[:6]) + (" ..." if len(slugs) > 6 else "")
+    raise PipelineError(
+        f"--override {override} 只能用于单个目标，但本次匹配了 {len(targets)} 个目标 "
+        f"({preview})。不要把同一个 override 误用到多个批量目标：请把该皮肤的配置放到 "
+        "profiles/overrides/<slug>.json（手动 profile 优先），或用 --only 只处理一个目标。"
+    )
+
+
+def _add_generated_profiles_arg(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--generated-profiles-dir",
+        "--generated-profiles",
+        dest="generated_profiles_dir",
+        help=(
+            "生成候选 profile 的存储根目录（默认 work/generated-profiles；"
+            "候选写入其 overrides/<slug>.json，绝不覆盖手动 profiles/overrides）"
+        ),
+    )
+
+
 def _ffmpeg_exe(args: argparse.Namespace) -> Optional[str]:
     raw = getattr(args, "ffmpeg", None) or os.environ.get(_ENV_FFMPEG)
     return str(raw) if raw else None
@@ -828,7 +875,7 @@ def cmd_extract(args: argparse.Namespace) -> int:
     asset_map = _resolve_asset_map(root, args)
     repo = _make_repo(root, args)
     slug = _skin_slug(selected)
-    profile = load_profile(slug, profiles_dir=_profiles_dir(args), override_path=getattr(args, "override", None))
+    profile = _load_profile_for(args, slug)
     bg_asset, ent_asset = _select_prefab_paths(selected, catalog, repo)
     if not bg_asset:
         raise PipelineError(f"catalog selected 缺少 MainCity_Dress_BG prefab: {slug}")
@@ -919,6 +966,8 @@ def cmd_extract(args: argparse.Namespace) -> int:
         "plan": str(plan_path),
         "selected": selected,
         "profile": profile,
+        "profile_fingerprint": profile.get("_profile_fingerprint"),
+        "profile_provenance": profile_public_summary(profile),
         "scene": scene,
         "raw_prefab": {
             "prefab_path": raw_scene.get("prefab_path"),
@@ -1026,7 +1075,7 @@ def cmd_project(args: argparse.Namespace) -> int:
     if not isinstance(scene, dict):
         raise PipelineError(f"raw {raw_path} 缺少 scene 对象")
     slug = str(scene.get("slug") or _skin_slug(selected))
-    profile = load_profile(slug, profiles_dir=_profiles_dir(args), override_path=getattr(args, "override", None))
+    profile = _load_profile_for(args, slug)
     # ★ 只有**没有** per-skin override 文件时才回落到 raw 里记录的 profile；
     #   否则没有 `config` 段的 override（如 Colcher_S2 / Akaset_S4 的 canvas 校准）会被
     #   raw 里的旧默认 profile 整份覆盖掉（`_override_path` 由 load_profile 标记）。
@@ -1057,6 +1106,7 @@ def cmd_project(args: argparse.Namespace) -> int:
                 profiles_dir=_profiles_dir(args),
                 override_path=getattr(args, "override", None),
                 repo_root=REPO_ROOT,
+                generated_profiles_dir=_generated_profiles_dir(args),
             )
             if pkg_manifest.get("profile_fingerprint") != expected_profile:
                 scene = dict(scene)
@@ -1115,7 +1165,10 @@ def cmd_project(args: argparse.Namespace) -> int:
             "skipped_audio": result["exported"]["skipped_audio"],
         },
         "warnings": result["warnings"],
+        "profile": result.get("profile"),
     }
+    if result.get("shell"):
+        summary["shell"] = result["shell"]
     if args.json:
         _print_json(summary)
     else:
@@ -1320,6 +1373,8 @@ def _package_manifest(
         "selected": target,
         "selected_hash": selected_fingerprint(target),
         "profile_fingerprint": profile_fp,
+        "profile_provenance": raw_doc.get("profile_provenance")
+        or (raw_doc.get("scene") or {}).get("profile_provenance"),
         "resource_root": raw_doc.get("resource_root"),
         "catalog": raw_doc.get("catalog"),
         "plan": raw_doc.get("plan"),
@@ -1353,6 +1408,7 @@ def _unpack_target(
     import subprocess
 
     slug = _skin_slug(target)
+    gen_profiles_dir = _generated_profiles_dir(args)
     started = datetime.now(timezone.utc).isoformat(timespec="seconds")
     state: dict = {
         "slug": slug,
@@ -1393,6 +1449,7 @@ def _unpack_target(
             profiles_dir=profiles_dir,
             override_path=getattr(args, "override", None),
             repo_root=REPO_ROOT,
+            generated_profiles_dir=gen_profiles_dir,
             require_audio=not bool(getattr(args, "skip_audio", False)),
         )
         if valid:
@@ -1434,6 +1491,8 @@ def _unpack_target(
         str(root),
         "--profiles-dir",
         str(profiles_dir),
+        "--generated-profiles-dir",
+        str(gen_profiles_dir),
     ]
     if getattr(args, "override", None):
         cmd += ["--override", str(args.override)]
@@ -1479,6 +1538,7 @@ def _unpack_target(
                 profiles_dir=profiles_dir,
                 override_path=getattr(args, "override", None),
                 repo_root=REPO_ROOT,
+                generated_profiles_dir=gen_profiles_dir,
             ),
         )
         write_json_atomic(tmp_dir / MANIFEST_FILE, manifest)
@@ -1498,6 +1558,11 @@ def _unpack_target(
         state["audio_resolved"] = bool(manifest.get("audio_resolved"))
         scene = raw_doc.get("scene") or {}
         state["warnings"] = scene.get("warnings") or []
+        prov = raw_doc.get("profile_provenance") or scene.get("profile_provenance")
+        if isinstance(prov, dict):
+            state["profile"] = prov
+            if prov.get("fingerprint"):
+                state["profile_fingerprint"] = prov.get("fingerprint")
         unsupported = scene.get("unsupported") or []
         if unsupported:
             state["unsupported"] = unsupported
@@ -1523,6 +1588,7 @@ def _run_batch_target(
     import subprocess
 
     slug = _skin_slug(target)
+    gen_profiles_dir = _generated_profiles_dir(args)
     started = datetime.now(timezone.utc).isoformat(timespec="seconds")
     state: dict = {
         "slug": slug,
@@ -1563,6 +1629,7 @@ def _run_batch_target(
         profiles_dir=profiles_dir,
         override_path=getattr(args, "override", None),
         repo_root=REPO_ROOT,
+        generated_profiles_dir=gen_profiles_dir,
         require_audio=require_audio,
     )
     if getattr(args, "refresh_extracted", False):
@@ -1633,6 +1700,8 @@ def _run_batch_target(
         "--json",
         "--profiles-dir",
         str(profiles_dir),
+        "--generated-profiles-dir",
+        str(gen_profiles_dir),
     ]
     if getattr(args, "override", None):
         cmd += ["--override", str(args.override)]
@@ -1654,18 +1723,46 @@ def _run_batch_target(
             cmd += ["--ts"]
         ok = run_stage("validate", cmd)
     state["status"] = "ok" if ok else "failed"
-    if ok:
-        state.pop("error", None)
-        try:
-            raw_doc = json.loads(scene_path.read_text(encoding="utf-8"))
-            scene = raw_doc.get("scene") or {}
+    try:
+        raw_doc = json.loads(scene_path.read_text(encoding="utf-8"))
+        scene = raw_doc.get("scene") or {}
+        project_manifest = None
+        if ok:
+            try:
+                project_manifest = json.loads(
+                    (out_dir / "project_manifest.json").read_text(encoding="utf-8")
+                )
+            except Exception:
+                project_manifest = None
+        prov = (
+            (project_manifest or {}).get("profile")
+            or raw_doc.get("profile_provenance")
+            or scene.get("profile_provenance")
+        )
+        if isinstance(prov, dict):
+            state["profile"] = prov
+            if prov.get("fingerprint"):
+                state["profile_fingerprint"] = prov.get("fingerprint")
+        if ok:
+            state.pop("error", None)
             unsupported = scene.get("unsupported") or []
             if unsupported:
                 state["status"] = "partial"
                 state["unsupported"] = unsupported
-            state["warnings"] = scene.get("warnings") or []
-        except Exception:
-            pass
+            warnings = [
+                w
+                for w in (scene.get("warnings") or [])
+                if w != LEGACY_NO_OVERRIDE_WARNING
+                and not (
+                    isinstance(w, str) and w.startswith(CANDIDATE_WARNING_PREFIX)
+                )
+            ]
+            for w in (project_manifest or {}).get("warnings") or []:
+                if w not in warnings:
+                    warnings.append(w)
+            state["warnings"] = warnings
+    except Exception:
+        pass
     state["out"] = str(out_dir)
     state["raw"] = str(scene_path)
     state["extracted_dir"] = str(pkg["dir"])
@@ -1684,6 +1781,7 @@ def cmd_batch(args: argparse.Namespace) -> int:
     targets = _batch_targets(catalog, getattr(args, "only", None))
     if not targets:
         raise PipelineError(f"catalog 中没有可处理的目标（only={getattr(args, 'only', None)!r}）")
+    _reject_shared_override(getattr(args, "override", None), targets)
     out_root = Path(args.out).expanduser() if args.out else (REPO_ROOT / "build" / "wallpapers")
     out_root.mkdir(parents=True, exist_ok=True)
     extracted_root = (
@@ -1766,6 +1864,12 @@ def cmd_batch(args: argparse.Namespace) -> int:
                 "error": r.get("error"),
                 "errors": r.get("errors"),
                 "unsupported": r.get("unsupported"),
+                "profile_source": (r.get("profile") or {}).get("source")
+                if isinstance(r.get("profile"), dict)
+                else None,
+                "calibrated": (r.get("profile") or {}).get("calibrated")
+                if isinstance(r.get("profile"), dict)
+                else None,
             }
             for r in results
         ],
@@ -1800,6 +1904,7 @@ def cmd_unpack(args: argparse.Namespace) -> int:
     targets = _batch_targets(catalog, getattr(args, "only", None))
     if not targets:
         raise PipelineError(f"catalog 中没有可处理的目标（only={getattr(args, 'only', None)!r}）")
+    _reject_shared_override(getattr(args, "override", None), targets)
     out_root = Path(args.out).expanduser() if args.out else DEFAULT_EXTRACTED_DIR
     out_root.mkdir(parents=True, exist_ok=True)
     state_dir = (
@@ -2129,6 +2234,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--no-festival", action="store_true", help="不准备/不注入节日特殊语音")
     p.add_argument("--override", help="per-skin override JSON（默认 profiles/overrides/<slug>.json）")
     p.add_argument("--profiles-dir", help="profiles 目录（默认 tools/asset_pipeline/profiles）")
+    _add_generated_profiles_arg(p)
     p.add_argument("--json", action="store_true", help="输出 JSON")
     p.set_defaults(handler=cmd_extract)
 
@@ -2141,6 +2247,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--ffmpeg", help=f"ffmpeg 可执行文件（缺省读环境变量 {_ENV_FFMPEG}）")
     p.add_argument("--override", help="per-skin override JSON")
     p.add_argument("--profiles-dir", help="profiles 目录")
+    _add_generated_profiles_arg(p)
     p.add_argument("--shell-from", help="可选：从该工程目录复制 index.html/bundle.js/project.json")
     p.add_argument("--no-audio", action="store_true", help="跳过 voice/bgm 提取")
     p.add_argument("--festival-dir", help=f"节日语音缓存目录（默认 {DEFAULT_FESTIVAL_DIR}）")
@@ -2172,6 +2279,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--ffmpeg", help=f"ffmpeg 可执行文件（缺省读环境变量 {_ENV_FFMPEG}）")
     p.add_argument("--override", help="per-skin override JSON")
     p.add_argument("--profiles-dir", help="profiles 目录")
+    _add_generated_profiles_arg(p)
     p.add_argument("--skip-audio", action="store_true", help="不解包 voice/bgm（之后需要音频时需重新 unpack）")
     p.add_argument("--festival-dir", help=f"节日语音缓存目录（默认 {DEFAULT_FESTIVAL_DIR}）")
     p.add_argument("--no-festival", action="store_true", help="不解包/不准备节日特殊语音")
@@ -2193,6 +2301,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--ffmpeg", help=f"ffmpeg 可执行文件（缺省读环境变量 {_ENV_FFMPEG}）")
     p.add_argument("--override", help="per-skin override JSON")
     p.add_argument("--profiles-dir", help="profiles 目录")
+    _add_generated_profiles_arg(p)
     p.add_argument("--shell-from", help="可选：引擎壳目录")
     p.add_argument("--skip-audio", action="store_true", help="跳过 voice/bgm 提取")
     p.add_argument("--festival-dir", help=f"节日语音缓存目录（默认 {DEFAULT_FESTIVAL_DIR}）")

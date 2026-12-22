@@ -337,7 +337,15 @@ def apply_phase_animations(
     suffix: str,
     warnings: list[str],
 ) -> None:
-    """Add ``phaseAnimations`` when ``<base><suffix>`` is absent but a similar name exists."""
+    """Add ``phaseAnimations`` using the action row's explicit marry animation.
+
+    The game table's ``MarryActionState`` is the authoritative post-marry
+    animation name (e.g. Colcher_S3 lists ``touch_marry`` for a ``touch1``
+    action).  Only when that name is absent from the skeleton do we fall back
+    to the older ``<base><suffix>`` / similar-``_marry``-name heuristic (S8's
+    ``chat2_marry``).  When the suffix rule already resolves to the same name
+    no override is emitted (keeps calibrated outputs byte-identical).
+    """
     if not action_table or not family_id or not suffix:
         return
     suffix_low = suffix.lower()
@@ -346,12 +354,23 @@ def apply_phase_animations(
         if not aid:
             continue
         row = action_table.get(aid)
-        if not isinstance(row, dict) or not row.get("MarryActionState"):
+        if row is None:
+            row = action_table.get(str(aid))
+        if not isinstance(row, dict):
+            continue
+        marry_raw = row.get("MarryActionState") or row.get("marry_animation")
+        if not marry_raw:
             continue
         base = ev.get("animation")
         if not isinstance(base, str) or not base:
             continue
-        expected = base + suffix
+        expected = base if base.lower().endswith(suffix_low) else base + suffix
+        explicit = str(marry_raw) if isinstance(marry_raw, str) else None
+        if explicit and explicit in skeleton_animations:
+            if explicit == expected:
+                continue
+            ev["phaseAnimations"] = {family_id: explicit}
+            continue
         if expected in skeleton_animations:
             continue
         cands = sorted(
@@ -365,9 +384,15 @@ def apply_phase_animations(
             key=lambda s: (len(s), s),
         )
         if not cands:
-            warnings.append(
-                f"event {ev.get('id')}: animation {expected!r} missing and no {suffix!r} alternative found"
-            )
+            if explicit:
+                warnings.append(
+                    f"event {ev.get('id')}: marry animation {explicit!r} from action table "
+                    f"is not in the skeleton, and {expected!r} / no {suffix!r} alternative found"
+                )
+            else:
+                warnings.append(
+                    f"event {ev.get('id')}: animation {expected!r} missing and no {suffix!r} alternative found"
+                )
             continue
         if len(cands) > 1:
             warnings.append(

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import math
 from pathlib import Path
 from typing import Any
@@ -13,7 +12,6 @@ from .events_builder import (
     build_events,
     collect_animation_names,
 )
-from .jsonc import load_jsonc
 from ..decode.bundle_store import BundleStore
 from ..decode.particle import animation_rotation_map, build_particle_model
 from ..decode.pointer_textures import resolve_pointer_trail_textures
@@ -25,32 +23,15 @@ from ..decode.spine_unit import (
     pick_animation,
     read_skel_bytes,
 )
+from ..framing import normalize_explicit_frame_rect
+from ..profiles import (
+    DEFAULT_PROFILE,
+    LEGACY_NO_OVERRIDE_WARNING,
+    load_profile,
+    profile_public_summary,
+    profile_warnings,
+)
 from ..sources.lua_source import LuaTableRepository
-
-DEFAULT_PROFILE = {
-    "canvas": {
-        "width": 1700,
-        "height": 750,
-        "fov": 59.255924,
-        "dpr": "auto",
-        "antialias": False,
-        "maxFps": 60,
-        "fitAspect": "width",
-        "cameraX": 0.0,
-    },
-    "calibration": {
-        "zBase": -1520.0,
-        "zStep": 10.0,
-        "designOffset": {"x": 0.0, "y": 0.0},
-        "origin": {"x": 0.0, "y": 0.0},
-        "includeSprites": [],
-        "excludeSprites": [],
-        "includeLimitLayers": False,
-        "zLayout": {},
-        "mainSpineZ": -1000.0,
-        "bgSpineZ": -1455.0,
-    },
-}
 
 _SKIP_IMAGE_NAMES = {
     "image_up",
@@ -60,45 +41,6 @@ _SKIP_IMAGE_NAMES = {
     "image_top",
     "image_bottom",
 }
-
-
-def _deep_merge(base: dict[str, Any], extra: dict[str, Any]) -> dict[str, Any]:
-    out = dict(base)
-    for k, v in extra.items():
-        if isinstance(v, dict) and isinstance(out.get(k), dict):
-            out[k] = _deep_merge(out[k], v)
-        else:
-            out[k] = v
-    return out
-
-
-def load_profile(
-    slug: str,
-    *,
-    profiles_dir: Path,
-    override_path: Path | str | None = None,
-) -> dict[str, Any]:
-    profile = json.loads(json.dumps(DEFAULT_PROFILE))
-    base_template = profiles_dir / "base.config.template.json"
-    if base_template.is_file():
-        try:
-            tpl = json.loads(base_template.read_text(encoding="utf-8-sig"))
-            if isinstance(tpl, dict):
-                profile["template"] = tpl
-        except Exception:
-            pass
-    candidates: list[Path] = []
-    if override_path:
-        candidates.append(Path(override_path))
-    candidates.append(profiles_dir / "overrides" / f"{slug}.json")
-    for p in candidates:
-        if p.is_file():
-            data = load_jsonc(p)
-            if isinstance(data, dict):
-                profile = _deep_merge(profile, data)
-                profile["_override_path"] = str(p)
-                break
-    return profile
 
 
 def _s_at(z: float, fov: float, height: float) -> float:
@@ -537,6 +479,43 @@ def _slot_matches(mapping: dict[str, Any], keys: list[str]) -> Any:
     return None
 
 
+def _scene_canvas(
+    canvas: dict[str, Any],
+    width: float,
+    height: float,
+    fov: float,
+    camera_x: float,
+) -> dict[str, Any]:
+    """Projected canvas keys; free-framing fields only when explicitly set.
+
+    ``frameRect`` is omitted unless a profile explicitly provides a dict (the
+    current runtime computes the default max-frame rect itself when the key is
+    absent).  ``fov`` is the same value used for mesh projection, never
+    derived per skin.
+    """
+    out: dict[str, Any] = {
+        "width": int(width),
+        "height": int(height),
+        "fov": fov,
+        "cameraX": camera_x,
+        "dpr": canvas.get("dpr", "auto"),
+        "antialias": bool(canvas.get("antialias", False)),
+        "maxFps": canvas.get("maxFps", 60),
+        "fitAspect": canvas.get("fitAspect", "width"),
+    }
+    if isinstance(canvas.get("fitAdaptive"), bool):
+        out["fitAdaptive"] = canvas["fitAdaptive"]
+    if isinstance(canvas.get("frameFill"), str) and canvas["frameFill"] in (
+        "contain",
+        "cover",
+    ):
+        out["frameFill"] = canvas["frameFill"]
+    rect = normalize_explicit_frame_rect(canvas.get("frameRect"))
+    if rect is not None:
+        out["frameRect"] = rect
+    return out
+
+
 def build_scene_model(
     store: BundleStore,
     raw_prefab: dict[str, Any],
@@ -630,16 +609,22 @@ def build_scene_model(
     # ---------------- events / actions --------------------------------
     control_id = selected.get("control_id")
     events_doc = {"schema": 1, "events": [], "warnings": []}
-    if not profile.get("_override_path"):
+    profile_source = profile.get("_profile_source")
+    if profile_source == "generated_candidate":
+        # Deterministic uncalibrated defaults: do NOT pretend they are a
+        # manual/golden calibration.  Framing uses free framing
+        # (fitAdaptive=false) and is recorded in provenance/state.
+        for w in profile_warnings(profile):
+            if w not in warnings:
+                warnings.append(w)
+    elif not profile.get("_override_path"):
         unsupported.append(
             {
                 "feature": "per_skin_framing",
                 "detail": "no profiles/overrides/<slug>.json; using default canvas/fov/fitAspect",
             }
         )
-        warnings.append(
-            "no per-skin profile override; canvas/fov/fitAspect use defaults and may not match project golden"
-        )
+        warnings.append(LEGACY_NO_OVERRIDE_WARNING)
     if control_id:
         try:
             events_doc = build_events(
@@ -776,6 +761,20 @@ def build_scene_model(
         main_skel = next((s["skeleton_name"] for s in spine_entries if s["is_main"]), None)
         skel_raw = skel_bytes_by_name.get(main_skel or "", b"")
         skel_names = animation_names_with_suffix(skel_raw, suffix) if skel_raw else set()
+        # Explicit MarryActionState animations are authoritative; include them
+        # even if a skin names them without the usual `_marry` suffix.
+        if skel_raw and isinstance(action_table, dict):
+            for row in action_table.values():
+                if not isinstance(row, dict):
+                    continue
+                explicit = row.get("MarryActionState") or row.get("marry_animation")
+                if (
+                    isinstance(explicit, str)
+                    and explicit
+                    and explicit not in skel_names
+                    and animation_exists(skel_raw, explicit)
+                ):
+                    skel_names.add(explicit)
         apply_phase_animations(
             events_doc["events"],
             action_table if isinstance(action_table, dict) else None,
@@ -787,7 +786,8 @@ def build_scene_model(
         # The engine renames EVERY entry for the selected action family and
         # silently drops an action whose animation the skeleton lacks.  A
         # synthesized family therefore only survives when the whole table still
-        # resolves (Colcher_S3 ships `idle_marry` etc. but no `touch1_marry`).
+        # resolves (explicit `phaseAnimations` from MarryActionState count too;
+        # e.g. Colcher_S3 maps touch1 -> touch_marry).
         synth_doc = events_doc.get("synthesizedFamily")
         if (
             action_family is synth_doc
@@ -1396,16 +1396,8 @@ def build_scene_model(
         "runtime": selected.get("runtime"),
         "control_id": control_id,
         "soul_res_id": soul_res_id,
-        "canvas": {
-            "width": int(width),
-            "height": int(height),
-            "fov": fov,
-            "cameraX": camera_x,
-            "dpr": canvas.get("dpr", "auto"),
-            "antialias": bool(canvas.get("antialias", False)),
-            "maxFps": canvas.get("maxFps", 60),
-            "fitAspect": canvas.get("fitAspect", "width"),
-        },
+        "canvas": _scene_canvas(canvas, width, height, fov, camera_x),
+        "profile_provenance": profile_public_summary(profile),
         "calibration": calib,
         "textures": textures,
         "spines": spines,

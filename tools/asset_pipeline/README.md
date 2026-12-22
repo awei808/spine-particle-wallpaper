@@ -6,7 +6,8 @@ Web 壁纸工程（`config.json` + `events.jsonc` + assets）」整理成可重�
 [`docs/design/PLAN_批量解包到WE壁纸工程化方案_2026-12-17.md`](../../docs/design/PLAN_批量解包到WE壁纸工程化方案_2026-12-17.md)。
 
 当前进度：**P0 完成；P1 S9 端到端闭环已跑通（2026-12-19）；P2 S6/S8 批量生成已跑通（2026-12-19）；
-已解包资源缓存（`unpack` → `work/extracted/<slug>/`）已接入（2026-12-20）**。
+已解包资源缓存（`unpack` → `work/extracted/<slug>/`）已接入（2026-12-20）；无手动 profile 的皮肤
+生成独立候选 profile + 自由取景默认（2026-12-22）**。
 - 已实现命令：`doctor` / `restore`（dry-run 默认，`--apply` 才写且强制 MD5） / `index`（sqlite）/
   `catalog` / `plan` / **`extract`** / **`project`** / **`validate`** / **`unpack`** / **`batch`** /
   **`festival-unpack`**（按角色解包节日特殊语音）。
@@ -32,6 +33,9 @@ tools/asset_pipeline/
   cli.py                       # 子命令解析 / 实现 / --help（不硬编码本机绝对路径）
   errors.py                    # PipelineError / DependencyError / SourceError
   extracted.py                 # work/extracted/<slug>/ 布局 / 指纹（selected、profile、源文件）/ 有效性校验
+  profiles.py                  # profile 解析优先级 / 生成候选 profile（独立存储）/ profile_fingerprint / provenance
+  framing.py                   # 显式 frameRect 校验（有限数、正宽高；拒绝 NaN/Infinity）
+  shell.py                     # --shell-from 壳校验（manifest → source map → bundle 符号）与 engine-manifest 写入
   requirements.txt             # UnityPy + lupa + opencv-python-headless
   sources/
     resource_root.py           # version.json 清单 / 磁盘差集 / MD5 / APK 只读核对与安全补齐
@@ -72,6 +76,7 @@ tools/asset_pipeline/
     test_sources.py            # P0 离线 unittest（合成 fixture）
     test_p1_decode.py          # P1/P2 离线 unittest（曲线/梯度/事件/婚皮族/pointer/投影/校验/批量目标）
     test_extracted.py          # 解包缓存：指纹/失效校验 + 无 store 的缓存组装
+    test_profiles_candidates.py # 候选 profile 优先级/存储隔离/幂等/指纹/自由取景 config/shell 校验/批量 override 隔离/显式婚皮动画
     smoke_real_sources.py      # P0 真实资源只读 smoke
     report_golden.py           # P1/P2 可重复 golden 对比摘要脚本（只打印指标，不含游戏文本）
     sync_golden_events.py      # 把部署 golden 的 events.jsonc 复制到 ignored work/golden-events/（本地生成用）
@@ -79,7 +84,9 @@ tools/asset_pipeline/
 
 输出目录约定（均已 gitignore）：`work/asset-cache/`（`index.sqlite`、`catalog.json`、
 `cab_map.json`）、`work/plans/`、`work/raw/`、`work/extracted/`（解包后的源资源缓存，见下节）、
-`work/unpack-state/`、`work/batch-state/`、`build/wallpapers/`、`work/festival-voices/`（角色级节日语音缓存，gitignore）。
+`work/unpack-state/`、`work/batch-state/`、`work/generated-profiles/`（生成候选 profile 独立存储，
+默认写到其 `overrides/<slug>.json`，不入库、绝不覆盖手动 `profiles/overrides/`）、
+`build/wallpapers/`、`work/festival-voices/`（角色级节日语音缓存，gitignore）。
 
 ## 一次解包、反复组装（`work/extracted/`）
 
@@ -98,11 +105,46 @@ work/extracted/<slug>/
   大小/mtime、pipeline 版本、音频要求）；命中则只跑 `project`+`validate`（`cached`），未命中且
   有 `--root` 时自动解包再组装（`unpacked`）；全量命中时可不传 `--root`。`--refresh-extracted`
   强制重解。
-- 失效规则：`pipeline_version`、皮肤 `selected`、`profiles/overrides/<slug>.json` 或其引用的
+- 失效规则：`pipeline_version`、皮肤 `selected`、解析出的 profile（手动 `profiles/overrides/<slug>.json`
+  / 生成候选 `work/generated-profiles/overrides/<slug>.json`，含 provenance）或其引用的
   `customEventsFrom`/`eventOverridesFrom` 内容、实际读过的源 AB/Lua/assetMap 的 size/mtime
   变化都会让缓存失效；源文件不存在时不视为失效（缓存可离线使用）。
 - 缓存只在本地，`work/` 已 gitignore（`.gitignore` 里也显式列了 `/work/extracted/`）；
   不要把解包产物提交进 git。
+
+## 无手动 profile：生成候选 + 自由取景（2026-12-22）
+
+- **独立生成存储**：手动 profile 仍在 `tools/asset_pipeline/profiles/overrides/<slug>.json`；
+  没有手动 profile 时，管线会在 `work/generated-profiles/overrides/<slug>.json` 生成**确定性、带
+  provenance 的候选 profile**（`_provenance.kind: "generated_candidate"`, `calibrated: false`），
+  绝不写/覆盖手动 profile。`--generated-profiles-dir`（别名 `--generated-profiles`）可改根目录，
+  默认就是 `work/generated-profiles`；直接调用 `load_profile` / `profile_fingerprint` 也走同一默认，
+  不依赖 CLI 额外参数。
+- **优先级**：显式 `--override <path>`（只允许单目标）> 手动 slug profile >
+  生成候选 > 框架默认。`batch` / `unpack` 匹配到多个目标时再传单个 `--override` 会直接报错
+  （提示改用 `profiles/overrides/<slug>.json` 或 `--only` 单目标），避免误复用。
+- **候选默认 = 自由取景**：候选 `canvas.fitAdaptive: false`，**省略 `frameRect`**（不发明矩形，
+  由当前运行时的 `frameGeometry.maxFrameRectOf` / `defaultFrameRectFor` 从实际 mesh 计算默认最大画幅），
+  也**不发明/测量 FOV**（候选文件不写 `fov`，沿用框架默认并用同一值做 mesh 投影）。若作者在
+  `profile.config.frameRect` 显式写了合法矩形则保留；`scene.canvas.frameRect` 优先于 config；
+  非法/非有限/非正宽高会被丢弃并告警（`tools/asset_pipeline/framing.py`）。
+- **provenance / state / 缓存**：候选会在 scene warnings、`work/batch-state/<slug>.json`
+  的 `profile`（`source: "generated_candidate"`, `calibrated: false`, `fingerprint`）与
+  `project_manifest.json` 中如实标记；不会把候选称为手动/金标校准。`profile_fingerprint` 已包含
+  候选文件/provenance（手动 profile 的 v1 指纹保持不变，已校准缓存不失效）；候选修改/删除或手动
+  profile 出现/移除都会使解包缓存失效。
+- **婚皮显式动画**：`CfgSoulSpineActionTable` 行的 `MarryActionState`（catalog 的 `marry_animation`）
+  是誓约后动画的权威来源（如 Colcher_S3 的 `touch1 -> touch_marry`）；`apply_phase_animations`
+  优先使用骨架中存在的显式名，缺失时才回退旧的后缀/相似 `_marry` 名启发式；后缀已解析为同名时
+  不写多余 `phaseAnimations`（保持 S6/S8 既有输出逐字节不变）。
+- **壳校验**：`--shell-from` 现在要求提供支持当前自由取景几何的引擎壳（`dist` 或生成的工程壳），
+  旧 `demo/S9_盛夏游乐场` 壳 / 旧 `build/_shell` 会失败并给出可操作错误。验证顺序：
+  槽位 manifest（`engine-manifest.json` / `shell-manifest.json` / 生成的 `project_manifest.json`
+  的 `shell` 块，带 bundle sha 校验）→ `bundle.js.map` 的 `frameGeometry.ts` 源码 → 最后才扫
+  `bundle.js` 的强符号（`fitAdaptive` / `frameRect` / `maxFrameRectOf` / `resolveFrameRectForViewport`）；
+  生成工程会写 `engine-manifest.json`，下次作为 `--shell-from` 时优先走 manifest。
+  旧的 demo/构建壳请先 `npm run build`，用 `--shell-from dist`（dist 含 `index.html` + `bundle.js`）；
+  `dist` 没有 `project.json` / `preview.jpg` 时，重建已有工程会保留目标目录原有的这两个文件。
 
 ## 环境与依赖
 
@@ -131,7 +173,7 @@ python tools/asset_pipeline/cli.py extract --root "<Android>" \
   --plan work/plans/Asuna_S9.json --out work/raw/Asuna_S9.json
 python tools/asset_pipeline/cli.py project --root "<Android>" \
   --raw work/raw/Asuna_S9.json --out build/wallpapers/Asuna_S9 \
-  --ffmpeg "<ffmpeg.exe>" --shell-from "demo/S9_盛夏游乐场"
+  --ffmpeg "<ffmpeg.exe>" --shell-from dist
 python tools/asset_pipeline/cli.py validate --project build/wallpapers/Asuna_S9 \
   --golden "demo/S9_盛夏游乐场/assets" --ts --json > work/validate_s9.json
 
@@ -156,7 +198,7 @@ python tools/asset_pipeline/cli.py unpack --catalog work/asset-cache/catalog.jso
 # 从已解包资源组装（不需要 --root；project 自动识别 scene.json 同级的 assets/manifest）
 python tools/asset_pipeline/cli.py project \
   --raw work/extracted/Asuna_S9/scene.json --out build/wallpapers/Asuna_S9 \
-  --shell-from "demo/S9_盛夏游乐场"
+  --shell-from dist
 
 # 批量（优先用 work/extracted 缓存；未命中时用 --root 自动解包；失败隔离 + state）
 python tools/asset_pipeline/cli.py batch --catalog work/asset-cache/catalog.json \
@@ -174,10 +216,10 @@ python tools/asset_pipeline/tests/sync_golden_events.py \
 # P2：S6 / S8 批处理（每个 slug 单独 --only）
 python tools/asset_pipeline/cli.py batch --catalog work/asset-cache/catalog.json \
   --only Freesia_S6 --workers 1 --continue-on-error --root "<Android>" \
-  --ffmpeg "<ffmpeg.exe>" --out build/wallpapers --shell-from "demo/S9_盛夏游乐场" --ts
+  --ffmpeg "<ffmpeg.exe>" --out build/wallpapers --shell-from dist --ts
 python tools/asset_pipeline/cli.py batch --catalog work/asset-cache/catalog.json \
   --only Asuna_S8 --workers 1 --continue-on-error --root "<Android>" \
-  --ffmpeg "<ffmpeg.exe>" --out build/wallpapers --shell-from "demo/S9_盛夏游乐场" --ts
+  --ffmpeg "<ffmpeg.exe>" --out build/wallpapers --shell-from dist --ts
 
 # P2：对部署 golden 的完整对比（S6/S8 PASS；S9 仅保留 P1 已知 Spine 差异）
 python tools/asset_pipeline/cli.py validate --project build/wallpapers/Freesia_S6 \
@@ -191,6 +233,8 @@ python tools/asset_pipeline/tests/report_golden.py --project build/wallpapers/Fr
 子命令要点：
 - `extract`：读 plan + catalog + LuaJIT；解析背景 prefab（`MainCity_Dress_BG/<slug>_Background.prefab`）
   与 SoulAction entity prefab；输出 raw JSON（scene 层/骨架/粒子/事件/BGM/warnings/unsupported）。
+  没有手动 profile 时会按需写生成候选到 `work/generated-profiles/overrides/<slug>.json`
+  （`--generated-profiles-dir` 可改根；候选不会写 `profiles/overrides/`）。
   加 `--assets-out <dir>` 时同时导出贴图/`.skel`/`.atlas`/PMA Spine 图/粒子贴图/voice/bgm
   （`--ffmpeg`/`SOULTIDE_FFMPEG`，`--no-audio` 跳过音频），供 `unpack` 使用。
   仅支持 `runtime: spine`；Live2D 返回明确错误。
@@ -204,7 +248,8 @@ python tools/asset_pipeline/tests/report_golden.py --project build/wallpapers/Fr
 - `project`：`--raw` 指向 `work/extracted/<slug>/scene.json`（同级有 `manifest.json` + `assets/`）
   时直接复制解包资源并重建配置，**不碰源 AB、不需要 `--root`**；否则仍按旧路径从 raw 读取 AB
   导出贴图/`.skel`/`.atlas`/PMA Spine 图/粒子贴图/voice/bgm。生成 `assets/config.json` +
-  `assets/events.jsonc` + 可选 `--shell-from` 引擎壳。
+  `assets/events.jsonc` + 可选 `--shell-from` 引擎壳（必须是支持当前自由取景几何的新壳；旧壳会
+  报可操作错误；成功复制时写 `engine-manifest.json`）。`--generated-profiles-dir` 同 `extract`。
   **节日特殊语音**：按角色从 `work/festival-voices/<角色>/` 注入情人节/七夕/春节/圣诞 4 条问候事件
   （`phase: "festival"`、每日配额、角色专属文本/语音），并复制对应 OGG 到 `assets/voice/`；
   若 override/custom 事件已引用同一节日语音（S9/S8/S6 golden）则保持原条目不动；缺失缓存且
@@ -217,7 +262,9 @@ python tools/asset_pipeline/tests/report_golden.py --project build/wallpapers/Fr
   时自动解包后再组装（`extracted: unpacked`）；`--refresh-extracted` 强制重解；
   `--extracted-dir` 可换缓存根目录；全量命中时 `--root` 可省略。`--only` 支持 slug/角色名；
   `--workers` 多线程启动独立子进程；失败/跳过/partial 都落 state；`--continue-on-error` 控制
-  失败后继续；`--ts` 每项跑 TS 校验。
+  失败后继续；`--ts` 每项跑 TS 校验。无手动 profile 的目标使用生成候选（`fitAdaptive:false` 自由
+  取景，state/`project_manifest.json` 记录 `profile.source=generated_candidate`、`calibrated:false`
+  与 fingerprint）；匹配多个目标时传 `--override` 会直接报错（单目标才允许）。
 
 ## 批量审查修复（2026-12-19，全量 110 套）
 
@@ -464,13 +511,15 @@ S9 产物：`build/wallpapers/Asuna_S9/`（含 `assets/`、`project_manifest.jso
   跟踪的 `demo/S9_盛夏游乐场/assets/bubble_frame.png`（pointerTrail 仍不从 demo 回退）；
   `validate` 的 `uiSkin` 检查文件存在且 `subtitle.skin.image` 未缺失。
 - 取景/风格人工值（S9/S6/S8 的 canvas/subtitle/touch/pointerTrail/bgm 音量等）放
-  `profiles/overrides/<slug>.json`，自动生成不覆盖；`minAspect/maxAspect` 不再生成。
+  `profiles/overrides/<slug>.json`，自动生成不覆盖；无手动 profile 的候选默认写到独立
+  `work/generated-profiles/overrides/<slug>.json`（`fitAdaptive:false`、省略 `frameRect`、
+  不发明 FOV，带 provenance）；`minAspect/maxAspect` 不再生成。
 - 只读源：除 `restore --apply` 外不写资源目录；不拷贝 `soultide-live2d-spine-tools` 实现。
 
 ## 验证命令
 
 ```bash
-python -m unittest discover -s tools/asset_pipeline/tests -t . -v   # 离线单测（99 项，合成 fixture）
+python -m unittest discover -s tools/asset_pipeline/tests -t . -v   # 离线单测（合成 fixture）
 python tools/asset_pipeline/tests/smoke_real_sources.py --root "<Android>"  # P0 真实只读 smoke
 npm run typecheck                                                   # TS 类型检查
 ```

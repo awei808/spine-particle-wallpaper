@@ -18,6 +18,12 @@ from ..decode.asset_refs import read_typetree
 from ..decode.bundle_store import BundleStore
 from ..decode.spine_unit import extract_spine_unit
 from ..errors import DependencyError, PipelineError
+from ..framing import normalize_explicit_frame_rect
+from ..profiles import (
+    apply_profile_warnings,
+    profile_public_summary,
+)
+from ..shell import verify_shell, write_engine_manifest
 from . import festival as festival_mod
 from .events_builder import write_events_jsonc
 
@@ -358,14 +364,49 @@ def build_config_document(
     warnings: list[str],
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Build ``config.json`` (without exporting any assets) for ``scene``."""
+    warnings[:] = apply_profile_warnings(warnings, profile)
     template = dict(profile.get("template") or {})
     template.pop("meshes", None)
     config_override = profile.get("config") or {}
     cfg = _deep_merge(template, config_override)
     canvas = scene.get("canvas") or {}
-    for k in ("width", "height", "fov", "cameraX", "dpr", "antialias", "maxFps", "fitAspect"):
-        if k in canvas and k in ("width", "height", "fov", "cameraX", "dpr", "antialias", "maxFps", "fitAspect"):
+    for k in (
+        "width",
+        "height",
+        "fov",
+        "cameraX",
+        "dpr",
+        "antialias",
+        "maxFps",
+        "fitAspect",
+        "fitAdaptive",
+        "frameFill",
+    ):
+        if k in canvas:
             cfg[k] = canvas[k]
+    # frameRect is only emitted when explicitly provided (config or canvas);
+    # the runtime computes the default free-framing rect from the generated
+    # meshes when absent.  An explicit config.json/profile rectangle is kept;
+    # a valid scene-canvas rectangle wins over it.  Invalid rectangles are
+    # dropped (never serialize NaN/Infinity or non-positive sizes).
+    if "frameRect" in cfg:
+        authored = normalize_explicit_frame_rect(cfg.get("frameRect"))
+        if authored is None:
+            cfg.pop("frameRect", None)
+            warnings.append(
+                "ignoring invalid config frameRect (must be finite x/y and positive w/h)"
+            )
+        else:
+            cfg["frameRect"] = authored
+    if "frameRect" in canvas:
+        rect = normalize_explicit_frame_rect(canvas.get("frameRect"))
+        if rect is None:
+            cfg.pop("frameRect", None)
+            warnings.append(
+                "ignoring invalid scene canvas frameRect (must be finite x/y and positive w/h)"
+            )
+        else:
+            cfg["frameRect"] = rect
     # remove deprecated aspect gates (PLAN §2.1/§2.4)
     cfg.pop("minAspect", None)
     cfg.pop("maxAspect", None)
@@ -738,9 +779,15 @@ def _project_scene_into(
     assets_dir = out_dir / "assets"
     assets_dir.mkdir(parents=True, exist_ok=True)
     warnings: list[str] = list(scene.get("warnings") or [])
+    warnings = apply_profile_warnings(warnings, profile)
 
     cfg, events_doc = build_config_document(scene, profile, warnings)
     events = list(events_doc.get("events") or [])
+
+    shell_info: dict[str, Any] | None = None
+    if shell_from:
+        validated_shell = verify_shell(shell_from)
+        shell_info = dict(validated_shell)
 
     if extracted_assets is not None:
         src_assets = Path(extracted_assets)
@@ -798,13 +845,13 @@ def _project_scene_into(
     write_events_jsonc(events_path, events)
 
     # optional engine shell copy (index.html/bundle.js/project.json)
-    if shell_from:
+    if shell_from and shell_info is not None:
         src = Path(shell_from)
-        if src.is_dir():
-            for name in ("index.html", "bundle.js", "bundle.js.map", "project.json", "preview.jpg"):
-                sp = src / name
-                if sp.is_file():
-                    shutil.copy2(sp, out_dir / name)
+        for name in ("index.html", "bundle.js", "bundle.js.map", "project.json", "preview.jpg"):
+            sp = src / name
+            if sp.is_file():
+                shutil.copy2(sp, out_dir / name)
+        write_engine_manifest(out_dir, shell_info)
 
     result = {
         "out_dir": str(out_dir),
@@ -821,7 +868,10 @@ def _project_scene_into(
         },
         "exported": exported,
         "warnings": warnings,
+        "profile": profile_public_summary(profile),
     }
+    if shell_info is not None:
+        result["shell"] = shell_info
     # strip bulky metadata from manifest
     manifest = dict(result)
     manifest["exported"] = {
@@ -834,6 +884,9 @@ def _project_scene_into(
         "skipped_audio": exported["skipped_audio"],
     }
     manifest["audio_resolved"] = result["audio_resolved"]
+    manifest["profile"] = result["profile"]
+    if shell_info is not None:
+        manifest["shell"] = shell_info
     (out_dir / "project_manifest.json").write_text(
         json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
     )
@@ -880,6 +933,14 @@ def project_scene(
             extracted_manifest=extracted_manifest,
             festival_manifest=festival_manifest,
         )
+        # Keep existing per-project WE metadata when the shell source (e.g.
+        # dist/) does not carry its own project.json/preview.jpg.
+        if shell_from:
+            for meta_name in ("project.json", "preview.jpg"):
+                dst = staging_dir / meta_name
+                old = final_dir / meta_name
+                if not dst.is_file() and old.is_file():
+                    shutil.copy2(old, dst)
         final_assets = final_dir / "assets"
         path_map = {
             "out_dir": str(final_dir),

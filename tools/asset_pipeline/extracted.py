@@ -28,8 +28,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from . import PIPELINE_VERSION
-from .adapters.events_builder import _expand_env
-from .adapters.jsonc import load_jsonc
+from .profiles import profile_fingerprint as _profile_fingerprint
 
 SCHEMA = 1
 SCENE_FILE = "scene.json"
@@ -73,78 +72,22 @@ def selected_fingerprint(selected: dict[str, Any]) -> str:
     return sha1_json(identity)
 
 
-def _profile_override_path(
-    slug: str,
-    profiles_dir: Path,
-    override_path: Path | str | None,
-) -> Optional[Path]:
-    candidates: list[Path] = []
-    if override_path:
-        candidates.append(Path(override_path))
-    candidates.append(profiles_dir / "overrides" / f"{slug}.json")
-    for p in candidates:
-        if p.is_file():
-            return p
-    return None
-
-
-def _hash_file_into(h: Any, path: Path, label: str) -> None:
-    h.update(label.encode("utf-8") + b"\0")
-    if not path.is_file():
-        h.update(b"missing\0")
-        return
-    try:
-        data = path.read_bytes()
-    except OSError:
-        h.update(b"unreadable\0")
-        return
-    h.update(str(path.name).encode("utf-8") + b"\0")
-    h.update(str(len(data)).encode("ascii") + b"\0")
-    h.update(data)
-
-
 def profile_fingerprint(
     slug: str,
     *,
     profiles_dir: Path | str,
     override_path: Path | str | None = None,
     repo_root: Path | str | None = None,
+    generated_profiles_dir: Path | str | None = None,
 ) -> str:
-    """Fingerprint everything a skin's profile injects into extraction.
-
-    Covers ``base.config.template.json``, the per-skin override (explicit or
-    ``profiles/overrides/<slug>.json``) and the external JSONC files referenced
-    by ``customEventsFrom`` / ``eventOverridesFrom``.
-    """
-    pdir = Path(profiles_dir)
-    root = Path(repo_root) if repo_root else Path.cwd()
-    h = hashlib.sha1()
-    h.update(b"profile-v1\0")
-    h.update(str(slug).encode("utf-8") + b"\0")
-    _hash_file_into(h, pdir / "base.config.template.json", "base")
-    ov = _profile_override_path(slug, pdir, override_path)
-    if ov is None:
-        h.update(b"override\0missing\0")
-    else:
-        _hash_file_into(h, ov, "override")
-        try:
-            data = load_jsonc(ov)
-        except Exception:
-            data = {}
-        if isinstance(data, dict):
-            for key in ("customEventsFrom", "eventOverridesFrom"):
-                src = data.get(key)
-                if not isinstance(src, str) or not src:
-                    continue
-                expanded = _expand_env(src)
-                if not expanded:
-                    h.update(f"{key}\0empty\0".encode("utf-8"))
-                    continue
-                p = Path(expanded)
-                if not p.is_absolute():
-                    p = root / p
-                _hash_file_into(h, p, key)
-    return h.hexdigest()
+    """Re-export of :func:`tools.asset_pipeline.profiles.profile_fingerprint`."""
+    return _profile_fingerprint(
+        slug,
+        profiles_dir=profiles_dir,
+        override_path=override_path,
+        repo_root=repo_root,
+        generated_profiles_dir=generated_profiles_dir,
+    )
 
 
 def file_fingerprint(path: Path | str) -> dict[str, int]:
@@ -190,6 +133,7 @@ def validate_extracted_package(
     profiles_dir: Path | str,
     override_path: Path | str | None = None,
     repo_root: Path | str | None = None,
+    generated_profiles_dir: Path | str | None = None,
     require_audio: bool = False,
 ) -> tuple[bool, str]:
     """Return ``(valid, reason)`` for a cached extracted package.
@@ -219,6 +163,7 @@ def validate_extracted_package(
             profiles_dir=profiles_dir,
             override_path=override_path,
             repo_root=repo_root,
+            generated_profiles_dir=generated_profiles_dir,
         )
     except Exception:
         expected_profile = None
