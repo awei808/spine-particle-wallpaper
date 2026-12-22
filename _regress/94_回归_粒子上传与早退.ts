@@ -559,6 +559,110 @@ function main() {
   );
   chk('起画那一帧的上传区间合规', checkContract(s7, 'reborn'));
 
+  /* ── ⑧ geometryDirty 判定（TODO #9，2026-12-22）────────────────────── */
+  console.log('');
+  console.log(
+    '[8] geometryDirty：无仿真变化不重建、不标脏；强制刷新入口仍立即重建'
+  );
+
+  const DIRTY = makeBase(real, {
+    autoplay: true,
+    startLifetime: K(10),
+    emission: { rateOverTime: K(0), bursts: [{ time: 0, count: K(2) }] },
+  });
+  const a8: any = new ParticleAnimator(DIRTY, new THREE.Texture());
+  a8.update(DT);
+  const s8a = snap(a8);
+  chk('有存活粒子（前提成立）', s8a.draw > 0, `draw=${s8a.draw}`);
+
+  // 先让「出生帧 simDt 非零」的那一帧被消费掉：首个 update(0) 仍会移动刚出生的粒子
+  a8.update(0);
+  const s8b = snap(a8);
+  chk(
+    '首个 update(0) 因粒子仍带待补步长而重建（dirty 判定没有漏掉移动）',
+    s8b.draw > 0 && verSum(s8b) > verSum(s8a),
+    `version ${verSum(s8a)} → ${verSum(s8b)}`
+  );
+
+  // 其后 dt=0 且无待补步长 ⇒ 仿真输入完全不变，不应再重建 / 标脏
+  const v8 = verSum(snap(a8));
+  const d8 = snap(a8).draw;
+  for (let i = 0; i < 5; i++) {
+    a8.update(0);
+  }
+  chk(
+    '连续 update(0) 无变化：不重建、不标脏',
+    verSum(snap(a8)) === v8 && snap(a8).draw === d8,
+    `version ${v8} → ${verSum(snap(a8))}, draw=${d8}`
+  );
+
+  // detached 轨迹尚未过期时，冻结帧只做 prune 检查，不应因此重建既有几何。
+  a8.detachedTrails = [
+    {
+      trail: [{ x: 0, y: 0, t: a8.systemTime }],
+      head: 0,
+      count: 1,
+      ht: a8.systemTime,
+    },
+  ];
+  const v8trail = verSum(snap(a8));
+  a8.update(0);
+  chk(
+    'detached trail 未变化时 update(0) 不标脏、不重建',
+    verSum(snap(a8)) === v8trail &&
+      a8.detachedTrails.length === 1 &&
+      a8.geometryDirty === false,
+    `version ${v8trail} → ${verSum(snap(a8))}, dirty=${a8.geometryDirty}`
+  );
+
+  // 实际淘汰轨迹点仍必须标脏，确保随后几何重建会移除过期轨迹。
+  a8.geometryDirty = false;
+  a8.pruneDetachedTrails(a8.systemTime + a8.trailLife + 1);
+  chk(
+    'detached trail 实际过期移除时仍标脏',
+    a8.detachedTrails.length === 0 && a8.geometryDirty === true
+  );
+  a8.flushGeometry();
+
+  // 停止态（step 早退）但有存活顶点：这是空系统早退接不住、dirty 判定专门兜住的情形
+  a8.started = false;
+  const v8p = verSum(snap(a8));
+  const d8p = snap(a8).draw;
+  for (let i = 0; i < 5; i++) {
+    a8.update(DT);
+  }
+  chk(
+    '未开跑但有存活顶点：buildGeometry 跳过，不标脏、顶点保持',
+    verSum(snap(a8)) === v8p && snap(a8).draw === d8p,
+    `version ${v8p} → ${verSum(snap(a8))}, draw=${d8p}`
+  );
+
+  // 强制入口必须无视 dirty 直接刷新（restart/clear 的“立刻清空”契约不能被闸门吃掉）
+  a8.restart(false);
+  chk(
+    'restart() 强制清零：dirty=false 时也立刻把 drawRange 刷成 0',
+    a8.geometry.drawRange.count === 0
+  );
+  const a9: any = new ParticleAnimator(
+    makeBase(real, {
+      autoplay: false,
+      startLifetime: K(10),
+      emission: { rateOverTime: K(0), bursts: [{ time: 0, count: K(2) }] },
+    }),
+    new THREE.Texture()
+  );
+  for (let i = 0; i < 3; i++) {
+    a9.update(DT);
+  }
+  chk('autoplay:false 未开跑时 draw=0（前提成立）', snap(a9).draw === 0);
+  a9.ensureStarted();
+  a9.update(DT);
+  chk(
+    'ensureStarted() 后下一帧正常生成并重建（spawn 标脏 + buildGeometry 消费）',
+    snap(a9).draw > 0,
+    `draw=${snap(a9).draw}`
+  );
+
   console.log('');
   console.log('─'.repeat(78));
   console.log(

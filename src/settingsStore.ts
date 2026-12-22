@@ -69,6 +69,8 @@ import { PROBE_OPTS } from './probe';
 import {
   buildFamilyRegistry,
   FamilyRegistry,
+  normalizeTriggerKinds,
+  normalizeTriggerPhases,
   resolveActionPhase,
   resolvePhases,
   resolveTriggerIntent,
@@ -76,6 +78,24 @@ import {
 
 /** localStorage 键。带版本号，将来改结构时便于一次性弃用旧值 */
 export const SETTINGS_STORAGE_KEY = 'wb.swe.settings.v1';
+
+/**
+ * 覆盖层结构版本（2026-12-22，TODO #11「列表型覆盖版本迁移机制」）。
+ *
+ * - **v1**：没有 `schema` 字段的旧存档（`touchPhases` / 待机旧布尔时代）；
+ * - **v2**：列表型覆盖规范化 + 旧键迁移：`touchPhases` → `phases`，
+ *   `standbyGreetEnabled` / `standbyTouchEnabled` → `standbyKinds`，
+ *   `phases` / `*Kinds` 按当前合法值与注册表顺序归一，并开始记录 `schema`。
+ *
+ * 为什么需要版本字段：`phases` / `standbyKinds` / `touchKinds` / `resumeKinds`
+ * 这类**列表型覆盖**存的是「用户勾选的全集」。选项集合/默认值变化后，光靠
+ * 「字段缺省才回落」无法分辨「旧存档没有这一项」与「用户主动取消了这一项」；
+ * 每次扩展列表口径就加一段 `if (from < N)` 的迁移，并用 schema 保证只跑一次。
+ *
+ * ⚠️ 唯一迁移入口是 `migrateSettingsOverrides`，由 `index.ts` 在 `applyOverrides`
+ * **之前**调用一次；不要在面板或 `applyOverrides` 里再写第二份判据。
+ */
+export const SETTINGS_SCHEMA_VERSION = 2;
 
 /**
  * 可被用户覆盖的设置。
@@ -87,6 +107,13 @@ export const SETTINGS_STORAGE_KEY = 'wb.swe.settings.v1';
  * `panelOpen` 是 UI 状态不是设置，但它的诉求一样（重载后要还原），放在一起省一套存储。
  */
 export type SettingsOverrides = {
+  /**
+   * 覆盖层结构版本（本模块自己维护，不来自 UI / `config.json`）。
+   *
+   * 缺省 = 旧 v1 存档；`migrateSettingsOverrides` 迁移后写为
+   * `SETTINGS_SCHEMA_VERSION`。`applyOverrides` 忽略本字段。
+   */
+  schema?: number;
   /**
    * **全部静音**（BGM + 念白一起不出声）。
    *
@@ -247,7 +274,8 @@ export type SettingsOverrides = {
    * | 族 id 已在本清单 | 不动（用户取消勾选后不会被回补） |
    * | 族没标 `default` | 不补（作者没把它当默认，不该强加） |
    *
-   * ★ 迁移逻辑集中在 `mergeNewFamilyDefaults`，**由 `index.ts` 在合并覆盖层之前调用一次**
+   * ★ 补勾逻辑集中在 `planNewFamilyDefaults` / `mergeNewFamilyDefaults`，**由
+   *   `index.ts` 经 `migrateSettingsOverrides` 在合并覆盖层之前调用一次**
    *   （不是面板的职责；面板只在保存时把当前所有族记成"已见过"）。
    */
   phasesSeen?: TriggerPhase[];
@@ -490,9 +518,32 @@ export const readOverrides = (): SettingsOverrides => {
   }
 };
 
+/**
+ * 整份替换覆盖层（迁移用 —— 需要能**删掉**旧键，`writeOverrides` 的合并写做不到）。
+ * 所有写入都会盖上当前 `SETTINGS_SCHEMA_VERSION`。
+ */
+const replaceOverrides = (next: SettingsOverrides): SettingsOverrides => {
+  const stamped: SettingsOverrides = {
+    ...next,
+    schema: SETTINGS_SCHEMA_VERSION,
+  };
+  memoryFallback = { ...stamped };
+  try {
+    window.localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(stamped));
+  } catch (e) {
+    // 已在 readOverrides 里 warn 过，这里不再刷屏
+  }
+  return stamped;
+};
+
 /** 合并写入并返回合并后的全量覆盖层 */
 export const writeOverrides = (patch: SettingsOverrides): SettingsOverrides => {
-  const next: SettingsOverrides = { ...readOverrides(), ...patch };
+  const next: SettingsOverrides = {
+    ...readOverrides(),
+    ...patch,
+    // 新写入一律是当前结构；旧字段的清理由启动时 `migrateSettingsOverrides` 负责
+    schema: SETTINGS_SCHEMA_VERSION,
+  };
   memoryFallback = { ...next };
   try {
     window.localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(next));
@@ -521,27 +572,50 @@ export const writeOverrides = (patch: SettingsOverrides): SettingsOverrides => {
  * @param reg 本壁纸的事件族注册表（`dialogue.buildFamilyRegistry`）
  * @returns 补过之后的覆盖层（没变化就**原样返回**，不写盘）
  */
-export const mergeNewFamilyDefaults = (
+type NewFamilyPlan = {
+  phases: TriggerPhase[];
+  phasesSeen: TriggerPhase[];
+  missing: TriggerPhase[];
+};
+
+/** 「新事件族补勾」的纯计算部分；无变化返回 null */
+const planNewFamilyDefaults = (
   o: SettingsOverrides,
   reg: FamilyRegistry
-): SettingsOverrides => {
+): NewFamilyPlan | null => {
   /**
    * ① 注册表为空（本壁纸没有事件族机制）⇒ 无从谈起。
    * ② 用户**从没写过** `phases` ⇒ 生效值本来就是 `reg.defaultIds`（含新族），
    *    不必写盘（写了反而把"没配"固化成"显式写死"）。
    */
   if (!reg.families.length || !Array.isArray(o.phases)) {
-    return o;
+    return null;
   }
   /** 存档里那份显式勾选（已确认是数组） */
   const cur: readonly TriggerPhase[] = o.phases;
   const seen = Array.isArray(o.phasesSeen) ? o.phasesSeen : [];
+  if (cur.length === 0) {
+    /**
+     * 显式 [] = 用户关闭全部事件族，不能因为注册表新增 default 族而重新启用。
+     * 只把当前默认族记为已见，防止以后某次启动再把它们当作待补项。
+     */
+    const phasesSeen: TriggerPhase[] = [];
+    seen.concat(reg.defaultIds).forEach((id) => {
+      if (typeof id === 'string' && phasesSeen.indexOf(id) < 0) {
+        phasesSeen.push(id);
+      }
+    });
+    if (sameStringList(seen, phasesSeen)) {
+      return null;
+    }
+    return { phases: [], phasesSeen, missing: [] };
+  }
   /** 只补"标了 default 且没见过"的族 —— 作者没标 default 的族不该强加给用户 */
   const missing = reg.defaultIds.filter(
     (id) => seen.indexOf(id) < 0 && cur.indexOf(id) < 0
   );
   if (!missing.length) {
-    return o;
+    return null;
   }
   /**
    * 顺序按**注册表声明顺序**（与 `dialogue.normalizeTriggerPhases` 同一口径：
@@ -557,11 +631,201 @@ export const mergeNewFamilyDefaults = (
       phasesSeen.push(id);
     }
   });
+  return { phases, phasesSeen, missing };
+};
+
+export const mergeNewFamilyDefaults = (
+  o: SettingsOverrides,
+  reg: FamilyRegistry
+): SettingsOverrides => {
+  const plan = planNewFamilyDefaults(o, reg);
+  if (!plan) {
+    return o;
+  }
   console.info(
     '[settings] 事件族新增：已自动补勾 %s（在「事件池 → 事件族」里可取消）',
-    missing.join('、')
+    plan.missing.join('、')
   );
-  return writeOverrides({ phases, phasesSeen });
+  return writeOverrides({
+    phases: plan.phases,
+    phasesSeen: plan.phasesSeen,
+  });
+};
+
+/* ── 列表型覆盖的版本迁移（TODO #11，2026-12-22）────────────────────── */
+
+const sameStringList = (a: readonly unknown[], b: readonly string[]): boolean =>
+  a.length === b.length && a.every((v, i) => v === b[i]);
+
+const KINDS_FIELDS = ['standbyKinds', 'touchKinds', 'resumeKinds'] as const;
+
+/**
+ * v1 → v2：把旧键与未归一的列表覆盖升到当前结构。
+ * 只做**等价或更安全**的转换，不替用户新增/取消任何显式勾选。
+ */
+const migrateV1ToV2 = (
+  o: SettingsOverrides,
+  reg: FamilyRegistry
+): { next: SettingsOverrides; changed: boolean } => {
+  const out: SettingsOverrides = { ...o };
+  let changed = false;
+
+  /** 旧键 `touchPhases` → 新键 `phases`（新键优先，和 `applyOverrides` 同一口径） */
+  if (out.touchPhases !== undefined) {
+    if (out.phases === undefined) {
+      out.phases = out.touchPhases;
+    }
+    delete out.touchPhases;
+    changed = true;
+  }
+
+  /** `phases` 归一（非法值/重复/顺序统一按注册表顺序；空数组保持「全关」） */
+  if (out.phases !== undefined) {
+    if (!Array.isArray(out.phases)) {
+      delete out.phases;
+      changed = true;
+    } else if (out.phases.length > 0) {
+      const norm = normalizeTriggerPhases(out.phases, reg);
+      if (norm.length > 0) {
+        if (!sameStringList(out.phases, norm)) {
+          out.phases = norm;
+          changed = true;
+        }
+      } else {
+        /**
+         * 数组里一个合法族都没有 ⇒ 与运行时 `resolveTriggerPhases` 一样按「没配」
+         * 处理（退回缺省），删掉字段而不是写成 `[]` 全靠「全关」。
+         */
+        delete out.phases;
+        changed = true;
+      }
+    }
+  }
+
+  /**
+   * 旧待机布尔 → `standbyKinds`（旧口径 `chat` 恒在）：
+   * `standbyKinds` 已存在时旧布尔本来就被忽略，直接清理。
+   */
+  if (
+    out.standbyGreetEnabled !== undefined ||
+    out.standbyTouchEnabled !== undefined
+  ) {
+    if (out.standbyKinds === undefined) {
+      out.standbyKinds = resolveTriggerIntent(
+        'standby',
+        undefined,
+        out.standbyGreetEnabled,
+        out.standbyTouchEnabled
+      );
+      changed = true;
+    }
+    delete out.standbyGreetEnabled;
+    delete out.standbyTouchEnabled;
+    changed = true;
+  }
+
+  /** 三个通道的 `*Kinds` 归一（去重 / 排序按 `TRIGGER_KIND_ORDER`） */
+  for (const field of KINDS_FIELDS) {
+    const raw = out[field];
+    if (raw === undefined) {
+      continue;
+    }
+    if (!Array.isArray(raw)) {
+      delete out[field];
+      changed = true;
+      continue;
+    }
+    if (raw.length === 0) {
+      continue; // 空数组是显式「该通道全关」，保留
+    }
+    const norm = normalizeTriggerKinds(raw);
+    if (norm.length > 0) {
+      if (!sameStringList(raw, norm)) {
+        out[field] = norm;
+        changed = true;
+      }
+    } else {
+      /** 全是非法值 ⇒ 删字段，交给运行时按缺省/旧口径回落（不变成全关） */
+      delete out[field];
+      changed = true;
+    }
+  }
+
+  /** `phasesSeen` 去脏/去重（不按注册表裁剪：保留已见过的历史族 id） */
+  if (out.phasesSeen !== undefined) {
+    if (!Array.isArray(out.phasesSeen)) {
+      delete out.phasesSeen;
+      changed = true;
+    } else {
+      const seen: TriggerPhase[] = [];
+      out.phasesSeen.forEach((v) => {
+        if (typeof v === 'string' && v && seen.indexOf(v) < 0) {
+          seen.push(v);
+        }
+      });
+      if (!sameStringList(out.phasesSeen, seen)) {
+        out.phasesSeen = seen;
+        changed = true;
+      }
+    }
+  }
+
+  return { next: out, changed };
+};
+
+/**
+ * 唯一覆盖层迁移入口（启动时、`applyOverrides` 之前调用一次）。
+ *
+ * 当前流程：
+ *   1. 无 `schema` 或 `schema < 2` ⇒ `migrateV1ToV2`（旧键 + 列表归一）；
+ *   2. `planNewFamilyDefaults`（每次启动都跑：作者新增 `default` 事件族时，
+ *      老存档只补「没见过」的新族，一次即记账）；
+ *   3. 盖上 `SETTINGS_SCHEMA_VERSION`（无变化时返回原对象，不写盘；空覆盖层直接返回）。
+ *
+ * 以后若再次改动列表选项/默认口径：把 `SETTINGS_SCHEMA_VERSION` 加 1，并在
+ * 本函数里加 `if (from < N)` 的独立迁移段 —— 不要把新规则混进 `applyOverrides`。
+ */
+export const migrateSettingsOverrides = (
+  o: SettingsOverrides,
+  reg: FamilyRegistry
+): SettingsOverrides => {
+  if (!isPlainOverrides(o) || Object.keys(o).length === 0) {
+    return o;
+  }
+  const rawSchema =
+    typeof o.schema === 'number' && isFinite(o.schema) && o.schema >= 1
+      ? Math.floor(o.schema)
+      : 1;
+  if (rawSchema > SETTINGS_SCHEMA_VERSION) {
+    // 新版本存档不由旧版本降级；保留原对象并跳过迁移与默认族补勾。
+    return o;
+  }
+  let cur = o;
+  let changed = false;
+  if (rawSchema < 2) {
+    const res = migrateV1ToV2(cur, reg);
+    cur = res.next;
+    changed = changed || res.changed;
+  }
+  const fam = planNewFamilyDefaults(cur, reg);
+  if (fam) {
+    if (fam.missing.length > 0) {
+      console.info(
+        '[settings] 事件族新增：已自动补勾 %s（在「事件池 → 事件族」里可取消）',
+        fam.missing.join('、')
+      );
+    }
+    cur = { ...cur, phases: fam.phases, phasesSeen: fam.phasesSeen };
+    changed = true;
+  }
+  if (cur.schema !== SETTINGS_SCHEMA_VERSION) {
+    cur = { ...cur, schema: SETTINGS_SCHEMA_VERSION };
+    changed = true;
+  }
+  if (!changed) {
+    return o;
+  }
+  return replaceOverrides(cur);
 };
 
 export const clearOverrides = (): void => {

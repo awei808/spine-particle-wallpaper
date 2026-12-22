@@ -1307,10 +1307,16 @@ export const initScene = (configs: Configs) => {
     return true;
   }
 
-  document.addEventListener('mousemove', onMouseMove, false);
+  /**
+   * 2026-12-22（TODO #6）：这里不再调 `event.preventDefault()`。
+   *
+   * 壁纸没有滚动 / 文本选择等默认行为需要取消，而 `preventDefault()` 会把监听器
+   * 排除在 Chromium 的 passive 快速路径之外（高频 `mousemove` 每次都要走非 passive
+   * 分发）。同文件里的 `mousedown` 也本来就没有 `preventDefault()`。
+   */
+  document.addEventListener('mousemove', onMouseMove, { passive: true });
   function onMouseMove(event: MouseEvent) {
     // Update the mouse variable
-    event.preventDefault();
     updateCursorFromClient(event.clientX, event.clientY);
   }
 

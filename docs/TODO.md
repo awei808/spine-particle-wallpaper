@@ -1,6 +1,6 @@
 # TODO
 
-> 最后更新：2026-12-21
+> 最后更新：2026-12-22
 > 本文件只保留**尚未完成 / 未优先处理**的事项；已完成的审查修复与落地记录已从本文件移除
 > （历史见 git；自定义事件系统、事件文件化等旧记录归档在
 > `docs/archive/2026-10/TODO_落地记录_2026-10-21.md`）。
@@ -18,17 +18,14 @@
 
 ### 1.2 性能 / 渲染杂项
 
-| # | 项 | 现状 |
-|---|---|---|
-| 6 | `initScene.ts` 删掉 `mousemove` 的 `preventDefault()` | 仍在 |
-| 7 | 6 个骨架的 mousedown / mouseup 收敛为共享分发器 | 未做，仍各自 `addEventListener` |
-| 9 | `ParticleAnimator.buildGeometry` 加 dirty 判定 | 未做 |
+（暂无待办。`initScene` 的 `mousemove` 已去 `preventDefault` 并改 passive；
+6 个骨架共用一份指针分发器；`ParticleAnimator.buildGeometry` 已有 dirty 判定，
+见 `_regress/128`、`_regress/94`。）
 
 ### 1.3 设置 / 恢复默认
 
-| # | 项 | 现状 |
-|---|---|---|
-| 11 | 列表型覆盖（`phases` / `*Kinds`）的版本迁移机制 | 没有，与旧存档兼容同一件事 |
+（暂无待办。列表型覆盖已有带 `schema` 的版本迁移入口 `migrateSettingsOverrides`，
+见 `_regress/130`。）
 
 ### 1.4 画面调整 / 自由取景
 

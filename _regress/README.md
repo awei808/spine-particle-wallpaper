@@ -74,6 +74,8 @@ npx ts-node --transpile-only _regress/<脚本名>.ts [参数...]
 | `113_回归_相机兜底与音频暂停.ts` | **无**（无 texture 层 `computeFitBase` 设计深度兜底 + `computeFitView` 生产取景几何；BGM suspended/ended 与恢复被拒补挂解锁、距结束<50ms/loop 暂停；`audioMaster`/`armPauseSignal` 初始暂停态） | — | — |
 | `114_回归_清理项与资源释放.ts` | **无**（DOM 替身 + 可选 `WK_CONFIG`：静态断言 subEmitter 校验已接线 / 死导出已删 / pagehide 非 bfcache 才 disposeAll 且覆盖 11 个体 / 自动播放句柄释放 / render 停帧闸门；运行时 bgmPlayer/audioMaster/settingsPanel/触摸排队 dispose 摘监听与 flashTimer；pointerTrail 空帧不标脏 + 区间上传；丝带环形缓冲上限与新旧顺序） | `WK_CONFIG`（可选） | `public/assets/config.json` 或 demo S9 |
 | `115_回归_Unity粒子语义修正.ts` | **无**（Unity 2022.3.62f2 实测对照：dampen `(1-d)^(30dt)`、限速钳总速度含 VOL + by-speed 读钳后速度、重力不乘 localScale、TwoCurves 逐粒子双曲线、锥形 `tan(dev)=tan(angle)·ρ/ρ_max`、m_Scale 显式 0、S9 qiqiu/niao 的 `nodeQuat` 3D 投影与 `niao.shape.boxY=0`） | `WK_CONFIG`（可选） | `public/assets/config.json` 或 demo S9 |
+| `128_回归_骨架共享指针分发.ts` | **无**（骨架共享指针分发器：多订阅者共享 1 份 document mousedown/mouseup + window blur；按下期间挂 mousemove 以 `buttons===0` 收尾丢失的 mouseup；退订清理与幂等） | — | — |
+| `130_回归_列表覆盖迁移.ts` | **无**（DOM 桩 + localStorage：settingsStore v1→v2 列表覆盖迁移——`touchPhases`→`phases`、待机旧布尔→`standbyKinds`、列表归一、旧键删除、schema 版本、新族补勾与幂等） | — | — |
 
 > ⚠️ **编号先看现状再取号**：`docs/design/PLAN_自定义事件系统_2026-10-18.md` §10 把自定义事件的
 > S1~S9 排在 **83~88**（77 = 触摸热区、82 = 多格式语音均已落地；78~81 留给并行工作线）。
@@ -84,7 +86,9 @@ npx ts-node --transpile-only _regress/<脚本名>.ts [参数...]
 > **114 已于 2026-12-18 落地**（#25 P2 清理：死代码接线 / dispose 资源释放 / 每帧分配）。
 > **115 已于 2026-12-18 落地**（Unity 粒子语义修正：dampen/限速/重力/TwoCurves/锥形方向/`nodeQuat`）。
 > **116 已用**（恢复默认二次确认），**117 已于 2026-12-18 落地**（TODO §1.4 N2 回到壁纸重置播放）。
-> 新脚本落地前先 `ls _regress` 确认下一个可用号（**118** 起）。
+> **118~127 已用**（自由取景 / 颜色门控 / raodong / 九宫格 / 粒子 P0~P3 回归）。
+> **128 / 130 已于 2026-12-22 落地**（128 骨架共享指针分发 / 130 列表覆盖版本迁移；`geometryDirty` 段并入 `94`）。
+> 新脚本落地前先 `ls _regress` 确认下一个可用号（**129** 起）。
 
 例：
 

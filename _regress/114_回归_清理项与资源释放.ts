@@ -149,12 +149,11 @@ console.log('\nA. 死代码接线 / 移除 + pagehide dispose 统一入口');
     /spineAnimators\.forEach\(\(a\) => a\.dispose\(\)\)/.test(disposeBody)
   );
   ok(
-    'A8 SpineAnimator 有 dispose 且按同引用摘 document 监听',
+    'A8 SpineAnimator 有 dispose 且向共享指针分发器退订（不再每实例挂 document 监听）',
     /public dispose = \(\): void =>/.test(SRC('animator/SpineAnimator.ts')) &&
-      /removeEventListener\('mousedown', this\.onMouseDown/.test(
-        SRC('animator/SpineAnimator.ts')
-      ) &&
-      /removeEventListener\('mouseup', this\.onMouseUp/.test(
+      /this\.pointerUnsubscribe\(\)/.test(SRC('animator/SpineAnimator.ts')) &&
+      /subscribeSkeletonPointer\(/.test(SRC('animator/SpineAnimator.ts')) &&
+      !/document\.addEventListener\('mousedown', this\.onMouseDown/.test(
         SRC('animator/SpineAnimator.ts')
       )
   );

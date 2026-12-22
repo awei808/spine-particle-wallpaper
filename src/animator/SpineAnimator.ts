@@ -47,36 +47,18 @@ export class SpineAnimator {
   private mirroredAnimationName: string | null = null;
 
   /**
-   * document 级 mousedown / mouseup 监听（审查 P2：每实例挂 2 个、此前没有 dispose）。
-   * 存成字段引用，`dispose()` 才能按同一引用摘除。
+   * 共享指针分发器的退订函数（2026-12-22，TODO #7）。
+   *
+   * 此前每个 `SpineAnimator` 实例各自往 `document` 挂 `mousedown` / `mouseup`
+   * 两个监听（S8 六个骨架 ⇒ 12 个 document 级监听，每次点击全部触发一遍
+   * `preventDefault()`）。现在所有实例共用一个模块级分发器：
+   *   - 只在第一个订阅者出现时挂 `mousedown` / `mouseup`（1 份，不是 N 份）；
+   *   - `mousedown` 期间临时挂 `mousemove` 检查 `event.buttons`，用来补齐
+   *     「鼠标在壁纸外松开导致 mouseup 丢失」的按下态残留；
+   *   - `window blur` 也收尾（切到别的应用时松开鼠标收不到 mouseup）；
+   *   - 最后一个订阅者 `dispose()` 后把分发器监听全部摘掉。
    */
-  private readonly onMouseDown = (event: MouseEvent) => {
-    event.preventDefault();
-    // reset previous bone position
-    this.cursorActionAnimationUpdateFunc &&
-      this.cursorActionAnimationUpdateFunc(true);
-    // assign a new bone control function
-    this.cursorActionAnimationUpdateFunc =
-      generateCursorActionAnimationUpdateFunc(
-        this.skeletonMesh,
-        this.meshConfig?.cursorPress,
-        this.skeletonData
-      );
-  };
-
-  private readonly onMouseUp = (event: MouseEvent) => {
-    event.preventDefault();
-    // reset previous bone position
-    this.cursorActionAnimationUpdateFunc &&
-      this.cursorActionAnimationUpdateFunc(true);
-    // assign a new bone control function
-    this.cursorActionAnimationUpdateFunc =
-      generateCursorActionAnimationUpdateFunc(
-        this.skeletonMesh,
-        this.meshConfig?.cursorFollow,
-        this.skeletonData
-      );
-  };
+  private readonly pointerUnsubscribe: () => void;
 
   constructor(
     meshConfig: SpineMeshConfig,
@@ -178,10 +160,34 @@ export class SpineAnimator {
         skeletonData
       );
 
-    document.addEventListener('mousedown', this.onMouseDown, false);
-    document.addEventListener('mouseup', this.onMouseUp, false);
+    this.pointerUnsubscribe = subscribeSkeletonPointer({
+      press: () => this.applyPointerPressed(true),
+      release: () => this.applyPointerPressed(false),
+    });
 
     mesh.add(this.skeletonMesh); // skeletonMesh.parent === mesh
+  }
+
+  /**
+   * 按下 / 松开时切换 track 1 的 cursorPress ↔ cursorFollow 控制函数。
+   *
+   * 先按**旧函数**的 `resetBonePosition=true` 把上一态动过的骨骼复位，再按新配置
+   * 生成函数（与原逐实例监听里的写法逐字相同）；`disposed` 之后不再动骨架。
+   */
+  private applyPointerPressed(pressed: boolean): void {
+    if (this.disposed) {
+      return;
+    }
+    // reset previous bone position
+    this.cursorActionAnimationUpdateFunc &&
+      this.cursorActionAnimationUpdateFunc(true);
+    // assign a new bone control function
+    this.cursorActionAnimationUpdateFunc =
+      generateCursorActionAnimationUpdateFunc(
+        this.skeletonMesh,
+        pressed ? this.meshConfig?.cursorPress : this.meshConfig?.cursorFollow,
+        this.skeletonData
+      );
   }
 
   public update = (delta: number) => {
@@ -208,8 +214,7 @@ export class SpineAnimator {
       return;
     }
     this.disposed = true;
-    document.removeEventListener('mousedown', this.onMouseDown, false);
-    document.removeEventListener('mouseup', this.onMouseUp, false);
+    this.pointerUnsubscribe();
     this.mesh.remove(this.skeletonMesh);
     if (this.mesh.parent) {
       this.mesh.parent.remove(this.mesh);
@@ -379,6 +384,134 @@ export class SpineAnimator {
     return out;
   };
 }
+
+/* ── 骨架指针共享分发器（TODO #7，2026-12-22）────────────────────────── */
+
+/** 订阅者只需要两种状态：按下 / 松开（由 `SpineAnimator` 注册） */
+export type SkeletonPointerSubscriber = {
+  press: () => void;
+  release: () => void;
+};
+
+const skeletonPointerSubscribers = new Set<SkeletonPointerSubscriber>();
+let skeletonPointerListenersMounted = false;
+let skeletonPointerMoveMounted = false;
+/** 当前是否处于「已在 document 上收到 mousedown、尚未收到 mouseup」的按下态 */
+let skeletonPointerPressed = false;
+
+const forEachSubscriber = (kind: 'press' | 'release'): void => {
+  /**
+   * 先快照再遍历：某个回调里 `dispose()` 退订不会影响本次分发，也避免抛错把其余
+   * 骨架一并卡住（原先每个实例各自挂监听，DOM 会为每个 listener 单独捕获异常）。
+   */
+  Array.from(skeletonPointerSubscribers).forEach((sub) => {
+    try {
+      if (kind === 'press') {
+        sub.press();
+      } else {
+        sub.release();
+      }
+    } catch (e) {
+      console.error('[spine] cursor pointer handler error:', e);
+    }
+  });
+};
+
+const detachSkeletonPointerMove = (): void => {
+  if (!skeletonPointerMoveMounted) {
+    return;
+  }
+  skeletonPointerMoveMounted = false;
+  document.removeEventListener('mousemove', onSkeletonPointerMove, false);
+};
+
+/**
+ * 收尾按下态（mouseup / blur / 按下期间发现鼠标已无按键）。
+ *
+ * `mousemove` 只在按下期间挂上；`MouseEvent.buttons` 为 0 说明 mouseup 已经在
+ * 壁纸外丢掉 —— 立即切回 `cursorFollow`，不再让 track 1 的 `cursorPress` 循环残留。
+ */
+const releaseSkeletonPointers = (): void => {
+  if (!skeletonPointerPressed) {
+    return;
+  }
+  skeletonPointerPressed = false;
+  detachSkeletonPointerMove();
+  forEachSubscriber('release');
+};
+
+function onSkeletonPointerMove(event: MouseEvent): void {
+  if (skeletonPointerPressed && event.buttons === 0) {
+    releaseSkeletonPointers();
+  }
+}
+
+function onSkeletonPointerDown(event: MouseEvent): void {
+  event.preventDefault();
+  skeletonPointerPressed = true;
+  if (!skeletonPointerMoveMounted) {
+    skeletonPointerMoveMounted = true;
+    document.addEventListener('mousemove', onSkeletonPointerMove, false);
+  }
+  forEachSubscriber('press');
+}
+
+function onSkeletonPointerUp(event: MouseEvent): void {
+  event.preventDefault();
+  releaseSkeletonPointers();
+}
+
+function onSkeletonPointerBlur(): void {
+  releaseSkeletonPointers();
+}
+
+const mountSkeletonPointerListeners = (): void => {
+  if (skeletonPointerListenersMounted) {
+    return;
+  }
+  skeletonPointerListenersMounted = true;
+  document.addEventListener('mousedown', onSkeletonPointerDown, false);
+  document.addEventListener('mouseup', onSkeletonPointerUp, false);
+  if (typeof window !== 'undefined' && window.addEventListener) {
+    window.addEventListener('blur', onSkeletonPointerBlur, false);
+  }
+};
+
+const maybeUnmountSkeletonPointerListeners = (): void => {
+  if (skeletonPointerSubscribers.size > 0 || !skeletonPointerListenersMounted) {
+    return;
+  }
+  skeletonPointerListenersMounted = false;
+  skeletonPointerPressed = false;
+  detachSkeletonPointerMove();
+  document.removeEventListener('mousedown', onSkeletonPointerDown, false);
+  document.removeEventListener('mouseup', onSkeletonPointerUp, false);
+  if (typeof window !== 'undefined' && window.removeEventListener) {
+    window.removeEventListener('blur', onSkeletonPointerBlur, false);
+  }
+};
+
+/**
+ * 订阅共享的骨架指针事件；返回幂等的退订函数（`SpineAnimator.dispose()` 调用）。
+ *
+ * 第一个订阅者出现时才往 document/window 挂监听（mousedown + mouseup + blur），
+ * 最后一个退订后全部摘除 ⇒ document 上不再有「每个骨架一份」的重复监听。
+ */
+export const subscribeSkeletonPointer = (
+  sub: SkeletonPointerSubscriber
+): (() => void) => {
+  skeletonPointerSubscribers.add(sub);
+  mountSkeletonPointerListeners();
+  let active = true;
+  return () => {
+    if (!active) {
+      return;
+    }
+    active = false;
+    skeletonPointerSubscribers.delete(sub);
+    maybeUnmountSkeletonPointerListeners();
+  };
+};
 
 /**
  * generate a function which is executed in each render round to follow the cursor

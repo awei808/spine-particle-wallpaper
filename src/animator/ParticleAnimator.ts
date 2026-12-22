@@ -2547,6 +2547,20 @@ export class ParticleAnimator {
 
   private particles: Particle[] = [];
 
+  /**
+   * 几何体是否需要重建（TODO #9，2026-12-22）。
+   *
+   * 旧实现 `update()` 每帧无条件调 `buildGeometry()`（空系统已有早退，但「有粒子却
+   * 没有仿真变化」的帧仍会重写顶点并给 5 个属性全标脏）。仿真是活跃的循环系统时
+   * 每帧都会变（那一类本来就该每帧重建）；这里省掉的是 `dt = 0` 冻结帧、`!started`
+   * 的停止态、以及连续空调用等「这一帧没有任何输入改变」的重建 + 上传。
+   *
+   * 置 true 的点 = 所有会改变渲染输入的入口：`spawn()`、`step()` 中实际推进/回收、
+   * 发射器变换补偿、`detachTrail()` / `pruneDetachedTrails()`、`prewarm()`，
+   * 以及 `restart()` / `clear()` 的立即刷新。`buildGeometry()` 消费后复位为 false。
+   */
+  private geometryDirty = true;
+
   /* ── P5-b 子发射器运行时（2026-12-21）─────────────────────────────────
    * 只有 `setSubEmitterBindings()` 被调用且本系统确实有 birth/death 绑定时
    * `subPools` 才非空；旧工程（没有 subEmitters）走原来的快路径。 */
@@ -3828,7 +3842,7 @@ export class ParticleAnimator {
     }
     this.prewarmPendingWithSubs = false;
     this.prewarm();
-    this.buildGeometry();
+    this.flushGeometry();
   }
 
   /**
@@ -4147,7 +4161,7 @@ export class ParticleAnimator {
       return;
     }
     this.step(dt, budget, depth);
-    this.buildGeometry();
+    this.flushGeometry();
     if (this.subPools.length) {
       this.updateActiveSubEmitters(dt, budget, depth);
     }
@@ -4215,6 +4229,7 @@ export class ParticleAnimator {
     spawnOffX = 0,
     spawnOffY = 0
   ): void {
+    this.geometryDirty = true;
     const c = this.cfg;
     const r = this.rng;
     const u = c.unitScale;
@@ -5489,6 +5504,7 @@ export class ParticleAnimator {
     if (!this.trailOn || this.trailDieWithParticles || p.trailCount < 1) {
       return;
     }
+    this.geometryDirty = true;
     this.detachedTrails.push({
       trail: p.trail,
       head: p.trailHead,
@@ -5526,18 +5542,27 @@ export class ParticleAnimator {
     const cap = this.trailMaxPts;
     const cut = now - this.trailLife;
     let keep = 0;
+    let changed = false;
     for (let i = 0; i < list.length; i++) {
       const d = list[i];
       while (d.count > 0 && d.trail[d.head].t < cut) {
         d.head = (d.head + 1) % cap;
         d.count--;
+        changed = true;
       }
       if (d.count <= 0 || d.ht < cut) {
+        changed = true;
         continue;
       }
       list[keep++] = d;
     }
+    if (keep !== list.length) {
+      changed = true;
+    }
     list.length = keep;
+    if (changed) {
+      this.geometryDirty = true;
+    }
   }
 
   /**
@@ -5553,6 +5578,7 @@ export class ParticleAnimator {
    * ⚠️ 与 Unity 的确切 prewarm 实现有差异，如实标注。
    */
   private prewarm(): void {
+    this.geometryDirty = true;
     const c = this.cfg;
     const cap = c.maxNumParticles;
     const maxLife = Math.max(
@@ -5598,6 +5624,10 @@ export class ParticleAnimator {
       this.emitterMotionDx = 0;
       this.emitterMotionDy = 0;
       return;
+    }
+    /** 非零步长一定推进系统时间 / 粒子年龄（渲染输入变了） */
+    if (dt !== 0) {
+      this.geometryDirty = true;
     }
     const emDx = this.emitterMotionDx;
     const emDy = this.emitterMotionDy;
@@ -5648,6 +5678,7 @@ export class ParticleAnimator {
       }
       p.age = rawAge;
       if (p.age >= p.life) {
+        this.geometryDirty = true;
         /** P5-b：death 子发射器必须在粒子移除前触发（每颗粒子恰好一次） */
         const remainingDt = Math.max(
           0,
@@ -5876,6 +5907,10 @@ export class ParticleAnimator {
        */
       const pdt = p.simDt;
       p.simDt = dt;
+      /** 出生帧剩余步长（即使 dt=0 也可能非 0）会移动粒子 ⇒ 需要重建 */
+      if (pdt !== 0) {
+        this.geometryDirty = true;
+      }
 
       /**
        * 4.1 VelocityModule：给粒子**额外**叠加一个速度（不并进 p.vx，
@@ -6459,6 +6494,7 @@ export class ParticleAnimator {
     if (!dx && !dy) {
       return;
     }
+    this.geometryDirty = true;
     if (this.simWorld) {
       const ps = this.particles;
       for (let i = 0; i < ps.length; i++) {
@@ -6508,6 +6544,7 @@ export class ParticleAnimator {
    * `trail.worldSpace`（含 detached）轨迹点保持世界定点；Local 粒子不动。
    */
   private applyEmitterMotionAffine(oldM: EmitterMat2, newM: EmitterMat2): void {
+    this.geometryDirty = true;
     const D = emitterDeltaAffine(oldM, newM);
     const tf = (obj: { x: number; y: number }): void => {
       const [nx, ny] = applyAffine2(
@@ -6705,7 +6742,7 @@ export class ParticleAnimator {
     this.emitterMotionDy = motionDy;
     if (!this.subPools.length) {
       this.step(dt);
-      this.buildGeometry();
+      this.flushGeometry();
       this.emitterMotionDx = 0;
       this.emitterMotionDy = 0;
       return;
@@ -7143,6 +7180,20 @@ export class ParticleAnimator {
     return n;
   }
 
+  /**
+   * update 路径的 dirty 闸门（TODO #9，2026-12-22）：没有任何会改变几何的输入时
+   * 不调 `buildGeometry()`（因此不重写顶点、不置 `needsUpdate`）。
+   *
+   * `buildGeometry()` 本身保持「调用即重建」（`restart` / `clear` 与回归里的直接
+   * 调用需要这个语义），消费完几何后才把 `geometryDirty` 复位为 false。
+   */
+  private flushGeometry(): void {
+    if (!this.geometryDirty) {
+      return;
+    }
+    this.buildGeometry();
+  }
+
   private buildGeometry(): void {
     /**
      * ★ 空系统早退（2026-10-20 性能）。
@@ -7173,6 +7224,7 @@ export class ParticleAnimator {
       this.detachedTrails.length === 0 &&
       this.geometry.drawRange.count === 0
     ) {
+      this.geometryDirty = false;
       return;
     }
     if (this.uTimeUniform) {
@@ -8123,6 +8175,7 @@ export class ParticleAnimator {
       }
     }
     this.geometry.setDrawRange(0, n);
+    this.geometryDirty = false;
   }
 
   /* ── 只读快照（验收脚本 / HUD 用，不改行为）────────────────────────── */
@@ -8285,6 +8338,7 @@ export class ParticleAnimator {
     // startDelay 随机档每次重播重新抽样（数值档无副作用、不消耗 rng）
     this.startDelayVal = this.sampleStartDelay();
     // 先按当前（空）状态刷一次顶点，保证"这一帧就是空的"
+    this.geometryDirty = true;
     this.buildGeometry();
     const want = typeof rePrewarm === 'boolean' ? rePrewarm : this.cfg.prewarm;
     if (want) {
@@ -8346,6 +8400,7 @@ export class ParticleAnimator {
     this.batchCount = 1;
     // 停止后清掉旧的随机延时（0 = 未抽样）；下次 ensureStarted()/restart() 会重新抽样
     this.startDelayVal = 0;
+    this.geometryDirty = true;
     this.buildGeometry();
   };
 

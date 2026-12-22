@@ -73,8 +73,8 @@
  * **整屏一个区**（`touch.zones` 覆盖全画面）。⇒ 点入口按钮/面板会被判定成
  * "点了角色"，触摸动画照播、字幕照弹。这类"顺带触发"很容易被当成 WE 的玄学 bug。
  *
- * 而且 `SpineAnimator` 也在 `document` 上挂了 mousedown（带 `preventDefault()`），
- * 不拦的话连 focus 都可能被吃掉 ⇒ 复选框点不动。
+ * 而且 `SpineAnimator` 的共享指针分发器也在 `document` 上挂了 mousedown（带
+ * `preventDefault()`），不拦的话连 focus 都可能被吃掉 ⇒ 复选框点不动。
  *
  * ⇒ 在**入口列容器**与**面板根节点**上对鼠标/触摸事件 `stopPropagation`，
  *   让事件到不了 `document`。（监听器都在冒泡阶段，目标阶段的 stopPropagation 正好能挡住。）
@@ -4391,7 +4391,7 @@ export const createSettingsPanel = (
        * ★★ "这些族已经向用户展示过了"（2026-10-21）—— 新族补勾迁移的记账。
        *
        * 保存即代表用户**见过**当前注册表里的全部族 ⇒ 之后他取消某一族的勾选
-       * **不会**被 `mergeNewFamilyDefaults` 回补（那条迁移只补"没见过的新族"）。
+       * **不会**被 `migrateSettingsOverrides` 里的新族补勾回补（只补"没见过的新族"）。
        * 不写这一项 ⇒ 老存档会每次启动都被补回默认值，用户永远关不掉。
        */
       phasesSeen: fams.ids.slice(),

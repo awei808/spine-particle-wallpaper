@@ -118,7 +118,7 @@ import { createArchive, ArchivePanel } from './archive';
 import {
   applyOverrides,
   installWallpaperPropertyListener,
-  mergeNewFamilyDefaults,
+  migrateSettingsOverrides,
   overridesFromWeProperties,
   readOverrides,
   readView,
@@ -413,14 +413,17 @@ const main = async () => {
   }
   const rawConfigs: Configs = cfgRes.value;
   /**
-   * ★★ **新事件族的补勾迁移**（2026-10-21）—— 必须在 `applyOverrides` **之前**。
+   * ★★ **覆盖层迁移**（列表型覆盖版本迁移 + 新事件族补勾）—— 必须在
+   * `applyOverrides` **之前**。
    *
-   * `phases` 一旦被面板写进覆盖层就固化成"用户勾选的全集"，此后作者新增一族
-   * （如 `festival`）老存档不会带上它 ⇒ 新族事件一条都不播。
-   * `mergeNewFamilyDefaults` 只补"标了 `default` 且没见过"的族，补一次即记账
+   * 2026-12-22（TODO #11）起入口统一为 `migrateSettingsOverrides`：按 `schema`
+   * 把旧列表覆盖（`touchPhases` / 待机旧布尔 / 未归一的 `phases` / `*Kinds`）
+   * 升到当前版本；之后每次启动仍跑「新事件族补勾」——`phases` 一旦被面板写进
+   * 覆盖层就固化成"用户勾选的全集"，作者新增 `default` 族时老存档不会带上它
+   * ⇒ 新族事件一条都不播。只补"标了 `default` 且没见过"的族，补一次即记账
    * ⇒ 用户之后取消勾选不会被回补。注册表由**原始 config** 建（覆盖层改不了家族声明）。
    */
-  const storedOverrides = mergeNewFamilyDefaults(
+  const storedOverrides = migrateSettingsOverrides(
     readOverrides(),
     buildFamilyRegistry(rawConfigs.subtitle?.eventFamilies)
   );
