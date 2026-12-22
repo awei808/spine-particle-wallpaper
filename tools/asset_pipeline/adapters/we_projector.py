@@ -370,6 +370,7 @@ def build_config_document(
     config_override = profile.get("config") or {}
     cfg = _deep_merge(template, config_override)
     canvas = scene.get("canvas") or {}
+    profile_canvas = profile.get("canvas") if isinstance(profile.get("canvas"), dict) else {}
     for k in (
         "width",
         "height",
@@ -384,6 +385,12 @@ def build_config_document(
     ):
         if k in canvas:
             cfg[k] = canvas[k]
+        elif k in ("fitAdaptive", "frameFill") and k in profile_canvas:
+            # Legacy raw scene.json (extracted before profile canvas gained the
+            # free-framing switches) lacks these keys.  The profile's canvas is
+            # still the framing truth; honor it instead of silently reverting to
+            # runtime defaults (fitAdaptive=true) while warnings claim free framing.
+            cfg[k] = profile_canvas[k]
     # frameRect is only emitted when explicitly provided (config or canvas);
     # the runtime computes the default free-framing rect from the generated
     # meshes when absent.  An explicit config.json/profile rectangle is kept;
@@ -404,6 +411,15 @@ def build_config_document(
             cfg.pop("frameRect", None)
             warnings.append(
                 "ignoring invalid scene canvas frameRect (must be finite x/y and positive w/h)"
+            )
+        else:
+            cfg["frameRect"] = rect
+    elif "frameRect" in profile_canvas:
+        rect = normalize_explicit_frame_rect(profile_canvas.get("frameRect"))
+        if rect is None:
+            cfg.pop("frameRect", None)
+            warnings.append(
+                "ignoring invalid profile canvas frameRect (must be finite x/y and positive w/h)"
             )
         else:
             cfg["frameRect"] = rect
@@ -934,13 +950,14 @@ def project_scene(
             festival_manifest=festival_manifest,
         )
         # Keep existing per-project WE metadata when the shell source (e.g.
-        # dist/) does not carry its own project.json/preview.jpg.
-        if shell_from:
-            for meta_name in ("project.json", "preview.jpg"):
-                dst = staging_dir / meta_name
-                old = final_dir / meta_name
-                if not dst.is_file() and old.is_file():
-                    shutil.copy2(old, dst)
+        # dist/) does not carry its own project.json/preview.jpg.  This applies
+        # even without shell_from: atomic staging must not delete metadata that
+        # belongs to the Wallpaper Engine project rather than the scene.
+        for meta_name in ("project.json", "preview.jpg"):
+            dst = staging_dir / meta_name
+            old = final_dir / meta_name
+            if not dst.is_file() and old.is_file():
+                shutil.copy2(old, dst)
         final_assets = final_dir / "assets"
         path_map = {
             "out_dir": str(final_dir),

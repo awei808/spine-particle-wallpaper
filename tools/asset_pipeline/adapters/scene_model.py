@@ -27,7 +27,6 @@ from ..framing import normalize_explicit_frame_rect
 from ..profiles import (
     DEFAULT_PROFILE,
     LEGACY_NO_OVERRIDE_WARNING,
-    load_profile,
     profile_public_summary,
     profile_warnings,
 )
@@ -102,10 +101,11 @@ def _unresolvable_projections(
             continue
         pa = ev.get("phaseAnimations")
         override = pa.get(family_id) if isinstance(pa, dict) else None
+        suffix_low = suffix.lower()
         want = (
             override
             if isinstance(override, str) and override
-            else (base if base.endswith(suffix) else base + suffix)
+            else (base if base.lower().endswith(suffix_low) else base + suffix)
         )
         if not animation_exists(skel_raw, want):
             missing.append(f"{want!r} ({ev.get('id')})")
@@ -479,12 +479,21 @@ def _slot_matches(mapping: dict[str, Any], keys: list[str]) -> Any:
     return None
 
 
+def _explicit_marry_animation(row: Any) -> str | None:
+    """The explicit post-marry animation name on an action-table row, if any."""
+    if not isinstance(row, dict):
+        return None
+    raw = row.get("MarryActionState") or row.get("marry_animation")
+    return raw if isinstance(raw, str) and raw else None
+
+
 def _scene_canvas(
     canvas: dict[str, Any],
     width: float,
     height: float,
     fov: float,
     camera_x: float,
+    warnings: list[str] | None = None,
 ) -> dict[str, Any]:
     """Projected canvas keys; free-framing fields only when explicitly set.
 
@@ -510,9 +519,14 @@ def _scene_canvas(
         "cover",
     ):
         out["frameFill"] = canvas["frameFill"]
-    rect = normalize_explicit_frame_rect(canvas.get("frameRect"))
-    if rect is not None:
-        out["frameRect"] = rect
+    if "frameRect" in canvas:
+        rect = normalize_explicit_frame_rect(canvas.get("frameRect"))
+        if rect is not None:
+            out["frameRect"] = rect
+        elif warnings is not None:
+            warnings.append(
+                "ignoring invalid scene canvas frameRect (must be finite x/y and positive w/h)"
+            )
     return out
 
 
@@ -733,6 +747,20 @@ def build_scene_model(
         _main = next((s["skeleton_name"] for s in spine_entries if s["is_main"]), None)
         _raw = skel_bytes_by_name.get(_main or "", b"")
         _variants = animation_names_with_suffix(_raw, _suffix) if (_raw and _suffix) else set()
+        if not _variants and _raw and isinstance(action_table, dict):
+            # Explicit MarryActionState names are authoritative even when they
+            # do not end with the conventional `_marry` suffix.
+            for ev in events_doc["events"]:
+                if not isinstance(ev, dict) or ev.get("phase") != synth.get("id"):
+                    continue
+                aid = ev.get("actionId")
+                row = action_table.get(aid)
+                if row is None and aid is not None:
+                    row = action_table.get(str(aid))
+                explicit = _explicit_marry_animation(row)
+                if explicit and animation_exists(_raw, explicit):
+                    _variants.add(explicit)
+                    break
         if not _variants:
             for ev in events_doc["events"]:
                 if isinstance(ev, dict) and ev.get("phase") == synth.get("id"):
@@ -765,12 +793,9 @@ def build_scene_model(
         # even if a skin names them without the usual `_marry` suffix.
         if skel_raw and isinstance(action_table, dict):
             for row in action_table.values():
-                if not isinstance(row, dict):
-                    continue
-                explicit = row.get("MarryActionState") or row.get("marry_animation")
+                explicit = _explicit_marry_animation(row)
                 if (
-                    isinstance(explicit, str)
-                    and explicit
+                    explicit
                     and explicit not in skel_names
                     and animation_exists(skel_raw, explicit)
                 ):
@@ -1396,7 +1421,7 @@ def build_scene_model(
         "runtime": selected.get("runtime"),
         "control_id": control_id,
         "soul_res_id": soul_res_id,
-        "canvas": _scene_canvas(canvas, width, height, fov, camera_x),
+        "canvas": _scene_canvas(canvas, width, height, fov, camera_x, warnings),
         "profile_provenance": profile_public_summary(profile),
         "calibration": calib,
         "textures": textures,

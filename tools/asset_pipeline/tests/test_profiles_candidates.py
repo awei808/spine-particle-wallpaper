@@ -16,10 +16,12 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from tools.asset_pipeline import cli
 from tools.asset_pipeline.adapters.events_builder import apply_phase_animations
 from tools.asset_pipeline.adapters.scene_model import (
+    _scene_canvas,
     _unresolvable_projections,
     build_scene_model,
 )
@@ -905,6 +907,167 @@ class MarryAnimationTest(unittest.TestCase):
         apply_phase_animations(events, action_table, skel, "postMarry", "_marry", warnings)
         self.assertEqual(events[0]["phaseAnimations"], {"postMarry": "chat2_marry"})
         self.assertEqual(warnings, [])
+
+
+class ReviewFollowupTest(unittest.TestCase):
+    """Regression tests for review findings in the free-framing/candidate work."""
+
+    def test_profile_canvas_framing_fallback_for_legacy_raw_scene(self):
+        legacy_scene = _scene()
+        legacy_scene["canvas"] = {
+            "width": 1700,
+            "height": 750,
+            "fov": 59.255924,
+            "cameraX": 0.0,
+            "fitAspect": "width",
+        }
+        profile = {
+            "template": {},
+            "canvas": {
+                "fitAdaptive": False,
+                "frameRect": {"x": 1, "y": 2, "w": 300, "h": 200},
+            },
+        }
+        warnings: list[str] = []
+        cfg, _ = build_config_document(legacy_scene, profile, warnings)
+        self.assertIs(cfg["fitAdaptive"], False)
+        self.assertEqual(cfg["frameRect"], {"x": 1, "y": 2, "w": 300, "h": 200})
+
+        # invalid profile canvas frameRect is dropped and warned, not serialized
+        bad = {
+            "template": {},
+            "canvas": {"fitAdaptive": False, "frameRect": {"x": 0, "y": 0, "w": 0, "h": 10}},
+        }
+        w2: list[str] = []
+        cfg_bad, _ = build_config_document(legacy_scene, bad, w2)
+        self.assertNotIn("frameRect", cfg_bad)
+        self.assertTrue(any("invalid profile canvas frameRect" in x for x in w2))
+        json.dumps(cfg_bad, allow_nan=False)
+
+    def test_scene_canvas_invalid_frame_rect_warns_at_extract(self):
+        warnings: list[str] = []
+        out = _scene_canvas(
+            {"width": 1700, "height": 750, "frameRect": {"x": 0, "y": 0, "w": float("inf"), "h": 10}},
+            1700.0,
+            750.0,
+            59.255924,
+            0.0,
+            warnings,
+        )
+        self.assertNotIn("frameRect", out)
+        self.assertTrue(any("invalid scene canvas frameRect" in x for x in warnings))
+
+    def test_project_scene_preserves_we_metadata_without_shell(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            profiles, gen = _profile_fixture(root)
+            prof = load_profile(
+                "T_S1", profiles_dir=profiles, generated_profiles_dir=gen, repo_root=root
+            )
+            extracted, manifest = _extracted(root)
+            out = root / "out"
+            out.mkdir()
+            (out / "project.json").write_text(
+                '{"type":"web","title":"keep-me"}', encoding="utf-8"
+            )
+            (out / "preview.jpg").write_bytes(b"PREVIEW")
+            project_scene(
+                _scene(),
+                out,
+                store=None,
+                profile=prof,
+                extracted_assets=extracted,
+                extracted_manifest=manifest,
+                resolve_audio=False,
+            )
+            self.assertEqual(
+                json.loads((out / "project.json").read_text(encoding="utf-8"))["title"],
+                "keep-me",
+            )
+            self.assertEqual((out / "preview.jpg").read_bytes(), b"PREVIEW")
+
+    def test_unresolvable_projections_suffix_is_case_insensitive(self):
+        raw = _skel(b"touch1", b"chat_MARRY")
+        events = [{"id": "game:1", "animation": "chat_MARRY", "actionId": 1}]
+        self.assertEqual(
+            _unresolvable_projections(events, raw, "_marry", "postMarry"), []
+        )
+
+    def test_synthesized_family_survives_explicit_marry_without_suffix(self):
+        class Repo:
+            def get_single(self, name):
+                if name == "CfgSoulSpineActionTable.lua":
+                    return {1: {"MarryActionState": "touch_final"}}
+                return {}
+
+            def lookup_one(self, *_a, **_k):
+                return None
+
+        raw_prefab = {
+            "images": [],
+            "spines": [
+                {
+                    "node_name": "S",
+                    "path": "Root/S",
+                    "sda": {"bundle": "b.ab", "pid": 1},
+                    "starting_animation": "idle",
+                    "ui_x": 0,
+                    "ui_y": 0,
+                    "wsx": 1,
+                }
+            ],
+            "particles": [],
+            "animations": [],
+            "warnings": [],
+        }
+        profile = {
+            "canvas": {"width": 1700, "height": 750, "fov": 59.255924, "cameraX": 0.0},
+            "calibration": {},
+            "template": {},
+        }
+        events_doc = {
+            "schema": 1,
+            "events": [
+                {
+                    "id": "game:1",
+                    "actionId": 1,
+                    "animation": "touch1",
+                    "phase": "postMarry",
+                    "on": ["touch"],
+                    "kind": "touch",
+                }
+            ],
+            "synthesizedFamily": {"id": "postMarry", "matchSuffix": "_marry"},
+            "warnings": [],
+        }
+        # explicit marry animation does not end with `_marry`
+        raw_bytes = _skel(b"idle", b"touch1", b"touch_final")
+        with mock.patch(
+            "tools.asset_pipeline.adapters.scene_model.build_events",
+            return_value=events_doc,
+        ), mock.patch(
+            "tools.asset_pipeline.adapters.scene_model.describe_sda",
+            return_value={
+                "skeleton": {"name": "m.skel"},
+                "atlas": {"name": "m.atlas"},
+                "scale": 0.01,
+            },
+        ), mock.patch(
+            "tools.asset_pipeline.adapters.scene_model.read_skel_bytes",
+            return_value=raw_bytes,
+        ):
+            scene = build_scene_model(
+                None,  # type: ignore[arg-type]
+                raw_prefab,
+                {"slug": "T", "skin_key": "T", "runtime": "spine", "control_id": 1},
+                {},
+                Repo(),
+                profile,
+                base_dir=Path("."),
+            )
+        self.assertIn("synthesizedFamily", scene["events"])
+        ev = next(e for e in scene["events"]["events"] if e["id"] == "game:1")
+        self.assertEqual(ev.get("phaseAnimations"), {"postMarry": "touch_final"})
 
 
 if __name__ == "__main__":
