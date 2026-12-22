@@ -118,6 +118,13 @@ def candidate_profile_document(slug: str) -> dict[str, Any]:
             "maxFps": DEFAULT_PROFILE["canvas"]["maxFps"],
             "fitAdaptive": False,
         },
+        # New uncalibrated skins have no golden byte-identity constraint:
+        # use the full modern particle schema so curves keep Unity endpoint
+        # wrap modes (Loop/PingPong/Clamp) and per-key Hermite tangents.
+        # Keep material `_UV_t` drift decoding on, matching the legacy default
+        # candidates used before the schema switch.
+        "particleSchema": "extended",
+        "uvDriftFromMaterial": True,
         "calibration": calibration,
         "_note": (
             "Generated uncalibrated candidate defaults (no manual profile). "

@@ -1062,8 +1062,8 @@ def shape_box_fields(
 def _curve_side_nonzero(
     scalar: float,
     keys: Any,
-    pre: Any = 0,
-    post: Any = 0,
+    pre: Any = 2,
+    post: Any = 2,
     head: Any = 0.0,
     tail: Any = 0.0,
     tangents: Any = None,
@@ -1071,9 +1071,12 @@ def _curve_side_nonzero(
     """True when ``scalar * curve(keys)`` is non-zero somewhere on t∈[0,1].
 
     Mirrors ``lifeMul`` in ParticleAnimator: an empty key list falls back to the
-    scalar itself; otherwise key values are multiplied by the scalar.  Linear
-    endpoint extrapolation (m_PreInfinity/m_PostInfinity = 1) can also produce
-    non-zero values inside [0,1] when the first/last key is not at 0/1.
+    scalar itself; otherwise key values are multiplied by the scalar.  Unity's
+    serialized endpoint modes (``0=PingPong, 1=Loop, 2=Clamp, 3=Default``) only
+    wrap/clamp existing key values — they never turn an all-zero curve into a
+    non-zero one — so only key values themselves (and Hermite tangent bulges
+    between zero keys) matter here.  ``pre/post/head/tail`` are kept in the
+    signature for callers/fixtures; endpoint slopes are not extrapolated.
     """
     if isinstance(keys, (list, tuple)) and keys:
         for k in keys:
@@ -1081,23 +1084,6 @@ def _curve_side_nonzero(
                 if abs(scalar * float(k[1])) > 1e-9:
                     return True
         if abs(scalar) > 1e-9:
-            try:
-                first_t = float(keys[0][0])
-                last_t = float(keys[-1][0])
-            except (TypeError, ValueError, IndexError):
-                return False
-            if (
-                int(pre or 0) == 1
-                and abs(float(head or 0.0)) > 1e-9
-                and first_t > 1e-9
-            ):
-                return True
-            if (
-                int(post or 0) == 1
-                and abs(float(tail or 0.0)) > 1e-9
-                and last_t < 1.0 - 1e-9
-            ):
-                return True
             # Hermite tangents can create a non-zero bulge between two
             # zero-valued keys (only when there are >= 2 keys).
             if isinstance(tangents, (list, tuple)) and len(keys) >= 2:
@@ -1127,8 +1113,8 @@ def _curve_is_zero(cfg: dict[str, Any]) -> bool:
     mode = int(cfg.get("mode", 0) or 0)
     keys_a = cfg.get("keysA") or []
     keys_b = cfg.get("keysB") or []
-    pre = cfg.get("pre", 0)
-    post = cfg.get("post", 0)
+    pre = cfg.get("pre", 2)
+    post = cfg.get("post", 2)
     head = cfg.get("headSlope", 0.0)
     tail = cfg.get("tailSlope", 0.0)
     pre_b = cfg.get("preB", pre)

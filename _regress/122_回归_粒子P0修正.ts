@@ -568,7 +568,9 @@ console.log('='.repeat(78));
     `between=${twoBetween} interior=${twoInterior}`
   );
 
-  // B 侧外推元数据（preB/headSlopeB）：t∈[0,0.5) 时 curveB 线性外推为负 → 向上加速
+  // B 侧端点元数据（postB）：Unity serialized 1 = Loop（不是线性外推）。
+  // keysB [[0,1],[0.5,0]] + postB=1：t=0.75 回绕到 t=0.25 ⇒ 值 0.5 ⇒ 重力向下；
+  // 缺省回退 A 侧 post=2(Clamp) ⇒ 末键 0 ⇒ 无重力。
   const cfgBExt = makeBase({
     name: 't122g',
     cycleSec: 1,
@@ -579,14 +581,17 @@ console.log('='.repeat(78));
       a: 0.0,
       b: 1.0,
       keysA: [[0, 0]],
-      keysB: [[0.5, 0]],
-      pre: 0,
-      post: 0,
+      keysB: [
+        [0, 1],
+        [0.5, 0],
+      ],
+      pre: 2,
+      post: 2,
       headSlope: 0,
       tailSlope: 0,
-      preB: 1,
-      postB: 0,
-      headSlopeB: 2,
+      preB: 2,
+      postB: 1,
+      headSlopeB: 0,
       tailSlopeB: 0,
     },
   });
@@ -600,21 +605,28 @@ console.log('='.repeat(78));
       a: 0.0,
       b: 1.0,
       keysA: [[0, 0]],
-      keysB: [[0.5, 0]],
+      keysB: [
+        [0, 1],
+        [0.5, 0],
+      ],
+      pre: 2,
+      post: 2,
     },
   });
-  const sBExt = run(cfgBExt, 0.2).getSnapshot().particles;
-  const sBNo = run(cfgBNo, 0.2).getSnapshot().particles;
-  let bUp = 0;
-  let bZero = 0;
+  const sBExt = run(cfgBExt, 0.75).getSnapshot().particles;
+  const sBNo = run(cfgBNo, 0.75).getSnapshot().particles;
+  let bMoreDown = 0;
+  let bDiff = 0;
   for (let i = 0; i < N; i++) {
-    if (sBExt[i].y > 1e-4) bUp++;
-    if (Math.abs(sBNo[i].y) < 1e-6) bZero++;
+    if (sBExt[i].y < sBNo[i].y - 1e-3) bMoreDown++;
+    if (sBExt[i].y < sBNo[i].y) bDiff++;
   }
   chk(
-    'TwoCurves B 侧外推元数据 preB/headSlopeB 生效（缺省回退 A 侧）',
-    bUp > 0 && bZero === N,
-    `up=${bUp}/${N} zero=${bZero}/${N} y=${sBExt[0].y.toFixed(4)}`
+    'TwoCurves B 侧端点元数据 postB=1(Loop) 生效（回绕后继续施加 B 侧重力）',
+    bMoreDown === N && bDiff === N,
+    `moreDown=${bMoreDown}/${N} yExt=${sBExt[0].y.toFixed(
+      4
+    )} yNo=${sBNo[0].y.toFixed(4)}`
   );
 
   // 畸形 curve 不应注入 NaN：回退数值 gravityModifier

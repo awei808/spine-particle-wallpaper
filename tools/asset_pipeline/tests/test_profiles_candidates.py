@@ -214,6 +214,10 @@ class CandidateProfileTest(unittest.TestCase):
             # FOV is inherited framework default, not measured/invented here.
             self.assertNotIn("fov", raw["canvas"])
             self.assertEqual(raw["canvas"]["width"], 1700)
+            # Candidates use the full particle schema so curve wrap modes /
+            # tangents survive; material _UV_t drift remains enabled.
+            self.assertEqual(raw["particleSchema"], "extended")
+            self.assertIs(raw["uvDriftFromMaterial"], True)
             # merged profile still gets the framework default canvas/fov
             self.assertEqual(prof["canvas"]["fov"], 59.255924)
             self.assertEqual(cand.read_bytes(), candidate_profile_bytes("T_S1"))

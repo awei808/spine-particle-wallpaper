@@ -338,35 +338,23 @@ class GravityAndDelayDecoderTest(unittest.TestCase):
         )
         # mode 0: only `a` is evaluated; minScalar residue ignored
         self.assertTrue(_curve_is_zero({"mode": 0, "a": 0.0, "b": 0.5}))
-        # Linear extrapolation with a non-zero slope and a key inside (0,1)
-        self.assertFalse(
-            _curve_is_zero(
-                {
-                    "mode": 1,
-                    "a": 1.0,
-                    "keysA": [[0.5, 0.0]],
-                    "pre": 1,
-                    "headSlope": 2.0,
-                }
+        # Serialized endpoint modes (0 PingPong / 1 Loop / 2 Clamp / 3 Default)
+        # only wrap or clamp existing key values: all-zero keys stay zero and
+        # endpoint slope metadata never creates a Linear extrapolation.
+        for pre, post in ((1, 1), (0, 0), (2, 2), (3, 3)):
+            self.assertTrue(
+                _curve_is_zero(
+                    {
+                        "mode": 1,
+                        "a": 1.0,
+                        "keysA": [[0.5, 0.0]],
+                        "pre": pre,
+                        "post": post,
+                        "headSlope": 2.0,
+                        "tailSlope": 2.0,
+                    }
+                )
             )
-        )
-        self.assertFalse(
-            _curve_is_zero(
-                {
-                    "mode": 1,
-                    "a": 1.0,
-                    "keysA": [[0.5, 0.0]],
-                    "post": 1,
-                    "tailSlope": 2.0,
-                }
-            )
-        )
-        # Without Linear extrapolation an all-zero key curve stays zero
-        self.assertTrue(
-            _curve_is_zero(
-                {"mode": 1, "a": 1.0, "keysA": [[0.5, 0.0]], "pre": 0, "headSlope": 2.0}
-            )
-        )
 
     def test_scalar_curve_value_modes_and_min_curve_metadata(self):
         self.assertAlmostEqual(

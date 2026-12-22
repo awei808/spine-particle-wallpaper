@@ -730,21 +730,25 @@ function keysAt(
 }
 
 /**
- * Unity `AnimationCurve` 端点**在线性分段之外**的取值模式
- * （序列化字段 `m_PreInfinity` / `m_PostInfinity`）。
+ * Unity `AnimationCurve` 端点取值模式（序列化字段 `m_PreInfinity` / `m_PostInfinity`）。
  *
- * 取值表（AssetStudio 对 Unity 序列化格式的整理，与 Unity 的 `WrapMode` 同源）：
- *   0 = Constant        保持端点值（**旧实现等价于此**）
- *   1 = Linear          按端点切线线性外推
- *   2 = Cycle           整条曲线循环（首尾相接）
- *   3 = CycleWithOffset 循环并累加落差
- *   4 = Oscillate       乒乓（正放/倒放交替）
+ * ★★ 2026-12-22 Unity 2022.3.62f2 实测纠正（`D:/Unity/exp/pprobe/CurveWrapProbe.cs`）：
+ *   C# `WrapMode` 写入 ScriptableObject 的 serialized 字段值是
+ *     `0 = PingPong`（乒乓）、`1 = Loop`（循环）、`2 = Clamp / ClampForever`（保持端点）、
+ *     `3 = Default`（实测 Evaluate 与 Loop 相同）。
+ *   旧注释把 serialized 值误当成 `0=Constant,1=Linear,2=Cycle,3=CycleWithOffset,4=Oscillate`
+ *   —— 导致 `hudie` 蝴蝶的 `RotationModule.x`（raw `m_PostInfinity = 1`，本应循环）被当成
+ *   线性外推/或缺失字段被钳死，翅膀扇完前 15% 寿命就不动了。
+ *
+ * `pre` / `post` 缺省（旧 config 不带这两个字段）按 `Clamp`（2）处理；这同时保留了
+ * 缺少这些元数据的既有一致观感（端点保持）—— 旧实现用 0 兜底也是保持端点值。
+ * `headSlope` / `tailSlope` 仍保留在 config schema 供诊断/兼容，但 Unity 串行化模式里
+ * **不存在 Linear 端点模式**，运行期不再用它们做端点外推。
  */
-const INF_CONSTANT = 0;
-const INF_LINEAR = 1;
-const INF_CYCLE = 2;
-const INF_CYCLE_OFFSET = 3;
-const INF_OSCILLATE = 4;
+const INF_PINGPONG = 0;
+const INF_LOOP = 1;
+const INF_CLAMP = 2;
+const INF_DEFAULT = 3;
 
 /** `((a % n) + n) % n` —— JS 的 `%` 对负数取负，曲线回绕必须用这个 */
 function modPos(a: number, n: number): number {
@@ -752,29 +756,21 @@ function modPos(a: number, n: number): number {
 }
 
 /**
- * **带端点外推**的曲线求值（Unity `AnimationCurve` 语义）。
+ * **带端点模式**的曲线求值（Unity `AnimationCurve` 语义）。
  *
- * ★★ 为什么必须有它（2026-10-13，蝶语吟花"蝴蝶不扇翅膀"的根因）：
- *   旧实现只做 `keysAt()` —— 曲线之外**一律钳到端点值**，等于假设
- *   `m_PostInfinity = Constant`。而 `hudie01 ×3` 的 `frameOverTime`
- *   是全部 19 个已采样粒子系统里**唯一**把 post 设成 **Linear** 的
- *   （其余 18 个不是 post=2(Cycle) 就是没有关键帧；Cycle 的末键在 t=1，永不触发）。
- *   Linear 的含义 = "末键之后按端点切线继续线性增长"：
- *     `frameOverTime` 的末键在 t=0.0826 / 值 0.945 / outSlope 11.4415
- *     ⇒ t=1 时曲线值 = 0.945 + 11.4415×(1−0.0826) = **11.4415**
- *     ⇒ 帧号 = `floor(11.4415 × cycles(1) × 16) % 16` 在整个寿命里**连续推进 183 帧**（≈11.4 遍图集）。
- *   旧实现把它钳在 0.945 ⇒ 帧号恒为 15 ⇒ **扇一次就定住**（CDP 实测 age 0.82 起 uvFrame 永远 15）。
- *
- * `pre` / `post` 缺省 = 0（Constant），与旧行为逐位一致 ⇒ 对不带这两个字段的旧 config **零影响**。
- * `headSlope` / `tailSlope` = 首键 `inSlope` / 末键 `outSlope`（Linear 模式要用）。
+ * `m_PostInfinity = 1`（Loop）在 Unity 中表示曲线在关键帧范围之外**循环重放**，
+ * 不是线性外推。`hudie` 的 `RotationModule.x`（关键帧只覆盖寿命前 15.4%）以及
+ * S6 `hudie01` 的 `uv.frameOverTime`（末键 0.0826）都依赖 Loop 持续扇动；
+ * 折返（PingPong, 0）与端点保持（Clamp, 2）按 Unity 实测同义实现。
+ * 缺省参数为 `INF_CLAMP`，保证无 `pre`/`post` 字段的旧 config 逐位保持端点值。
  */
 function curveAt(
   keys: number[][],
   t: number,
-  pre = 0,
-  post = 0,
-  headSlope = 0,
-  tailSlope = 0,
+  pre = INF_CLAMP,
+  post = INF_CLAMP,
+  _headSlope = 0,
+  _tailSlope = 0,
   tangents?: Array<[number, number]>
 ): number {
   if (!keys || keys.length === 0) {
@@ -788,44 +784,36 @@ function curveAt(
 
   // ── 左端点之外 ──
   if (t < t0) {
-    if (pre === INF_LINEAR) {
-      return first[1] + headSlope * (t - t0);
-    }
-    if (pre === INF_CYCLE && span > 1e-9) {
-      return keysAt(keys, t0 + modPos(t - t0, span), tangents);
-    }
-    if (pre === INF_OSCILLATE && span > 1e-9) {
-      const p = modPos(t - t0, 2 * span);
-      return keysAt(keys, t0 + (p <= span ? p : 2 * span - p), tangents);
-    }
-    if (pre === INF_CYCLE_OFFSET && span > 1e-9) {
-      const n = Math.floor((t - t0) / span);
-      return (
-        keysAt(keys, t0 + modPos(t - t0, span), tangents) +
-        n * (last[1] - first[1])
-      );
+    if (span > 1e-9) {
+      if (pre === INF_LOOP || pre === INF_DEFAULT) {
+        return keysAt(keys, t0 + modPos(t - t0, span), tangents);
+      }
+      if (pre === INF_PINGPONG) {
+        const p = modPos(t - t0, 2 * span);
+        return keysAt(
+          keys,
+          t0 + (p <= span ? p : 2 * span - p),
+          tangents
+        );
+      }
     }
     return first[1];
   }
 
   // ── 右端点之外 ──
   if (t > t1) {
-    if (post === INF_LINEAR) {
-      return last[1] + tailSlope * (t - t1);
-    }
-    if (post === INF_CYCLE && span > 1e-9) {
-      return keysAt(keys, t0 + modPos(t - t0, span), tangents);
-    }
-    if (post === INF_OSCILLATE && span > 1e-9) {
-      const p = modPos(t - t0, 2 * span);
-      return keysAt(keys, t0 + (p <= span ? p : 2 * span - p), tangents);
-    }
-    if (post === INF_CYCLE_OFFSET && span > 1e-9) {
-      const n = Math.floor((t - t0) / span);
-      return (
-        keysAt(keys, t0 + modPos(t - t0, span), tangents) +
-        n * (last[1] - first[1])
-      );
+    if (span > 1e-9) {
+      if (post === INF_LOOP || post === INF_DEFAULT) {
+        return keysAt(keys, t0 + modPos(t - t0, span), tangents);
+      }
+      if (post === INF_PINGPONG) {
+        const p = modPos(t - t0, 2 * span);
+        return keysAt(
+          keys,
+          t0 + (p <= span ? p : 2 * span - p),
+          tangents
+        );
+      }
     }
     return last[1];
   }
@@ -7900,12 +7888,13 @@ export class ParticleAnimator {
        * 1/cycles 的寿命里播完、之后冻住不动。
        *
        * ★ `frameOverTime` 是否随寿命变，**由它的 mode 决定**（见 config.type.ts 同名注释）：
-       *   · 单曲线 ⇒ 由 `lifeMul()` 求值（**含端点外推**，见 `curveAt`）；`niao` 由此在寿命内播 5 遍 8 帧；
+       *   · 单曲线 ⇒ 由 `lifeMul()` 求值（**含端点模式**，见 `curveAt`）；`niao` 由此在寿命内播 5 遍 8 帧；
        *   · 常量 / 随机两常量 ⇒ 用出生时定的 `p.uvFrameOver`；`qiqiu` 由此终生固定黄或粉。
        *
        * ★★ 2026-10-13：曲线求值取代了原来的 `foMM.a * keysAt(uvOverKeys, pr)`。
-       *   差别就在**端点外推**：`hudie01 ×3` 的 `frameOverTime` 末键在 t=0.0826 且
-       *   `m_PostInfinity = 1(Linear)`，旧写法钳在末帧 ⇒ 蝴蝶扇一次就定住（用户的原始报障）。
+       *   差别就在**端点模式**：`hudie01 ×3` 的 `frameOverTime` 末键在 t=0.0826 且
+       *   `m_PostInfinity = 1`（Unity serialized 1 = **Loop**，见 2026-12-22 探针纠正），
+       *   旧写法钳在末帧 ⇒ 蝴蝶扇一次就定住（用户的原始报障）。
        *
        * ══ P4：三档 `timeMode` + 两档 `animationType`（缺省 ⇒ 下面第一支，逐位不变）══
        *   · `timeMode = 0 Lifetime`（缺省）⇒ 上式（按归一化寿命取 `frameOverTime` 曲线）；

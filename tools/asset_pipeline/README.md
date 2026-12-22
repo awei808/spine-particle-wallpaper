@@ -123,11 +123,16 @@ work/extracted/<slug>/
 - **优先级**：显式 `--override <path>`（只允许单目标）> 手动 slug profile >
   生成候选 > 框架默认。`batch` / `unpack` 匹配到多个目标时再传单个 `--override` 会直接报错
   （提示改用 `profiles/overrides/<slug>.json` 或 `--only` 单目标），避免误复用。
-- **候选默认 = 自由取景**：候选 `canvas.fitAdaptive: false`，**省略 `frameRect`**（不发明矩形，
+- **候选默认 = 自由取景 + 扩展粒子 schema**：候选 `canvas.fitAdaptive: false`，**省略 `frameRect`**（不发明矩形，
   由当前运行时的 `frameGeometry.maxFrameRectOf` / `defaultFrameRectFor` 从实际 mesh 计算默认最大画幅），
   也**不发明/测量 FOV**（候选文件不写 `fov`，沿用框架默认并用同一值做 mesh 投影）。若作者在
   `profile.config.frameRect` 显式写了合法矩形则保留；`scene.canvas.frameRect` 优先于 config；
   非法/非有限/非正宽高会被丢弃并告警（`tools/asset_pipeline/framing.py`）。
+  候选 profile 同时默认 `particleSchema: "extended"` + `uvDriftFromMaterial: true`：扩展 schema 才会
+  写出曲线端点模式（`pre/post`，Unity serialized `0=PingPong/1=Loop/2=Clamp/3=Default`）与逐键
+  Hermite `tangentsA/B`（Lilyiro_S5 `hudie` 蝴蝶要按 `RotationModule.x` 的 raw `post=1 = Loop` 在整段
+  飞行寿命内持续扇翅；缺前端点元数据时旧运行期把关键帧外钳成常值，形态僵直不变）；
+  `uvDriftFromMaterial: true` 保持与 legacy 候选一致的材质 `_UV_t` 漂移解码。
 - **provenance / state / 缓存**：候选会在 scene warnings、`work/batch-state/<slug>.json`
   的 `profile`（`source: "generated_candidate"`, `calibrated: false`, `fingerprint`）与
   `project_manifest.json` 中如实标记；不会把候选称为手动/金标校准。`profile_fingerprint` 已包含
@@ -507,6 +512,12 @@ S9 产物：`build/wallpapers/Asuna_S9/`（含 `assets/`、`project_manifest.jso
   P2 增加 `particleSchema: extended`（梯度/预乘后斜率/3D/噪声扩展字段）、按节点 `particleSchemaOverrides`、
   `particleRendererStyle`（S8 为 `alignment_only`）、`particleTrailField`、`shapeBoxFieldsAll`、
   `omitNullMaskScene`、`emitTextureScaleX`；actionEffects 粒子统一 `autoplay:false/looping:false`。
+  曲线端点模式字段 `pre`/`post` 存 Unity serialized 原值（2026-12-22 Unity 2022.3.62f2 探针实测：
+  `0=PingPong / 1=Loop / 2=Clamp(缺省) / 3=Default(同 Loop)`；不存在 Linear 端点外推；旧注释的
+  `1=Linear/2=Cycle/3=CycleWithOffset/4=Oscillate` 映射是错的）。运行期缺失 `pre`/`post` 时按 Clamp
+  保持端点（旧 config 兼容）；`post=1` 的关键帧段外循环（如 S6 `hudie01` 的 `frameOverTime`、
+  Lilyiro_S5 `hudie` 的 `RotationModule.x`）。改动解码器后对已有 `work/extracted/` 需 `--refresh-extracted`
+  （或 `unpack --force`）才会重新生成 `alphaSource` / `emitDir` / 曲线元数据。
 - 事件：`CfgSoulSpineActionControlTable → CfgSoulSpineActionTable → CfgCVTable → CfgSoundTable` +
   I18N；custom 事件不入 Lua 推断，来自 `profiles/overrides/<slug>.json` 的 `customEvents` 或
   `customEventsFrom`（S9 引用仓库已跟踪的 `demo/S9_盛夏游乐场/assets/events.jsonc`，避免新增游戏

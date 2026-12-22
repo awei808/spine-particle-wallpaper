@@ -2347,26 +2347,29 @@ export type ParticleMinMax = {
   /** minCurve 的关键帧 */
   keysB?: number[][];
   /**
-   * ── 以下 4 项只在**带关键帧**时可能用到（2026-10-13 新增）──
-   * 对应 Unity `AnimationCurve` 的端点外推：序列化字段 `m_PreInfinity` / `m_PostInfinity`。
+   * ── 以下 4 项只在**带关键帧**时可能用到 ──
+   * 对应 Unity `AnimationCurve` 的端点取值模式：序列化字段 `m_PreInfinity` / `m_PostInfinity`。
    *
-   * 取值：`0 = Constant`（保持端点值，**缺省 = 旧行为**）、`1 = Linear`（按端点切线线性外推）、
-   * `2 = Cycle`（整条曲线循环）、`3 = CycleWithOffset`（循环并累加落差）、`4 = Oscillate`（乒乓）。
+   * 取值（★ 2026-12-22 用 Unity 2022.3.62f2 `CurveWrapProbe` 实测序列化映射纠正）：
+   *   `0 = PingPong`（乒乓折返）、`1 = Loop`（整条曲线循环）、
+   *   `2 = Clamp / ClampForever`（保持端点值；**缺省字段 = 2**）、
+   *   `3 = Default`（实测同 Loop）。
+   * ⚠️ 旧解码注释曾把 serialized 值误标为 `0 Constant / 1 Linear / 2 Cycle / 3 CycleOffset / 4 Oscillate`，
+   *   并据此对 post=1 做端点切线线性外推 —— 实际 post=1 是 **Loop**。
    *
-   * ★★ 为什么必须带上：`hudie01 ×3` 的 `frameOverTime` 是全部 19 个已采样粒子系统里
-   *   **唯一** post = **Linear**（1）的 —— 末键在 t=0.0826 / 值 0.945 / outSlope 11.4415，
-   *   线性外推到 t=1 得 11.4415 ⇒ 帧号在寿命内连续推进 183 帧（≈11.4 遍图集）= **持续扇翅**。
-   *   缺了它、只钳在末键 ⇒ 扇一次就定住（用户报的"蝴蝶不摆翅膀"）。
-   *   其余系统不是 post = 2(Cycle)（且末键就在 t=1，永不触发）就是没有关键帧 ⇒ **零影响**。
+   * ★★ 为什么必须带上：蝴蝶/火苗等曲线关键帧只覆盖寿命前一段（如 Lilyiro_S5 `hudie`
+   *   `RotationModule.x` 末键在 t=0.1537、S6 `hudie01` `uv.frameOverTime` 末键在 t=0.0826），
+   *   缺失该字段时旧运行期按端点常值钳死 ⇒ 翅膀扇一下就静止。扩展 schema 写出原始 serialized
+   *   值后，运行期按 Loop/PingPong/Clamp 正确循环/折返/保持。
    */
   pre?: number;
   post?: number;
-  /** 首键 `inSlope`（`pre = Linear` 时用） */
+  /** 首键 `inSlope`（保留的解码元数据；serialized 端点模式无 Linear 外推，运行期不做端点斜率外推） */
   headSlope?: number;
-  /** 末键 `outSlope`（`post = Linear` 时用） */
+  /** 末键 `outSlope`（同上；保留作诊断/兼容） */
   tailSlope?: number;
   /**
-   * `minCurve`（B 侧，`keysB`）自己的端点外推元数据。
+   * `minCurve`（B 侧，`keysB`）自己的端点模式元数据。
    * Unity 对 maxCurve 与 minCurve 分别序列化 `m_PreInfinity` / `m_PostInfinity` 与斜率；
    * mode=2（TwoCurves）下 `keysB` 必须用这一组而不是 A 侧的值。
    * 缺省 ⇒ 回退到 A 侧字段（兼容旧 config）。
