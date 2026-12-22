@@ -1210,9 +1210,18 @@ def cmd_validate(args: argparse.Namespace) -> int:
     return 0 if ok else 1
 
 
+def _is_batch_target(skin: dict) -> bool:
+    """Whether a catalog row can produce a Spine wallpaper package."""
+    return bool(
+        skin.get("runtime") == "spine"
+        and skin.get("has_spine_control")
+        and skin.get("control_id")
+    )
+
+
 def _batch_targets(catalog: dict, only: Optional[str]) -> list[dict]:
     if only:
-        matches = find_skins(catalog, only)
+        matches = [skin for skin in find_skins(catalog, only) if _is_batch_target(skin)]
         groups: dict[str, list[dict]] = {}
         for sk in matches:
             key = str(sk.get("slug") or sk.get("skin_key") or sk.get("dress_id"))
@@ -1228,9 +1237,7 @@ def _batch_targets(catalog: dict, only: Optional[str]) -> list[dict]:
     targets = []
     seen: set[str] = set()
     for sk in catalog.get("skins") or []:
-        if sk.get("runtime") != "spine":
-            continue
-        if not sk.get("has_spine_control") or not sk.get("control_id"):
+        if not _is_batch_target(sk):
             continue
         key = str(sk.get("slug") or sk.get("skin_key") or sk.get("dress_id"))
         if key in seen:
@@ -1259,6 +1266,28 @@ def _duplicate_slugs(catalog: dict) -> dict[str, list[str]]:
 
 def _write_state(state_dir: Path, slug: str, state: dict) -> None:
     write_json_atomic(state_dir / f"{slug}.json", state)
+
+
+def _unexpected_batch_failure(target: dict, state_dir: Path, exc: BaseException) -> dict:
+    """Persist an unexpected per-target failure instead of losing the batch."""
+    now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    slug = _skin_slug(target)
+    state = {
+        "slug": slug,
+        "skin_key": target.get("skin_key"),
+        "dress_id": target.get("dress_id"),
+        "display_name": target.get("display_name"),
+        "control_id": target.get("control_id"),
+        "runtime": target.get("runtime"),
+        "status": "failed",
+        "started_at": now,
+        "finished_at": now,
+        "stages": {},
+        "warnings": [],
+        "error": f"unexpected {type(exc).__name__}: {exc}",
+    }
+    _write_state(state_dir, slug, state)
+    return state
 
 
 def _validate_errors(stdout: str) -> list[str]:
@@ -1689,7 +1718,7 @@ def cmd_batch(args: argparse.Namespace) -> int:
                 break
     else:
         with ThreadPoolExecutor(max_workers=workers) as pool:
-            futs = [
+            futs = {
                 pool.submit(
                     _run_batch_target,
                     target,
@@ -1702,11 +1731,15 @@ def cmd_batch(args: argparse.Namespace) -> int:
                     state_dir=state_dir,
                     out_root=out_root,
                     cli_path=cli_path,
-                )
+                ): target
                 for target in targets
-            ]
+            }
             for fut in as_completed(futs):
-                results.append(fut.result())
+                target = futs[fut]
+                try:
+                    results.append(fut.result())
+                except Exception as exc:
+                    results.append(_unexpected_batch_failure(target, state_dir, exc))
     results.sort(key=lambda s: str(s.get("slug")))
     duplicates = _duplicate_slugs(catalog)
     summary = {

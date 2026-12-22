@@ -234,6 +234,19 @@ class CachedProjectTest(unittest.TestCase):
             self.assertEqual(saved["exported"]["textures"], 1)
             self.assertEqual(saved["exported"]["audio"], 1)
 
+            # Rebuilding the same project replaces the whole output tree, so a
+            # file from a previous scene cannot survive as an orphan asset.
+            (out / "assets" / "orphan-from-previous-build.bin").write_bytes(b"stale")
+            project_scene(
+                self._scene(),
+                out,
+                store=None,
+                profile={"template": {}, "canvas": {}},
+                extracted_assets=extracted,
+                extracted_manifest=manifest,
+            )
+            self.assertFalse((out / "assets" / "orphan-from-previous-build.bin").exists())
+
             # --no-audio: cached voice/bgm are not copied and audio_resolved=False
             out2 = root / "out_no_audio"
             result2 = project_scene(

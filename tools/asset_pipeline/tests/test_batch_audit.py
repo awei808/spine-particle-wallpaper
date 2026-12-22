@@ -15,6 +15,7 @@ from tools.asset_pipeline.adapters.we_projector import (
     cropped_file_name,
     declare_synthesized_family,
 )
+from tools.asset_pipeline.cli import _batch_targets, _unexpected_batch_failure
 from tools.asset_pipeline.decode.material import _is_grab_pass, _material_alphe, _material_tint
 from tools.asset_pipeline.decode.particle import _curve_is_zero
 from tools.asset_pipeline.decode.spine_unit import _varint, animation_exists, pick_animation
@@ -199,6 +200,37 @@ class ProjectorAuditTest(unittest.TestCase):
         self.assertEqual(_unresolvable_projections(events, skel, "_marry", "postMarry"), ["'touch1_marry' (game:1)"])
         full = _skel(b"touch1_marry", b"touch2_marry", b"chat2_marry")
         self.assertEqual(_unresolvable_projections(events, full, "_marry", "postMarry"), [])
+
+    def test_batch_targets_filter_only_to_generatable_spine_rows(self):
+        def skin(slug: str, runtime: str, control: int | None, has_control: bool = True) -> dict:
+            return {
+                "slug": slug,
+                "runtime": runtime,
+                "control_id": control,
+                "has_spine_control": has_control,
+            }
+
+        catalog = {
+            "skins": [
+                skin("Live_S1", "live2d", 1),
+                skin("NoControl", "spine", None),
+                skin("Asuna_S9", "spine", 604),
+            ]
+        }
+        self.assertEqual([s["slug"] for s in _batch_targets(catalog, "Live_S1")], [])
+        self.assertEqual([s["slug"] for s in _batch_targets(catalog, None)], ["Asuna_S9"])
+
+    def test_unexpected_batch_failure_is_persisted(self):
+        with tempfile.TemporaryDirectory() as td:
+            state = _unexpected_batch_failure(
+                {"slug": "Asuna_S9", "runtime": "spine", "control_id": 604},
+                Path(td),
+                RuntimeError("boom"),
+            )
+            self.assertEqual(state["status"], "failed")
+            self.assertIn("RuntimeError: boom", state["error"])
+            saved = json.loads((Path(td) / "Asuna_S9.json").read_text(encoding="utf-8"))
+            self.assertEqual(saved["status"], "failed")
 
     def test_duplicate_slugs_are_reported(self):
         from tools.asset_pipeline.cli import _duplicate_slugs

@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import shutil
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -717,7 +719,7 @@ def _normalize_extracted_exported(
     return exported, audio_resolved
 
 
-def project_scene(
+def _project_scene_into(
     scene: dict[str, Any],
     out_dir: Path | str,
     *,
@@ -836,3 +838,71 @@ def project_scene(
         json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
     )
     return result
+
+
+def project_scene(
+    scene: dict[str, Any],
+    out_dir: Path | str,
+    *,
+    store: BundleStore | None = None,
+    profile: dict[str, Any],
+    asset_map_path: Path | str | None = None,
+    ffmpeg_exe: str | None = None,
+    shell_from: Path | str | None = None,
+    resolve_audio: bool = True,
+    repo_root: Path | str | None = None,
+    extracted_assets: Path | str | None = None,
+    extracted_manifest: dict[str, Any] | None = None,
+    festival_manifest: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Build a project in staging and atomically replace the destination.
+
+    Reusing a project directory must not leave assets from an older scene.  The
+    staging directory also keeps a failed rebuild from destroying the last
+    usable project.
+    """
+    final_dir = Path(out_dir)
+    final_dir.parent.mkdir(parents=True, exist_ok=True)
+    staging_dir = final_dir.parent / f".{final_dir.name}.tmp-{uuid.uuid4().hex[:8]}"
+    backup_dir: Path | None = None
+    try:
+        result = _project_scene_into(
+            scene,
+            staging_dir,
+            store=store,
+            profile=profile,
+            asset_map_path=asset_map_path,
+            ffmpeg_exe=ffmpeg_exe,
+            shell_from=shell_from,
+            resolve_audio=resolve_audio,
+            repo_root=repo_root,
+            extracted_assets=extracted_assets,
+            extracted_manifest=extracted_manifest,
+            festival_manifest=festival_manifest,
+        )
+        final_assets = final_dir / "assets"
+        path_map = {
+            "out_dir": str(final_dir),
+            "assets_dir": str(final_assets),
+            "config": str(final_assets / "config.json"),
+            "events": str(final_assets / "events.jsonc"),
+        }
+        manifest_path = staging_dir / "project_manifest.json"
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        manifest.update(path_map)
+        manifest_path.write_text(
+            json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+        )
+        if final_dir.exists():
+            backup_dir = final_dir.parent / f".{final_dir.name}.old-{uuid.uuid4().hex[:8]}"
+            os.replace(final_dir, backup_dir)
+        os.replace(staging_dir, final_dir)
+        if backup_dir is not None:
+            shutil.rmtree(backup_dir, ignore_errors=True)
+        result.update(path_map)
+        return result
+    except Exception:
+        shutil.rmtree(staging_dir, ignore_errors=True)
+        if backup_dir is not None and not final_dir.exists():
+            os.replace(backup_dir, final_dir)
+        raise
