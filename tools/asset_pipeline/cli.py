@@ -1067,6 +1067,31 @@ def _resolve_project_festival(
     return manifest, f"festival voices unavailable for {label} ({reason})"
 
 
+def _resolve_shell_from(
+    args: argparse.Namespace, out_dir: Optional[Path] = None
+) -> Path | str | None:
+    """Resolve the engine shell source for generated projects.
+
+    Precedence:
+      1. explicit ``--shell-from`` (validated by ``verify_shell`` in projector);
+      2. repository ``dist/`` when ``npm run build`` has produced it (always
+         refresh, so a rebuild cannot silently keep a stale project bundle);
+      3. an existing shell in the target project (validated, so a stale copy
+         fails loudly instead of being inherited or silently dropped).
+    """
+    explicit = getattr(args, "shell_from", None)
+    if explicit:
+        return explicit
+    dist = REPO_ROOT / "dist"
+    if (dist / "index.html").is_file() and (dist / "bundle.js").is_file():
+        return dist
+    if out_dir is not None:
+        target = Path(out_dir)
+        if (target / "index.html").is_file() and (target / "bundle.js").is_file():
+            return target
+    return None
+
+
 def cmd_project(args: argparse.Namespace) -> int:
     raw_path = Path(args.raw).expanduser()
     raw_doc = _load_json_file(raw_path, "raw")
@@ -1082,6 +1107,7 @@ def cmd_project(args: argparse.Namespace) -> int:
     if not profile.get("_override_path") and isinstance(raw_doc.get("profile"), dict):
         profile = raw_doc["profile"]
     out = Path(args.out).expanduser() if args.out else (REPO_ROOT / "build" / "wallpapers" / slug)
+    shell_from = _resolve_shell_from(args, out)
     resolve_audio_flag = not bool(getattr(args, "no_audio", False))
     festival_manifest, festival_warning = _resolve_project_festival(
         args, selected, raw_doc, resolve_audio=resolve_audio_flag
@@ -1123,7 +1149,7 @@ def cmd_project(args: argparse.Namespace) -> int:
             profile=profile,
             asset_map_path=None,
             ffmpeg_exe=_ffmpeg_exe(args),
-            shell_from=getattr(args, "shell_from", None),
+            shell_from=shell_from,
             resolve_audio=resolve_audio_flag,
             repo_root=REPO_ROOT,
             extracted_assets=raw_path.parent / ASSETS_DIRNAME,
@@ -1145,7 +1171,7 @@ def cmd_project(args: argparse.Namespace) -> int:
                 profile=profile,
                 asset_map_path=asset_map,
                 ffmpeg_exe=_ffmpeg_exe(args),
-                shell_from=getattr(args, "shell_from", None),
+                shell_from=shell_from,
                 resolve_audio=resolve_audio_flag,
                 repo_root=REPO_ROOT,
                 festival_manifest=festival_manifest,
@@ -1710,8 +1736,9 @@ def _run_batch_target(
         cmd += ["--ffmpeg", ff]
     if getattr(args, "skip_audio", False):
         cmd += ["--no-audio"]
-    if getattr(args, "shell_from", None):
-        cmd += ["--shell-from", str(args.shell_from)]
+    shell_from = _resolve_shell_from(args, out_dir)
+    if shell_from:
+        cmd += ["--shell-from", str(shell_from)]
     if getattr(args, "festival_dir", None):
         cmd += ["--festival-dir", str(args.festival_dir)]
     if getattr(args, "no_festival", False):

@@ -1613,10 +1613,19 @@ function shapeThickness(raw: any): [number, number, number] {
 }
 
 /**
- * Conservative emission-shape half extents in world units (XY) for culling an
- * empty system (no particles yet).  Mirrors each shape's sampling bounds.
+ * Conservative emission-shape half extents in **screen XY world units** for
+ * culling an empty/offscreen system. Mirrors each shape's sampling bounds and
+ * projects local X/Y/Z through the node rotation (`nodeQuat` / `nodeRotZ`),
+ * because a rotated box/cone can extend into the viewport even when its emitter
+ * origin is outside (Akaset_S4 `glow01` 3D-rotated Box x=1000).
  */
-function shapeExtentWorld(sh: any, s: number, u: number): [number, number] {
+function shapeExtentWorld(
+  sh: any,
+  s: number,
+  u: number,
+  nodeQuat?: unknown,
+  nodeRotZ?: unknown
+): [number, number] {
   if (!sh || !sh.enabled) {
     return [0, 0];
   }
@@ -1624,8 +1633,10 @@ function shapeExtentWorld(sh: any, s: number, u: number): [number, number] {
   const t = normShapeType(Number(sh.type) || 0);
   const scX = Math.abs(shapeScale(sh.boxX));
   const scY = Math.abs(shapeScale(sh.boxY));
+  const scZ = Math.abs(shapeScale(sh.boxZ));
   let ex = 0;
   let ey = 0;
+  let ez = 0;
   if (t === 5 || t === 15 || t === 16 || t === 18) {
     ex = 0.5 * scX * su;
     ey = 0.5 * scY * su;
@@ -1641,9 +1652,7 @@ function shapeExtentWorld(sh: any, s: number, u: number): [number, number] {
     ex = r * scX * su;
     ey = r * scY * su;
     if (t === 4 || t === 8) {
-      const len = Math.abs(Number(sh.length) || 0) * su;
-      ex += len;
-      ey += len;
+      ez = Math.abs(Number(sh.length) || 0) * scZ * su;
     }
   }
   ex += Math.abs(Number(sh.offsetX) || 0) * su;
@@ -1652,8 +1661,100 @@ function shapeExtentWorld(sh: any, s: number, u: number): [number, number] {
   if (Number.isFinite(rpa) && rpa > 0) {
     ex += rpa * scX * su;
     ey += rpa * scY * su;
+    ez += rpa * scZ * su;
   }
-  return [ex, ey];
+  const sr = ((Number(sh.rotZ) || 0) * Math.PI) / 180;
+  const csr = Math.abs(Math.cos(sr));
+  const ssr = Math.abs(Math.sin(sr));
+  const ex2 = ex * csr + ey * ssr;
+  const ey2 = ex * ssr + ey * csr;
+  let axx = 1;
+  let axy = 0;
+  let ayx = 0;
+  let ayy = 1;
+  let azx = 0;
+  let azy = 0;
+  const nq = Array.isArray(nodeQuat) ? nodeQuat : null;
+  if (
+    nq &&
+    nq.length >= 4 &&
+    Number.isFinite(Number(nq[0])) &&
+    Number.isFinite(Number(nq[1])) &&
+    Number.isFinite(Number(nq[2])) &&
+    Number.isFinite(Number(nq[3]))
+  ) {
+    let qx = Number(nq[0]),
+      qy = Number(nq[1]),
+      qz = Number(nq[2]),
+      qw = Number(nq[3]);
+    const ql = Math.sqrt(qx * qx + qy * qy + qz * qz + qw * qw);
+    if (ql > 1e-12) {
+      qx /= ql;
+      qy /= ql;
+      qz /= ql;
+      qw /= ql;
+      let v = quatRotate3(qx, qy, qz, qw, 1, 0, 0);
+      axx = v[0];
+      axy = v[1];
+      v = quatRotate3(qx, qy, qz, qw, 0, 1, 0);
+      ayx = v[0];
+      ayy = v[1];
+      v = quatRotate3(qx, qy, qz, qw, 0, 0, 1);
+      azx = v[0];
+      azy = v[1];
+    }
+  } else if (Number.isFinite(Number(nodeRotZ))) {
+    const nr = (Number(nodeRotZ) * Math.PI) / 180;
+    const c = Math.cos(nr);
+    const sn = Math.sin(nr);
+    axx = c;
+    axy = sn;
+    ayx = -sn;
+    ayy = c;
+  }
+  const extX = ex2 * Math.abs(axx) + ey2 * Math.abs(ayx) + ez * Math.abs(azx);
+  const extY = ex2 * Math.abs(axy) + ey2 * Math.abs(ayy) + ez * Math.abs(azy);
+  return [extX, extY];
+}
+
+/** Max absolute value a MinMaxCurve can take (for conservative culling bounds). */
+function curveMaxAbsValue(mm: any): number {
+  if (!mm || typeof mm !== 'object') {
+    return 0;
+  }
+  const mode = Math.floor(Number(mm.mode) || 0);
+  const a = Math.abs(Number(mm.a));
+  const b = Math.abs(Number(mm.b));
+  const aOk = Number.isFinite(a) ? a : 0;
+  const bOk = Number.isFinite(b) ? b : 0;
+  const keysMax = (keys: any): number => {
+    if (!Array.isArray(keys) || !keys.length) {
+      return 1;
+    }
+    let m = 0;
+    for (let i = 0; i < keys.length; i++) {
+      const k = keys[i];
+      if (Array.isArray(k) && k.length > 1) {
+        const v = Math.abs(Number(k[1]));
+        if (Number.isFinite(v) && v > m) {
+          m = v;
+        }
+      }
+    }
+    return m;
+  };
+  switch (mode) {
+    case 0:
+      return aOk;
+    case 1:
+      return aOk * keysMax(mm.keysA);
+    case 2:
+      return Math.max(aOk * keysMax(mm.keysA), bOk * keysMax(mm.keysB));
+    case 3:
+      return Math.max(aOk, bOk);
+    default:
+      return aOk;
+  }
 }
 
 /** Validate a config colour-key array `[[t,[r,g,b]],...]`; null if malformed. */
@@ -2115,6 +2216,12 @@ type Particle = {
    */
   z: number;
   vz: number;
+  /** 本帧渲染用速度（世界单位/秒）：step 中按「实际位移 / pdt」记录，含 VelocityModule
+   *  线性 / radial / orbital、重力与 InheritVelocity 等位置变化；Stretched Billboard
+   *  的朝向与长度按 Unity 2022.3 BakeMesh 实测使用**实际运动速度**（不只出生速度）。 */
+  rvx: number;
+  rvy: number;
+  rvz: number;
 
   /**
    * 本帧**总速度大小**（世界单位/秒）= `|v| = hypot(vx + volX, vy + volY + gvy, vz + volZ)`。
@@ -2785,7 +2892,9 @@ export class ParticleAnimator {
     const ext = shapeExtentWorld(
       meshConfig.shape,
       Number.isFinite(meshConfig.localScale) ? meshConfig.localScale : 1,
-      Number.isFinite(meshConfig.unitScale) ? meshConfig.unitScale : 1
+      Number.isFinite(meshConfig.unitScale) ? meshConfig.unitScale : 1,
+      meshConfig.nodeQuat,
+      meshConfig.nodeRotZ
     );
     this.shapeExtX = ext[0];
     this.shapeExtY = ext[1];
@@ -3222,6 +3331,67 @@ export class ParticleAnimator {
         this.rFlipY = Math.min(1, Math.max(0, uvc.flipV as number));
       }
     }
+
+    /**
+     * 离屏剔除包围盒修正（2026-12-22）：空系统可见性还必须包含**实际渲染尺寸**
+     * （startSize / sizeModule / Mesh 顶点范围 / Stretched 长度），不能只看发射器
+     * 原点与形状范围。Akaset_S4 的 `glow02`（y=853 > 视口上缘）与 16:9 下的
+     * `yu02`（x=-1525 略出左缘）粒子本身足以覆盖屏幕，旧判定在首次发射前就把
+     * 系统冻结（looping ⇒ cullingMode 2 Pause），于是永远不发射、永久消失。
+     */
+    const cullS = Number.isFinite(meshConfig.localScale)
+      ? meshConfig.localScale
+      : 1;
+    const cullU = Number.isFinite(meshConfig.unitScale)
+      ? meshConfig.unitScale
+      : 1;
+    const cullSu = Math.abs(cullS * cullU);
+    const cullSizeK = Number.isFinite(meshConfig.sizeScale)
+      ? (meshConfig.sizeScale as number)
+      : 1;
+    const maxStartX = curveMaxAbsValue(meshConfig.startSize);
+    const maxStartY = meshConfig.size3D
+      ? curveMaxAbsValue(meshConfig.startSizeY)
+      : maxStartX;
+    let sizeMulX = 1;
+    let sizeMulY = 1;
+    const sm = meshConfig.sizeModule;
+    if (sm && sm.enabled) {
+      sizeMulX = Math.max(1, curveMaxAbsValue(sm.curve));
+      sizeMulY =
+        sm.separateAxes === true && sm.y
+          ? Math.max(1, curveMaxAbsValue(sm.y))
+          : sizeMulX;
+    }
+    const diaX = Math.abs(maxStartX * cullSu * cullSizeK * sizeMulX);
+    const diaY = Math.abs(maxStartY * cullSu * cullSizeK * sizeMulY);
+    let partHalfX = diaX * 0.5;
+    let partHalfY = diaY * 0.5;
+    if (this.rMode === 4 && this.rMeshPos) {
+      let mx = 0;
+      let my = 0;
+      const mp = this.rMeshPos;
+      for (let i = 0; i + 1 < mp.length; i += 2) {
+        const vx = Math.abs(mp[i]) * this.rMeshScale;
+        const vy = Math.abs(mp[i + 1]) * this.rMeshScale;
+        if (vx > mx) mx = vx;
+        if (vy > my) my = vy;
+      }
+      partHalfX = Math.max(partHalfX, mx * diaX + Math.abs(this.pvX) * diaX);
+      partHalfY = Math.max(partHalfY, my * diaY + Math.abs(this.pvY) * diaY);
+    } else {
+      let halfX = partHalfX + Math.abs(this.pvX) * diaX;
+      let halfY = partHalfY + Math.abs(this.pvY) * diaY;
+      if (this.rMode === 1) {
+        const len = Math.abs(this.rLenScale) * diaY * 0.5;
+        halfX = Math.max(halfX, len + Math.abs(this.pvX) * diaX);
+        halfY = Math.max(halfY, len + Math.abs(this.pvY) * diaY);
+      }
+      partHalfX = halfX;
+      partHalfY = halfY;
+    }
+    this.shapeExtX += partHalfX;
+    this.shapeExtY += partHalfY;
 
     const max = Math.max(1, Math.floor(meshConfig.maxNumParticles || 1));
 
@@ -4427,6 +4597,10 @@ export class ParticleAnimator {
       /** P2：z 坐标 / z 速度（只有开了 vol.z / force.z / orbitalX,Y 的系统才会非 0） */
       z: 0,
       vz: 0,
+      /** 渲染用速度（spawn 末尾写入；step 每帧按实际位移更新） */
+      rvx: 0,
+      rvy: 0,
+      rvz: 0,
       /** 由 step() 每帧写回（见 Particle.spd）；这里给出生瞬间的初值 */
       spd: 0,
     };
@@ -5369,6 +5543,10 @@ export class ParticleAnimator {
       p.vx += mul * this.ivEvX;
       p.vy += mul * this.ivEvY;
     }
+    /** 出生帧的渲染速度初值 = 当前出生速度（step 随后按实际位移刷新） */
+    p.rvx = p.vx;
+    p.rvy = p.vy;
+    p.rvz = p.vz;
 
     /**
      * ── RotationModule（rotationOverLifetime）──
@@ -6272,6 +6450,10 @@ export class ParticleAnimator {
       p.spd = Math.sqrt(tx * tx + ty * ty + tz * tz);
 
       // 4.3 积分位置：先改速度、再积分（与 Unity 的模块顺序一致）
+      /** 渲染速度基准：本帧全部位置变化（线性速度、radial/orbital、inherit）结束后再算 */
+      const stepX0 = p.x;
+      const stepY0 = p.y;
+      const stepZ0 = p.z;
       p.x += tx * pdt;
       p.y += ty * pdt;
       p.z += tz * pdt;
@@ -6347,6 +6529,18 @@ export class ParticleAnimator {
         );
         p.x += mul * this.ivEvX * pdt;
         p.y += mul * this.ivEvY * pdt;
+      }
+      /**
+       * 渲染用速度 = 本帧实际位移 / 步长（含 VelocityModule 线性 / radial / orbital、
+       * 重力/force 与 InheritVelocity·Current）。Unity 2022.3 实测：Stretched Billboard
+       * 按该速度对齐 U 轴并计算 `|v|·velocityScale`；Colcher_S3 `fx_touch1_hudie`
+       * 的 `startSpeed=0`，运动全部来自 radial/orbital，旧实现只看出生速度会让所有
+       * 蝴蝶退化成同一朝向。`pdt = 0`（冻结/同帧出生无剩余步长）保留上一次值。
+       */
+      if (pdt > 1e-12) {
+        p.rvx = (p.x - stepX0) / pdt;
+        p.rvy = (p.y - stepY0) / pdt;
+        p.rvz = (p.z - stepZ0) / pdt;
       }
 
       /**
@@ -7935,9 +8129,10 @@ export class ParticleAnimator {
          *     `Vvec = -sign(len) · perp · sizeX`（`perp = (-dir.y, dir.x)`）
          * 实测 pivot 的 y 偏移因子是 **2×sizeY**（而 x 是 1×sizeX），不要"想当然"改 1×。
          */
-        const vvy1 = p.vy + p.gvy;
-        const vl1 = Math.hypot(p.vx, vvy1);
-        const ux1 = vl1 > 1e-6 ? p.vx / vl1 : 1;
+        const vvx1 = p.rvx;
+        const vvy1 = p.rvy;
+        const vl1 = Math.hypot(vvx1, vvy1);
+        const ux1 = vl1 > 1e-6 ? vvx1 / vl1 : 1;
         const uy1 = vl1 > 1e-6 ? vvy1 / vl1 : 0;
         const len = vl1 * this.rVelScale + this.rLenScale * sY2;
         const sgn = len < 0 ? -1 : 1;

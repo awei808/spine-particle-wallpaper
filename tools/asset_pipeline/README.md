@@ -145,6 +145,10 @@ work/extracted/<slug>/
   生成工程会写 `engine-manifest.json`，下次作为 `--shell-from` 时优先走 manifest。
   旧的 demo/构建壳请先 `npm run build`，用 `--shell-from dist`（dist 含 `index.html` + `bundle.js`）；
   `dist` 没有 `project.json` / `preview.jpg` 时，重建已有工程会保留目标目录原有的这两个文件。
+  **未传 `--shell-from` 时**：`project` / `batch` 会优先自动使用仓库 `dist/`（存在 `index.html` +
+  `bundle.js` 即可）刷新引擎壳，其次校验并沿用目标工程已有的壳；任何旧壳/缺文件都会报可操作错误，
+  不再静默保留上一次生成留下的旧 `bundle.js`（2026-12-22：`Akaset_S4` 黑屏/ `Colcher_S2` 粒子
+  旧行为即旧壳未刷新）。
 
 ## 环境与依赖
 

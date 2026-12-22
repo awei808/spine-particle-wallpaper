@@ -8,6 +8,7 @@ batch-override rejection and explicit marry-animation projection.
 
 from __future__ import annotations
 
+import argparse
 import contextlib
 import hashlib
 import io
@@ -651,6 +652,38 @@ class ShellVerificationTest(unittest.TestCase):
                     resolve_audio=False,
                 )
             self.assertFalse(bad_out.exists())
+
+
+class ShellResolutionTest(unittest.TestCase):
+    def test_default_shell_prefers_dist_then_existing_then_none(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            dist = root / "dist"
+            dist.mkdir()
+            (dist / "index.html").write_text("x", encoding="utf-8")
+            (dist / "bundle.js").write_text("y", encoding="utf-8")
+            out = root / "out"
+            out.mkdir()
+            (out / "index.html").write_text("x", encoding="utf-8")
+            (out / "bundle.js").write_text("y", encoding="utf-8")
+            ns = argparse.Namespace(shell_from=None)
+            old_root = cli.REPO_ROOT
+            try:
+                cli.REPO_ROOT = root
+                self.assertEqual(cli._resolve_shell_from(ns, out), dist)
+                (dist / "bundle.js").unlink()
+                self.assertEqual(cli._resolve_shell_from(ns, out), out)
+                (out / "bundle.js").unlink()
+                self.assertIsNone(cli._resolve_shell_from(ns, out))
+                explicit = root / "explicit"
+                self.assertEqual(
+                    cli._resolve_shell_from(
+                        argparse.Namespace(shell_from=str(explicit)), out
+                    ),
+                    str(explicit),
+                )
+            finally:
+                cli.REPO_ROOT = old_root
 
 
 class BatchIsolationTest(unittest.TestCase):
