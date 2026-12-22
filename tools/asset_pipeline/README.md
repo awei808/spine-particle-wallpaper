@@ -481,7 +481,9 @@ S9 产物：`build/wallpapers/Asuna_S9/`（含 `assets/`、`project_manifest.jso
   `scalingMode=1/Local` 忽略父级/UI Canvas 缩放，取节点自身 `local_scale × 30` 设计像素——30 是本游戏
   UI Canvas 的 750 设计高 ↔ 25 世界单位换算，Colcher_S2 蝴蝶外发光/闪点与光线路径光圈靠这一项才
   得到 30× 尺寸与速度）；`nodeRotZ` 取节点本地 z 旋转、`nodeQuat` 仅在 x/y 非零时写入、
-  `emitDir` 由 nodeRotZ 导出；`uv.wrap` 在 drift≠0 时 repeat 否则 clamp（匹配 golden）；
+  `emitDir` = 节点本地 +Z 经**完整四元数**旋转后投影到屏幕 XY 并归一化（本地 +Z 落在景深方向时回退旧口径，
+  保持 S6/S8/S9 golden 逐字节兼容；3D 倾斜节点如 Lilyiro_S5 `hudie` 不再用 Euler-Z 近似算错方向）；
+  Shape 关闭/缺省时运行时同样按 `nodeQuat` 投影发射本地 +Z。`uv.wrap` 在 drift≠0 时 repeat 否则 clamp（匹配 golden）；
   `renderMode=4` 的 mesh 原样带 positions/uv0/indices；`renderMode=1` (Stretched) 额外输出
   `velocityScale`/`lengthScale`（缺省会让粒子长度为 0 不可见；仅 Stretched 输出，保持 S6/S8/S9 golden 逐字节兼容）；
   `_UV_t` 漂移仅在 Shader `m_PropInfo.m_Props` 声明 `_UV_t` 时启用；legacy Animation 旋转曲线→`groupRotation`
@@ -497,6 +499,11 @@ S9 产物：`build/wallpapers/Asuna_S9/`（含 `assets/`、`project_manifest.jso
   `ColorModule.enabled=false` 默认仍保留旧 golden 的残留 alphaKeys 近似（`alphaSource: constant`）；
   profile/calibration 打开 `respectColorModuleEnabled: true` 时解码器输出 `alphaSource: disabled`，
   引擎对该标记强制 alpha 恒定（Colcher_S2 楼梯花不再闪；S9/S6/Akaset 既有粒子渲染不变）。
+  **生成的候选 profile（`_profile_source=generated_candidate`）默认按 Unity 语义启用
+  `respectColorModuleEnabled=true`**（未显式写该键时）——关闭的 ColorModule 不得套用残留 alphaKeys
+  （Lilyiro_S4 蜡烛火苗 / Freesia_S5 `lizi` 等不再周期性闪烁）；手工/golden profile 未写该键仍保持
+  旧默认 false，保证已校准工程逐位不变。改动解码器后对已有 `work/extracted/` 需 `--refresh-extracted`
+  （或 `unpack --force`）才会重新生成 `alphaSource` / `emitDir`。
   P2 增加 `particleSchema: extended`（梯度/预乘后斜率/3D/噪声扩展字段）、按节点 `particleSchemaOverrides`、
   `particleRendererStyle`（S8 为 `alignment_only`）、`particleTrailField`、`shapeBoxFieldsAll`、
   `omitNullMaskScene`、`emitTextureScaleX`；actionEffects 粒子统一 `autoplay:false/looping:false`。

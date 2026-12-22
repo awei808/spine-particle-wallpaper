@@ -1652,6 +1652,21 @@ def build_particle_model(
     node_quat = None
     if has_xy_rot:
         node_quat = [round(wq[0], 9), round(wq[1], 9), round(wq[2], 9), round(wq[3], 9)]
+    # `emitDir` is the screen-XY projection of the node's local +Z (Unity's
+    # default emission axis). Project through the full quaternion: an
+    # arbitrary 3D-tilted node (e.g. Lilyiro_S5 `hudie`) can point its local
+    # +Z in a completely different screen direction than the legacy Euler-Z
+    # approximation (`z_deg_of`) gives. Keep the old formula as the fallback
+    # when the projection is degenerate (pure-Z rotations lie in depth and
+    # must keep the golden byte-identical `[0, 1]` / legacy emit axis).
+    z_axis = qrot(wq, (0.0, 0.0, 1.0))
+    z_xy_len = math.hypot(z_axis[0], z_axis[1])
+    if has_xy_rot and z_xy_len > 1e-6:
+        emit_dir = [
+            round(z_axis[0] / z_xy_len, 6),
+            round(z_axis[1] / z_xy_len, 6),
+        ]
+    elif has_xy_rot:
         rad = math.radians(world_zdeg)
         emit_dir = [round(-math.sin(rad), 6), round(math.cos(rad), 6)]
     else:

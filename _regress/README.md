@@ -78,6 +78,7 @@ npx ts-node --transpile-only _regress/<脚本名>.ts [参数...]
 | `130_回归_列表覆盖迁移.ts` | **无**（DOM 桩 + localStorage：settingsStore v1→v2 列表覆盖迁移——`touchPhases`→`phases`、待机旧布尔→`standbyKinds`、列表归一、旧键删除、schema 版本、新族补勾与幂等） | — | — |
 | `131_回归_拉伸板随速度模块朝向.ts` | **无**（Stretched Billboard 按实际运动速度对齐：线性 VelocityModule / radial / orbital 在 startSpeed=0 时也进入 U 轴与拉伸长度；纯 Z nodeQuat 旋转世界方向；零速度保留兜底；Colcher_S3 `fx_touch1_hudie` 动作蝴蝶） | — | — |
 | `132_回归_离屏剔除可见包围盒.ts` | **无**（离屏剔除可见包围盒：大 startSize 贴图 / Mesh 顶点范围 / nodeQuat 旋转后的发射形状都计入；真正远离视口的小系统仍 Pause；Akaset_S4 鱼群/水面波纹消失） | — | — |
+| `133_回归_无形状按四元数发射方向.ts` | **无**（无形状粒子沿本地 +Z 经完整 nodeQuat 旋转发射：Lilyiro_S5 `hudie` 蝴蝶朝右略下横穿画面，而非旧 2D 角度朝右上飞出画外；无 nodeQuat 走 emitDir、纯 Z 四元数保持原样） | — | — |
 
 > ⚠️ **编号先看现状再取号**：`docs/design/PLAN_自定义事件系统_2026-10-18.md` §10 把自定义事件的
 > S1~S9 排在 **83~88**（77 = 触摸热区、82 = 多格式语音均已落地；78~81 留给并行工作线）。
@@ -89,7 +90,7 @@ npx ts-node --transpile-only _regress/<脚本名>.ts [参数...]
 > **115 已于 2026-12-18 落地**（Unity 粒子语义修正：dampen/限速/重力/TwoCurves/锥形方向/`nodeQuat`）。
 > **116 已用**（恢复默认二次确认），**117 已于 2026-12-18 落地**（TODO §1.4 N2 回到壁纸重置播放）。
 > **118~127 已用**（自由取景 / 颜色门控 / raodong / 九宫格 / 粒子 P0~P3 回归）。
-> **128 / 130 / 131 / 132 已于 2026-12-22 落地**（128 骨架共享指针分发 / 130 列表覆盖版本迁移 / 131 Stretched 随速度模块朝向 / 132 离屏剔除可见包围盒；`geometryDirty` 段并入 `94`）。
+> **128 / 130 / 131 / 132 / 133 已于 2026-12-22 落地**（128 骨架共享指针分发 / 130 列表覆盖版本迁移 / 131 Stretched 随速度模块朝向 / 132 离屏剔除可见包围盒 / 133 无形状按 nodeQuat 完整旋转发射；`geometryDirty` 段并入 `94`）。
 > 新脚本落地前先 `ls _regress` 确认下一个可用号（**129** 起）。
 
 例：

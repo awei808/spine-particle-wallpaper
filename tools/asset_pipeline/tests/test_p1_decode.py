@@ -1380,6 +1380,38 @@ class P1ParticleFieldsTest(unittest.TestCase):
         ):
             return build_particle_model(store, raw, [], **kw)
 
+    def test_emit_dir_uses_full_node_quaternion_projection(self):
+        # Lilyiro_S5 hudie: 3D-tilted node quaternion. Local +Z projects to the
+        # screen as right/slightly-down, NOT the legacy Euler-Z up-right axis.
+        q = (-0.056619015, -0.732950091, 0.093374789, -0.671460867)
+        raw = self._raw(ShapeModule={"enabled": False, "type": 8})
+        raw["wq"] = q
+        raw["lq"] = q
+        model = self._build(raw, extended=False)["model"]
+        self.assertAlmostEqual(model["emitDir"][0], 0.976919, places=6)
+        self.assertAlmostEqual(model["emitDir"][1], -0.213612, places=6)
+        self.assertEqual(model["nodeQuat"], list(q))
+
+        # Golden-family quaternion (Rz * Rx(-90): local +Z in screen plane)
+        # keeps its byte-identical legacy emitDir.
+        qq = (-0.688988745, 0.159042597, -0.159042597, 0.688988745)
+        raw2 = self._raw(ShapeModule={"enabled": False, "type": 8})
+        raw2["wq"] = qq
+        raw2["lq"] = qq
+        m2 = self._build(raw2, extended=False)["model"]
+        self.assertEqual(m2["emitDir"], [0.438314, 0.898822])
+
+        # Pure-Z rotation has no XY projection of local +Z: keep legacy [0,1]
+        # and omit nodeQuat for disabled shapes (S6/S8 golden compatibility).
+        half = math.sin(math.radians(-13.0))
+        raw3 = self._raw(ShapeModule={"enabled": False, "type": 8})
+        raw3["wq"] = (0.0, 0.0, half, math.cos(math.radians(-13.0)))
+        raw3["lq"] = raw3["wq"]
+        m3 = self._build(raw3, extended=False)["model"]
+        self.assertEqual(m3["emitDir"], [0.0, 1.0])
+        self.assertNotIn("nodeQuat", m3)
+        self.assertAlmostEqual(m3["nodeRotZ"], -26.0, places=5)
+
     def test_helpers_decode_p1_fields_and_defaults_stay_legacy(self):
         self.assertEqual(
             set(_size_module_cfg({"enabled": False, "separateAxes": True}, False)),

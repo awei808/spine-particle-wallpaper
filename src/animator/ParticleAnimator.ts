@@ -5316,8 +5316,22 @@ export class ParticleAnimator {
       p.vy = Math.sin(dirAngle) * spd;
     } else {
       const spd = spawnValue(c.startSpeed, r, mainT) * s * u * spdMul;
-      p.vx = Math.cos(dirAngle) * spd;
-      p.vy = Math.sin(dirAngle) * spd;
+      /**
+       * Shape disabled / absent: Unity emits along local +Z through the node's
+       * full world rotation. `emitDir` is only the legacy 2D fallback; a
+       * 3D-tilted `nodeQuat` (Lilyiro_S5 `hudie`) must use the quaternion
+       * projection, otherwise the particle flies in the wrong screen direction
+       * (up-right off the top-left corner instead of across the frame).
+       */
+      if (useNq) {
+        const d = dirNq(0, 0, 1);
+        p.vx = d.x * spd;
+        p.vy = d.y * spd;
+        p.vz = d.z * spd;
+      } else {
+        p.vx = Math.cos(dirAngle) * spd;
+        p.vy = Math.sin(dirAngle) * spd;
+      }
     }
 
     /**

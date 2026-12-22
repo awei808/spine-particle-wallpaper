@@ -591,7 +591,14 @@ def build_scene_model(
     respect_color_module_enabled = bool(
         profile.get(
             "respectColorModuleEnabled",
-            calib.get("respectColorModuleEnabled", False),
+            calib.get(
+                "respectColorModuleEnabled",
+                # Unity semantics for newly generated candidates: a disabled
+                # ColorModule must not apply stale serialized alpha keys
+                # (Lilyiro_S4 fire / Freesia_S5 lizi flicker). Manual/golden
+                # profiles keep the legacy false default unless they opt in.
+                profile.get("_profile_source") == "generated_candidate",
+            ),
         )
     )
     # Material colour multiplier (Unity `_TintColor` etc.) -> engine `tint`.

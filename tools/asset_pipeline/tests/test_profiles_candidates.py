@@ -313,6 +313,74 @@ class CandidateProfileTest(unittest.TestCase):
             manual.unlink()
             self.assertEqual(valid(), (True, "ok"))
 
+    def test_candidates_respect_disabled_color_module_while_manual_keeps_legacy(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            profiles, gen = _profile_fixture(root)
+            prof = load_profile(
+                "T_S1", profiles_dir=profiles, generated_profiles_dir=gen, repo_root=root
+            )
+            raw = {
+                "images": [],
+                "spines": [],
+                "particles": [
+                    {"node_name": "p", "path": "Root/p", "order": 1, "dfs": 1}
+                ],
+                "animations": [],
+                "warnings": [],
+            }
+            seen: list[bool] = []
+
+            def fake_build(_store, _raw, *_args, **kwargs):
+                seen.append(bool(kwargs.get("respect_color_module_enabled")))
+                return None
+
+            selected = {
+                "slug": "T_S1",
+                "skin_key": "T_S1",
+                "runtime": "spine",
+                "control_id": None,
+            }
+            with mock.patch(
+                "tools.asset_pipeline.adapters.scene_model.build_particle_model",
+                side_effect=fake_build,
+            ):
+                build_scene_model(
+                    None,  # type: ignore[arg-type]
+                    raw,
+                    selected,
+                    {},
+                    _Repo(),
+                    prof,
+                    base_dir=Path("."),
+                )
+            self.assertEqual(seen, [True])
+            # Manual profiles without an explicit flag keep the legacy false
+            # default so golden-pinned skins stay byte-identical.
+            manual = profiles / "overrides" / "T_S1.json"
+            manual.write_text(
+                json.dumps({"skin": "T_S1", "canvas": {"fitAspect": "width"}}),
+                encoding="utf-8",
+            )
+            prof_manual = load_profile(
+                "T_S1", profiles_dir=profiles, generated_profiles_dir=gen, repo_root=root
+            )
+            seen.clear()
+            with mock.patch(
+                "tools.asset_pipeline.adapters.scene_model.build_particle_model",
+                side_effect=fake_build,
+            ):
+                build_scene_model(
+                    None,  # type: ignore[arg-type]
+                    raw,
+                    selected,
+                    {},
+                    _Repo(),
+                    prof_manual,
+                    base_dir=Path("."),
+                )
+            self.assertEqual(seen, [False])
+
     def test_candidate_scene_config_is_free_framing_without_invented_fov_or_frame_rect(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
