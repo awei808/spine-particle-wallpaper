@@ -323,19 +323,65 @@ def _trail_gradient_fields(grad: Any, prefix: str) -> dict[str, Any]:
     return out
 
 
-def _trail_config(tt: dict[str, Any]) -> dict[str, Any] | None:
+def _curve_max_estimate(mm: Any) -> float:
+    """Upper-bound estimate of a decoded MinMaxCurve (for trail buffer sizing)."""
+    if not isinstance(mm, dict):
+        return 0.0
+    mode = int(mm.get("mode", 0) or 0)
+    a = float(mm.get("a", 0.0) or 0.0)
+    b = float(mm.get("b", 0.0) or 0.0)
+
+    def scaled_max(keys: Any, scale: float) -> float:
+        if not isinstance(keys, list) or not keys:
+            return abs(scale)
+        vals = [
+            abs(scale * float(k[1]))
+            for k in keys
+            if isinstance(k, (list, tuple)) and len(k) >= 2
+        ]
+        return max(vals) if vals else abs(scale)
+
+    if mode == 0:
+        return abs(a)
+    if mode == 1:
+        return scaled_max(mm.get("keysA"), a)
+    if mode == 2:
+        return max(scaled_max(mm.get("keysA"), a), scaled_max(mm.get("keysB"), b))
+    return max(abs(a), abs(b))
+
+
+def _trail_max_points(start_lifetime: Any, trail_lifetime: float) -> int:
+    """Engine ring-buffer capacity for a trail (safety cap, not a Unity field).
+
+    Unity 2022.3 TrailLifetimeProbe (2026-12-23): the effective trail lifetime is
+    ``trail.lifetime × particle startLifetime`` and trail points are recorded once
+    per simulation frame (even during hover/slow motion).  Allocate enough slots
+    for 60 fps over the longest particle lifetime plus a margin; clamp to a
+    bounded safety range so authored data cannot explode vertex buffers.
+    """
+    max_plife = _curve_max_estimate(start_lifetime) if start_lifetime is not None else 1.0
+    if max_plife <= 0:
+        max_plife = 1.0
+    frames = max(0.0, float(trail_lifetime)) * max_plife * 60.0
+    return int(max(64, min(512, math.ceil(frames) + 8)))
+
+
+def _trail_config(
+    tt: dict[str, Any], start_lifetime: Any = None
+) -> dict[str, Any] | None:
     tr = tt.get("TrailModule") or {}
     if not tr.get("enabled", False):
         return None
+    trail_life = float((tr.get("lifetime") or {}).get("scalar", 0.5))
     out: dict[str, Any] = {
         "enabled": True,
-        "lifetime": float((tr.get("lifetime") or {}).get("scalar", 0.5)),
+        "lifetime": trail_life,
         "minVertexDistance": float(tr.get("minVertexDistance", 0.2)),
         "width": _curve(tr.get("widthOverTrail") or {}, 1.0, 1.0, extended=False),
         "textureMode": int(tr.get("textureMode", 0) or 0),
         "colorOverTrailAlpha": _alpha_keys(tr.get("colorOverTrail") or {}, prepend_hold=True),
         "colorOverLifetimeAlpha": _alpha_keys(tr.get("colorOverLifetime") or {}, prepend_hold=True),
-        "maxPoints": 64,
+        "maxPoints": _trail_max_points(start_lifetime, trail_life),
     }
     for src_key, prefix in (
         ("colorOverTrail", "colorOverTrail"),
@@ -1791,7 +1837,7 @@ def build_particle_model(
         model["gravityModifierCurve"] = gravity_curve
     if start_delay_curve is not None:
         model["startDelayCurve"] = start_delay_curve
-    trail_cfg = _trail_config(ps)
+    trail_cfg = _trail_config(ps, model.get("startLifetime"))
     trail_meta_info: dict[str, Any] = {}
     trail_meta_texs: dict[str, Any] = {}
     if trail_cfg is not None and len(mats) > 1:

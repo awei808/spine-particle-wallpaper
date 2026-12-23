@@ -4,8 +4,9 @@
 > 对象：`Lilyiro_S5`（莉莉艾洛·花与剑的交织）背景粒子 `hudie` / `hudie_2` 及子发射器
 > `lizinoise (4)` / `lizinoise (3)`
 > 结论摘要：蝴蝶主体的显示、扇翅、飞行轨迹（含飞到脸前悬停再复飞）、独立拖尾材质与
-> 子发射器路径跟随已修复并通过验证；**拖尾仍偏短（约与蝴蝶本身大小相当），按要求暂停，
-> 尚未定案**。本文记录已完成的修复过程、验证证据，以及拖尾偏短的当前数据和待排查方向。
+> 子发射器路径跟随已修复并通过验证；**拖尾偏短已于后续排查中定位并修复**（见第六节：
+> Unity `TrailModule.lifetime` 实为**粒子寿命倍率**，且轨迹点按每帧位移记点、UV/颜色
+> 按弧长与粒子寿命采样）。本文记录修复过程、验证证据，以及拖尾问题的最终根因与修复。
 
 ## 一、问题现象与演进
 
@@ -254,3 +255,68 @@ Unity 的完整 3D 顺序合成 `nodeQuat`、`startRotation3D` 与 `RotationOver
    尺寸与亮度；对比参考视频中"点状拖尾"与 `hudie` 丝带各自贡献。
 5. 根据以上对照结果决定修 Trail 点生命周期/采样/UV 分配，还是补 `lizinoise` 跟随与
    发射继承参数；补充新的回归脚本后再重新部署 `Lilyiro_S5` 验收。
+
+## 六、后续定位与修复（2026-12-23，已完成）
+
+### 6.1 Unity 2022.3.62f2 追加探针结论
+
+对 Unity 预制体/合成 `ParticleSystem` 增加只读探针（`TrailLifetimeProbe` /
+`TrailCadenceProbe` / `TrailUvProbe` / `TrailColorProbe` / `TrailGeomProbe`，本机
+`<UnityProbe>` 工程，不入库）：
+
+1. **`TrailModule.lifetime` 是粒子 `startLifetime` 的倍率，不是秒**
+   - `plife=12, trail.lifetime=0.1` ⇒ 轨迹保留 **1.2 s**（`TrailLifetimeProbe`: 弧长
+     15.6 = 13×1.2；60fps 时点数约 72+ 并稳定在 74）；
+   - `plife=2 ⇒ 0.2 s`，`plife=0.5 ⇒ 0.05 s`；`startLifetime` 为 `TwoConstants` 时
+     每个粒子按自己抽到的寿命缩放（4/12 两端点分别对应 1.0/3.0 s）；
+   - hudie 实际值：`0.1 × 12 s = 1.2 s`（旧引擎当 0.1 s 用，**整条拖尾短 12 倍**）。
+2. **记点 = 每个模拟步检查位移 ≥ `minVertexDistance`**
+   - `minVertexDistance=0` 时每帧记点（即使悬停/低速，实测速度 1 时 60fps 仍 74 点）；
+   - `minVertexDistance=0.2` 时只在累计位移 ≥0.2 时记点；
+   - 旧实现的 `tstep = max(minDist, speed×life/maxPoints)` 既抽稀高速段、又在悬停段
+     （速度低到每帧位移 < tstep）几乎不记点，是悬停段 `trailPts` 降到 1~2 的直接原因。
+3. **Stretch UV = 累计弧长 / 总弧长**（0=头，1=尾）：变速轨迹实测 `u` 与弧长严格成
+   比例（0.01/0.52 → 0.01923），不是段序号均分。
+4. **`colorOverTrail` 渐变位置 = 同一归一化弧长**（与 textureMode 无关）。
+5. **`colorOverLifetime` = 粒子归一化寿命（`age / startLifetime`），整条丝带所有顶点
+   同一帧用同一个 `t`**（不是逐轨迹点年龄）。`c1/c3/c5` 实测颜色 = 粒子 `pr`。
+6. **`widthOverTrail` 曲线沿归一化弧长求值**（t=0 头宽、t=1 尾宽；hudie 曲线
+   0.5×(1→0.536)），`FX_tuowei02` 材质 ST / `_UV_t` / mask 通道与 GLSL 片段一致
+   （`UVliudong` 取 mask.rgb、`_Texture_ST`/`_mask_ST`/漂移按顶点着色器公式，
+   `_mask_offon=0`/`_UV_t.zw=0` ⇒ mask 不漂移）。
+
+### 6.2 运行时与管线修复
+
+- `src/animator/ParticleAnimator.ts`
+  - `Particle.trailLifeEff = trail.lifetime × 粒子 startLifetime`，逐点淘汰/有效寿命按它；
+    detached 轨迹保存各粒子的 `tl`；
+  - 记点判据改为 `位移 ≥ minVertexDistance×s×u`（`minVertexDistance=0` 时每帧位移非零
+    即记点），移除 `speed×lifetime/maxPoints` 自适应抽稀；
+  - `appendTrailRibbon`：Stretch UV 与 `colorOverTrail` 位置均按归一化弧长；`colorOverLifetime`
+    按粒子 `pr` 整条均匀采样（detached 仍按点龄淡出近似）；`widthOverTrail` mode=1 曲线沿
+    弧长逐顶点求宽度；
+  - `trailWidthFactor()` 新增。
+- `tools/asset_pipeline/decode/particle.py`
+  - `_trail_max_points()`：按 `max(startLifetime) × trail.lifetime × 60fps + 8` 估算
+    `maxPoints`（夹 `[64,512]`）；hudie ⇒ 81，S8 trail01 ⇒ 308；`_trail_config` 接收
+    `startLifetime`。
+- `src/config.type.ts`、`tools/asset_pipeline/README.md`：Trail 字段语义文档同步更新。
+- 本地 `Lilyiro_S5`：重新 `unpack --force` → `project` 生成 `maxPoints: 81` 的 config 与
+  新 `bundle.js`（`build/wallpapers/Lilyiro_S5/`，gitignored）。
+
+### 6.3 验证
+
+- `npm run typecheck`：通过；
+- Python 管线单测：210 项通过（新增 `maxPoints` 倍率估算用例）；
+- `npm test`：构建成功，**65 个 TS 回归脚本全部通过**；`_regress/124` 扩充到 35 项：
+  新增 §7 覆盖寿命倍率（plife=12×0.1 → 1.2s/约 72 点）、低速每帧记点（0.5s → 31 点）、
+  Stretch 弧长比例、`colorOverTrail` 弧长位置、`colorOverLifetime` 粒子归一化均匀采样、
+  `widthOverTrail` 头尾宽度 taper；
+- 实机（Playwright，1700×750）：
+  - 飞行段 `trailPts` 稳定 **74**（旧 7）；悬停段仍 74（旧 1~2）；
+  - 引擎轨迹包围盒 vs Unity `BakeTrailsMesh` 实测（×`unitScale`）逐秒对照：
+    t=2 `716×370` vs `703×367`；t=3 `719×158` vs `717×148`；t=4 `701×250` vs `715×211`；
+    t=5（减速）`444×205` vs `493×188`；t=6（悬停）`72×63` vs `88×60`；
+  - 逐帧截图确认飞行段拖尾丝带恢复到参考观感的长度，悬停段随位移收缩、复飞后重新拉长；
+- 与 Unity 剩余已知近似：detached 轨迹的 `colorOverLifetime` 仍按点龄（无在册 trail 使用
+  `dieWithParticles=false`）；`widthOverTrail` 的 TwoCurves 模式仍不逐粒子混合。

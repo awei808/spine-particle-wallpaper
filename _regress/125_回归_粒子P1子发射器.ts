@@ -147,7 +147,9 @@ function makeBase(name: string, over: any = {}): any {
 function makeTrailRuntime(): any {
   return {
     enabled: true,
-    lifetime: 1,
+    // Unity 实测（2026-12-23）：trail.lifetime 是粒子寿命的倍率。
+    // 子粒子寿命 0.2s ⇒ 倍率 5 对应有效寿命 1.0s（等价旧测试的绝对 1s）。
+    lifetime: 5,
     minVertexDistance: 0.1,
     width: K(2),
     textureMode: 0,

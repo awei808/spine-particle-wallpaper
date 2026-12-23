@@ -254,11 +254,11 @@ console.log('='.repeat(78));
     `n=${g0.n} trailPts=${aBase.getSnapshot().particles[0].trailPts}`
   );
   chk(
-    '旧 Stretch（mode 0）UV = k/m … (k+1)/m（m=5；首段 k=1→0.2→0.4，末段 0.8→1），且不施加材质 ST',
-    near(g0.uv[0], 0.2) &&
+    'Stretch（mode 0）UV = 归一化弧长（0=头、1=尾；4 个等长有效段 → 0→0.25→…→1；重复头段不占弧长），且不施加材质 ST',
+    near(g0.uv[0], 0) &&
       near(g0.uv[1], 0) &&
-      near(g0.uv[4], 0.4) &&
-      near(g0.uv[36], 0.8) &&
+      near(g0.uv[4], 0.25) &&
+      near(g0.uv[36], 0.75) &&
       near(g0.uv[40], 1),
     `uv0=${g0.uv[0]} uv4=${g0.uv[4]} uv36=${g0.uv[36]} uv40=${g0.uv[40]}`
   );
@@ -526,10 +526,13 @@ console.log('='.repeat(78));
     velocity: { enabled: true, x: K(5), y: K(0), speedModifier: 1 },
     emission: { rateOverTime: K(0), bursts: [{ time: 0, count: K(1) }] },
   };
+  // Unity 2022.3 实测：trail.lifetime 是粒子寿命的倍率。粒子寿命 0.3s ⇒
+  // 这里令倍率 = 0.7/0.3，保持 detached 有效寿命 = 0.7s（测试本意）。
+  const DETACHED_MUL = 0.7 / 0.3;
   const cDie = trailCfg(
     {
       dieWithParticles: false,
-      lifetime: 0.7,
+      lifetime: DETACHED_MUL,
       width: K(2),
       colorOverLifetimeAlpha: [
         [0, 1],
@@ -541,7 +544,7 @@ console.log('='.repeat(78));
   const cDefault = trailCfg(
     {
       dieWithParticles: true, // 默认值
-      lifetime: 0.7,
+      lifetime: DETACHED_MUL,
       width: K(2),
       colorOverLifetimeAlpha: [
         [0, 1],
@@ -621,7 +624,7 @@ console.log('='.repeat(78));
     {
       dieWithParticles: false,
       sizeAffectsWidth: true,
-      lifetime: 0.7,
+      lifetime: DETACHED_MUL,
       width: K(2),
     },
     {
@@ -653,7 +656,7 @@ console.log('='.repeat(78));
     {
       dieWithParticles: false,
       inheritParticleColor: true,
-      lifetime: 0.7,
+      lifetime: DETACHED_MUL,
       colorOverLifetimeAlpha: [
         [0, 1],
         [1, 0],
@@ -708,6 +711,222 @@ console.log('='.repeat(78));
       JSON.stringify(aLocal.getSnapshot()) ===
         JSON.stringify(aWorld.getSnapshot()),
     `n=${geom(aLocal).n}`
+  );
+}
+
+/* ── ⑦ Unity 2022.3 实测语义（2026-12-23）── */
+{
+  console.log(
+    '\n[7] Unity Trail 语义：寿命=粒子寿命倍率 / 每帧记点 / 弧长 UV / 宽度曲线'
+  );
+
+  // A. trail.lifetime 是粒子寿命倍率（hudie 0.1×12s=1.2s）
+  const cLife = trailCfg(
+    {
+      lifetime: 0.1,
+      minVertexDistance: 0,
+      maxPoints: 200,
+      width: K(1),
+    },
+    {
+      startLifetime: K(12),
+      velocity: { enabled: true, x: K(10), y: K(0), speedModifier: 1 },
+    }
+  );
+  const aLife = makeAnim(cLife);
+  steps(aLife, 90, 1 / 60); // t=1.5s
+  const gLife = geom(aLife);
+  const ptsLife = aLife.getSnapshot().particles[0].trailPts;
+  chk(
+    'lifetime 倍率：plife=12×0.1 ⇒ 1.2s；t=1.5s 时保留约 72 个逐帧点、丝带跨 1.2s×10=12 单位',
+    ptsLife >= 70 &&
+      ptsLife <= 78 &&
+      gLife.n > 0 &&
+      bounds(aLife).minX > 2.7 &&
+      bounds(aLife).minX < 3.3 &&
+      bounds(aLife).maxX > 14.7 &&
+      bounds(aLife).maxX < 15.1,
+    `pts=${ptsLife} bounds=${JSON.stringify(bounds(aLife))}`
+  );
+
+  // B. 低速/悬停段：minVertexDistance=0 ⇒ 每帧记点，不会饿死
+  const cSlow = trailCfg(
+    { lifetime: 0.1, minVertexDistance: 0, maxPoints: 200, width: K(1) },
+    {
+      startLifetime: K(12),
+      velocity: { enabled: true, x: K(0.5), y: K(0), speedModifier: 1 },
+    }
+  );
+  const aSlow = makeAnim(cSlow);
+  steps(aSlow, 30, 1 / 60); // t=0.5s，位移 0.25
+  const ptsSlow = aSlow.getSnapshot().particles[0].trailPts;
+  chk(
+    '低速段每帧记点：0.5s@60fps 速度 0.5 ⇒ 约 30 点、弧长 0.25（旧实现仅 1~2 点）',
+    ptsSlow >= 28 &&
+      ptsSlow <= 32 &&
+      bounds(aSlow).minX < 0.01 &&
+      Math.abs(bounds(aSlow).maxX - 0.25) < 0.02,
+    `pts=${ptsSlow} bounds=${JSON.stringify(bounds(aSlow))}`
+  );
+
+  // C. 变速轨迹：Stretch UV 与 colorOverTrail 均按「归一化弧长」而非段序号
+  const cArc = trailCfg(
+    {
+      lifetime: 1,
+      minVertexDistance: 0,
+      maxPoints: 200,
+      width: K(1),
+      textureMode: 0,
+      colorOverTrailColorKeys: [
+        [0, [0, 0, 0]],
+        [1, [1, 1, 1]],
+      ],
+      colorOverTrailMode: 1,
+    },
+    {
+      startLifetime: K(1),
+      velocity: {
+        enabled: true,
+        x: {
+          mode: 1,
+          a: 1,
+          b: 1,
+          keysA: [
+            [0, 4],
+            [1, 0.5],
+          ],
+          keysB: [],
+          pre: 2,
+          post: 2,
+        },
+        y: K(0),
+        speedModifier: 1,
+      },
+    }
+  );
+  const aArc = makeAnim(cArc);
+  steps(aArc, 48, 1 / 60); // t=0.8s，速度递减 → 段长不等
+  const gArc = geom(aArc);
+  const segCount = Math.floor(gArc.n / 6);
+  let arcOk = segCount > 10;
+  const ratios: number[] = [];
+  for (let s = 0; s < segCount; s++) {
+    const o = s * 6;
+    const midA = {
+      x: (gArc.pos[o * 3] + gArc.pos[(o + 1) * 3]) / 2,
+      y: (gArc.pos[o * 3 + 1] + gArc.pos[(o + 1) * 3 + 1]) / 2,
+    };
+    const midB = {
+      x: (gArc.pos[(o + 2) * 3] + gArc.pos[(o + 5) * 3]) / 2,
+      y: (gArc.pos[(o + 2) * 3 + 1] + gArc.pos[(o + 5) * 3 + 1]) / 2,
+    };
+    const L = Math.hypot(midB.x - midA.x, midB.y - midA.y);
+    const du = gArc.uv[(o + 2) * 2] - gArc.uv[o * 2];
+    if (L > 1e-6) ratios.push(du / L);
+  }
+  const rMin = Math.min(...ratios);
+  const rMax = Math.max(...ratios);
+  chk(
+    'Stretch UV：du/段长 恒定（纯弧长比例，非段序号均分），头 u=0、尾 u=1',
+    arcOk &&
+      ratios.length > 10 &&
+      rMax / Math.max(rMin, 1e-9) < 1.02 &&
+      near(gArc.uv[0], 0, 0.02) &&
+      near(gArc.uv[(gArc.n - 1) * 2], 1, 0.02),
+    `segs=${segCount} ratio=${rMin.toFixed(5)}..${rMax.toFixed(
+      5
+    )} u0=${gArc.uv[0].toFixed(3)} uEnd=${gArc.uv[(gArc.n - 1) * 2].toFixed(3)}`
+  );
+  let trailColOk = gArc.n > 0;
+  for (let i = 0; i < gArc.n; i++) {
+    if (Math.abs(gArc.sc[i * 4] - gArc.uv[i * 2]) > 0.06) {
+      trailColOk = false;
+      break;
+    }
+  }
+  chk(
+    'colorOverTrail RGB 渐变位置 = 归一化弧长（与 Stretch UV 同步）',
+    trailColOk,
+    `sc0=${gArc.sc[0]?.toFixed(3)} uv0=${gArc.uv[0]?.toFixed(
+      3
+    )} lastR=${gArc.sc[(gArc.n - 1) * 4]?.toFixed(3)}`
+  );
+
+  // D. colorOverLifetime 用「粒子归一化寿命」整条均匀采样（不是逐点年龄）
+  const cLifeGrad = trailCfg(
+    {
+      lifetime: 0.1,
+      minVertexDistance: 0,
+      maxPoints: 200,
+      width: K(1),
+      colorOverLifetimeColorKeys: [
+        [0, [0, 0, 0]],
+        [1, [1, 1, 1]],
+      ],
+      colorOverLifetimeMode: 1,
+    },
+    {
+      startLifetime: K(12),
+      velocity: { enabled: true, x: K(10), y: K(0), speedModifier: 1 },
+    }
+  );
+  const aLifeGrad = makeAnim(cLifeGrad);
+  steps(aLifeGrad, 18, 1 / 60); // t=0.3s；pr=0.025
+  const gLifeGrad = geom(aLifeGrad);
+  let minR = Infinity;
+  let maxR = -Infinity;
+  for (let i = 0; i < gLifeGrad.n; i++) {
+    const r = gLifeGrad.sc[i * 4];
+    if (r < minR) minR = r;
+    if (r > maxR) maxR = r;
+  }
+  chk(
+    'colorOverLifetime：整条丝带所有顶点都按粒子 pr=0.3/12=0.025 采样（逐点年龄差为 0）',
+    gLifeGrad.n > 0 && maxR - minR < 0.002 && near(maxR, 0.3 / 12, 0.003),
+    `r=${minR.toFixed(5)}..${maxR.toFixed(5)} exp=${(0.3 / 12).toFixed(5)}`
+  );
+
+  // E. widthOverTrail 曲线沿归一化弧长求值（头宽 → 尾窄）
+  const cWidth = trailCfg(
+    {
+      lifetime: 0.5,
+      minVertexDistance: 0,
+      maxPoints: 200,
+      width: {
+        mode: 1,
+        a: 1,
+        b: 1,
+        keysA: [
+          [0, 1],
+          [1, 0.5],
+        ],
+        keysB: [],
+        pre: 2,
+        post: 2,
+      },
+    },
+    {
+      startLifetime: K(10),
+      velocity: { enabled: true, x: K(2), y: K(0), speedModifier: 1 },
+    }
+  );
+  const aWidth = makeAnim(cWidth);
+  steps(aWidth, 30, 1 / 60); // t=0.5s，位移 1
+  const gWidth = geom(aWidth);
+  const wSegs = Math.floor(gWidth.n / 6);
+  const widthAt = (s: number): number => {
+    const o = s * 6;
+    return Math.hypot(
+      gWidth.pos[o * 3] - gWidth.pos[(o + 1) * 3],
+      gWidth.pos[o * 3 + 1] - gWidth.pos[(o + 1) * 3 + 1]
+    );
+  };
+  const wHead = widthAt(0);
+  const wTail = widthAt(wSegs - 1);
+  chk(
+    'widthOverTrail 曲线：头宽=1（1×1），尾宽≈0.5（不是整条恒定宽度）',
+    wSegs > 10 && near(wHead, 1, 0.03) && wTail > 0.45 && wTail < 0.65,
+    `segs=${wSegs} head=${wHead.toFixed(3)} tail=${wTail.toFixed(3)}`
   );
 }
 

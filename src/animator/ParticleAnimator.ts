@@ -794,11 +794,7 @@ function curveAt(
       }
       if (pre === INF_PINGPONG) {
         const p = modPos(t - t0, 2 * span);
-        return keysAt(
-          keys,
-          t0 + (p <= span ? p : 2 * span - p),
-          tangents
-        );
+        return keysAt(keys, t0 + (p <= span ? p : 2 * span - p), tangents);
       }
     }
     return first[1];
@@ -812,11 +808,7 @@ function curveAt(
       }
       if (post === INF_PINGPONG) {
         const p = modPos(t - t0, 2 * span);
-        return keysAt(
-          keys,
-          t0 + (p <= span ? p : 2 * span - p),
-          tangents
-        );
+        return keysAt(keys, t0 + (p <= span ? p : 2 * span - p), tangents);
       }
     }
     return last[1];
@@ -2101,8 +2093,21 @@ type Particle = {
   trailHead: number;
   /** 环形缓冲有效点数（0 … `trail.maxPoints`） */
   trailCount: number;
-  /** 实际记点间距（世界单位）—— 由 `speed×lifetime/maxPoints` 与 `minVertexDistance` 取大 */
+  /**
+   * 记点最小间距（世界单位）= `trail.minVertexDistance × localScale × unitScale`。
+   * Unity 实测（2026-12-23）：每个模拟步若「距上次记点位移 ≥ minVertexDistance」
+   * 就记一个点；`minVertexDistance = 0` 时只要位移非零就每帧记点（悬停/低速段也
+   * 不会停记）。旧实现按出生速度反推 `speed×trailLife/maxPoints` 的步长，既会
+   * 抽稀高速段、又会饿死低速段，已废弃。
+   */
   tstep: number;
+  /**
+   * 本粒子丝带的**有效寿命（秒）** = `trail.lifetime × 粒子 startLifetime`。
+   * Unity 2022.3 实测（TrailLifetimeProbe）：`TrailModule.lifetime` 是粒子寿命的
+   * 倍率（hudie 0.1 × 12s = 1.2s；plife=2 时 0.1 → 0.2s；TwoConstants 寿命也按
+   * 各自实际寿命缩放）。旧实现把它当绝对秒数 ⇒ 所有拖尾短 10 倍。
+   */
+  trailLifeEff: number;
   /** 该条丝带的世界**半**宽 */
   thw: number;
   /** 最近一次记点的位置（判距用） */
@@ -2247,6 +2252,8 @@ type DetachedTrail = {
   hx: number;
   hy: number;
   ht: number;
+  /** 该粒子丝带的有效寿命（秒）= trail.lifetime × 粒子寿命（见 Particle.trailLifeEff） */
+  tl: number;
   /** 冻结丝带半宽（已含 sizeAffectsWidth） */
   hw: number;
   /** 冻结基色/alpha（inheritParticleColor=false 时为白色/1） */
@@ -2789,7 +2796,10 @@ export class ParticleAnimator {
 
   /* ── 丝带轨迹（`trail.enabled` 时才用；字段语义见 ParticleMeshConfig.trail）── */
   private trailOn: boolean;
-  /** `trail.lifetime`（秒）：单个轨迹点的存活时长，决定丝带长度 */
+  /**
+   * `trail.lifetime`：Unity TrailModule 的**寿命倍率**（不是绝对秒数）。
+   * 每个轨迹点的存活时长 = 该值 × 粒子自身 `startLifetime`（见 Particle.trailLifeEff）。
+   */
   private trailLife: number;
   /** `trail.minVertexDistance`（prefab 单位，步长下界） */
   private trailMinDist: number;
@@ -4733,6 +4743,7 @@ export class ParticleAnimator {
       trailStepX: 0,
       trailStepY: 0,
       tstep: 0,
+      trailLifeEff: 0,
       thw: 0,
       lx: 0,
       ly: 0,
@@ -5737,35 +5748,21 @@ export class ParticleAnimator {
      */
 
     /**
-     * ── 丝带轨迹初始化 ──
+     * ── 丝带轨迹初始化（Unity 2022.3 实测，2026-12-23）──
      *
-     * 步长按**点数上限反推**：`max(最小步长, 速度×trail寿命 / maxPoints)` ——
-     * 保证一条轨迹记不满上限（`minVertexDistance=0.2` 配 300 prefab/s 本来要 750 个点，
-     * 见 config.type.ts 的 `trail.maxPoints`）。
-     *
-     * 速度取**出生瞬间**的合成速度：本套 trail01 的 `startSpeed = 0`，
-     * 速度**全部**来自 VelocityModule（所以在 `p.vx/vy` 之外还要加上 `vv*0` 那一项）。
+     * ① **有效寿命 = `trail.lifetime × 本粒子寿命`**：`TrailModule.lifetime` 是粒子
+     *    寿命的倍率（`hudie` 0.1 × 12s = 1.2s；plife=2 ⇒ 0.2s；TwoConstants 也按
+     *    各自抽到的寿命缩放）。旧实现当绝对秒数，整条丝带短了 12 倍。
+     * ② **记点只受 `minVertexDistance` 约束**：每个模拟步位移 ≥ 该距离就记一点；
+     *    =0 时只要位移非零每帧都记（悬停/低速段也持续记点，丝带在减速时不会饿死）。
+     *    `maxPoints` 只是环形缓冲容量上限，不再用来反推抽稀步长。
      */
     if (this.trailOn) {
       p.trailStepX = p.x;
       p.trailStepY = p.y;
       const tv = c.trail!;
-      let vvx0 = 0;
-      let vvy0 = 0;
-      if (c.velocity && c.velocity.enabled) {
-        const rv0 = rotVec(
-          lifeMulMix(c.velocity.x, 0, mixFor(p.vmix, MIX_VEL_X)) * s * u,
-          lifeMulMix(c.velocity.y, 0, mixFor(p.vmix, MIX_VEL_Y)) * s * u,
-          p.localRot
-        );
-        vvx0 = rv0.x;
-        vvy0 = rv0.y;
-      }
-      const spd = Math.hypot(p.vx + vvx0, p.vy + vvy0);
-      p.tstep = Math.max(
-        this.trailMinDist * s * u,
-        (spd * this.trailLife) / this.trailMaxPts
-      );
+      p.trailLifeEff = Math.max(1e-4, this.trailLife * life);
+      p.tstep = this.trailMinDist * s * u;
       /** 宽度与 `startSize` **同单位同缩放**（Unity：`sizeAffectsWidth=false` ⇒ 不被粒子尺寸乘） */
       p.thw = (spawnValue(tv.width, r) * s * u) / 2;
       p.lx = p.x;
@@ -5867,6 +5864,10 @@ export class ParticleAnimator {
       hx: p.x,
       hy: p.y,
       ht: t,
+      tl:
+        Number.isFinite(p.trailLifeEff) && p.trailLifeEff > 0
+          ? p.trailLifeEff
+          : this.trailLife,
       // 用最后一帧渲染真值（含 sizeAffectsWidth 的尺寸乘子；0 也是合法宽度，
       // 不能回退到基础 p.thw，否则尺寸曲线归零时 detached 丝带会复活成满宽）
       hw: p.trHw,
@@ -5888,18 +5889,19 @@ export class ParticleAnimator {
     }
   }
 
-  /** 淘汰 detached 轨迹中超过 `trail.lifetime` 的点，并移除已完全过期的轨迹。 */
+  /** 淘汰 detached 轨迹中超过该粒子丝带有效寿命的点，并移除已完全过期的轨迹。 */
   private pruneDetachedTrails(now: number): void {
     if (this.detachedTrails.length === 0) {
       return;
     }
     const list = this.detachedTrails;
     const cap = this.trailMaxPts;
-    const cut = now - this.trailLife;
     let keep = 0;
     let changed = false;
     for (let i = 0; i < list.length; i++) {
       const d = list[i];
+      const dl = Number.isFinite(d.tl) && d.tl > 0 ? d.tl : this.trailLife;
+      const cut = now - dl;
       while (d.count > 0 && d.trail[d.head].t < cut) {
         d.head = (d.head + 1) % cap;
         d.count--;
@@ -6605,11 +6607,7 @@ export class ParticleAnimator {
       /** Speed Modifier（Velocity over Lifetime 的完整曲线）：逐帧倍率乘在本帧速度上；
        *  曲线恢复后粒子按原持久速度继续（与 Unity 实测蝴蝶中段悬停、末段复飞一致）。 */
       const speedMul = this.velSpeedCurve
-        ? lifeMulMix(
-            this.velSpeedCurve,
-            pr,
-            mixFor(p.vmix, MIX_VEL_SPEED_MOD)
-          )
+        ? lifeMulMix(this.velSpeedCurve, pr, mixFor(p.vmix, MIX_VEL_SPEED_MOD))
         : 1;
       if (this.velSpeedCurve && Number.isFinite(speedMul)) {
         tx *= speedMul;
@@ -6709,13 +6707,16 @@ export class ParticleAnimator {
             ry,
             rz,
             vo.orbitalX
-              ? lifeMulMix(vo.orbitalX, pr, mixFor(p.vmix, MIX_ORBITAL_X)) * orbMul
+              ? lifeMulMix(vo.orbitalX, pr, mixFor(p.vmix, MIX_ORBITAL_X)) *
+                  orbMul
               : 0,
             vo.orbitalY
-              ? lifeMulMix(vo.orbitalY, pr, mixFor(p.vmix, MIX_ORBITAL_Y)) * orbMul
+              ? lifeMulMix(vo.orbitalY, pr, mixFor(p.vmix, MIX_ORBITAL_Y)) *
+                  orbMul
               : 0,
             vo.orbitalZ
-              ? lifeMulMix(vo.orbitalZ, pr, mixFor(p.vmix, MIX_ORBITAL_Z)) * orbMul
+              ? lifeMulMix(vo.orbitalZ, pr, mixFor(p.vmix, MIX_ORBITAL_Z)) *
+                  orbMul
               : 0
           );
           rx = w[0];
@@ -6723,7 +6724,15 @@ export class ParticleAnimator {
           rz = w[2];
         }
         if (orbitalLocal) {
-          const w = quatRotate3(this.nqx, this.nqy, this.nqz, this.nqw, rx, ry, rz);
+          const w = quatRotate3(
+            this.nqx,
+            this.nqy,
+            this.nqz,
+            this.nqw,
+            rx,
+            ry,
+            rz
+          );
           rx = w[0];
           ry = w[1];
           rz = w[2];
@@ -6841,9 +6850,10 @@ export class ParticleAnimator {
       /**
        * 4.6 丝带轨迹：在**位置积分之后**记点（记的是粒子真实走过的地方）。
        *
-       * · 记点判据 = 位移 ≥ `tstep`（Unity 的 `minVertexDistance` 语义）；
-       * · 淘汰判据 = 点龄 > `trail.lifetime` —— 这才是"丝带有多长"的决定因素
-       *   （不是粒子的 `startLifetime`：粒子活 8~10s，丝带只有 0.5s）；
+       * · 记点判据 = 本帧位移 ≥ `minVertexDistance`（Unity 实测：每模拟步检查一次；
+       *   `minVertexDistance=0` 时位移非零即记 → 悬停/低速段也持续记点）；
+       * · 淘汰判据 = 点龄 > `p.trailLifeEff`（= `trail.lifetime × 粒子寿命`）。
+       *   这是"丝带有多长"的决定因素（旧实现误当绝对秒数，导致 hudie 短 12 倍）；
        * · 头端**不**记在这里：渲染时取粒子当前坐标（见 `buildGeometry`）。
        */
       if (this.trailOn) {
@@ -6859,7 +6869,8 @@ export class ParticleAnimator {
         const cap = this.trailMaxPts;
         const dx = p.x - p.lx;
         const dy = p.y - p.ly;
-        if (dx * dx + dy * dy >= p.tstep * p.tstep) {
+        const d2 = dx * dx + dy * dy;
+        if (d2 > 1e-12 && d2 >= p.tstep * p.tstep) {
           // 环形缓冲写入：满时覆盖最旧槽（不 unshift/搬移、不每点 new 对象）
           let slot: number;
           if (p.trailCount < cap) {
@@ -6886,7 +6897,7 @@ export class ParticleAnimator {
           p.lx = p.x;
           p.ly = p.y;
         }
-        const cut = this.systemTime - this.trailLife;
+        const cut = this.systemTime - p.trailLifeEff;
         while (p.trailCount > 0 && tp[p.trailHead].t < cut) {
           p.trailHead = (p.trailHead + 1) % cap;
           p.trailCount--;
@@ -7326,15 +7337,49 @@ export class ParticleAnimator {
   /* ── 几何体刷新 ─────────────────────────────────────────────────────── */
 
   /**
-   * P1/P2：写入一条丝带的全部三角形（活粒子与 detached 轨迹共用）。
+   * `widthOverTrail` 沿归一化弧长的宽度系数（Unity TrailGeomProbe：t=0 头 → t=1 尾）。
+   * 仅 mode=1 曲线随位置变化；其余模式每条轨迹为常量（spawnValue 已在出生时采样）。
+   */
+  private trailWidthFactor(s: number): number {
+    const w = this.cfg.trail?.width;
+    if (!w || w.mode !== 1 || !w.keysA || !w.keysA.length) {
+      return 1;
+    }
+    const c0 = curveAt(
+      w.keysA,
+      0,
+      w.pre,
+      w.post,
+      w.headSlope,
+      w.tailSlope,
+      w.tangentsA
+    );
+    if (!Number.isFinite(c0) || Math.abs(c0) < 1e-9) {
+      return 1;
+    }
+    const cs = curveAt(
+      w.keysA,
+      s,
+      w.pre,
+      w.post,
+      w.headSlope,
+      w.tailSlope,
+      w.tangentsA
+    );
+    return Number.isFinite(cs) ? cs / c0 : 1;
+  }
+
+  /**
+   * P1/P2/P6：写入一条丝带的全部三角形（活粒子与 detached 轨迹共用）。
    *
    * 折线 = `[头端点, ...trail 点（新→旧）]`；每段 2 个三角形 / 6 个独立顶点。
-   * `hAge` = 头端点的归一化寿命（活粒子恒 0；detached 头端按移除后经过的时间淡出）。
-   * 颜色/宽度由调用方给出（活粒子取当前帧；detached 取冻结值）；材质 tiling/offset
-   * 在 Tile/DistributePerSegment/RepeatPerSegment/Static 模式消费，旧 textureMode=0
-   * 路径保持逐位不变（不乘 `_Texture_ST`，与旧实现一致）。2026-12-21 P2 起
-   * `colorOverTrail` / `colorOverLifetime` 的 RGB 梯度与 TwoGradients min 侧也在
-   * 此处逐顶点乘进 `aStartCol.a` / `aAlpha`。
+   * Unity 2022.3 实测（2026-12-23 TrailUvProbe / TrailColorProbe / TrailGeomProbe）：
+   *   · `textureMode = 0 (Stretch)`：u = **累计弧长 / 总弧长**（0=头，1=尾）；
+   *   · `colorOverTrail` 渐变位置 = 同一**归一化弧长**（与贴图模式无关）；
+   *   · `colorOverLifetime` 渐变 = **粒子归一化寿命**（整条丝带均匀，不是逐点年龄）；
+   *   · `widthOverTrail` 曲线沿归一化弧长求值（头宽→尾窄）。
+   * `headLifeT`：live 传粒子 `pr = age/life`（整条均匀采样 colorOverLifetime）；
+   * detached 传头端年龄（`uniformLife=false` 时逐点按 `(now-q.t)/tdLife` 淡出）。
    */
   private appendTrailRibbon(
     pos: Float32Array,
@@ -7346,7 +7391,7 @@ export class ParticleAnimator {
     n: number,
     hx: number,
     hy: number,
-    hAge: number,
+    headLifeT: number,
     trail: Array<{ x: number; y: number; t: number; u?: number }>,
     head: number,
     count: number,
@@ -7358,11 +7403,15 @@ export class ParticleAnimator {
     baseA: number,
     rdw: number,
     headU = 0,
-    cmix = 0
+    cmix = 0,
+    tdLife = this.trailLife,
+    uniformLife = true
   ): number {
     const cap = this.trailMaxPts;
     const m = count;
     const mode = this.trailTextureMode;
+    const tLife = tdLife > 1e-9 ? tdLife : this.trailLife;
+    const hLife = Math.max(0, Math.min(1, headLifeT));
     /**
      * 逐粒子 trail 颜色混合系数（TwoGradients/TwoColors）。旧 config 没有
      * ColorKeys/AlphaMin/Mix 时全部走原路径（乘 1、alphaAt 无 min），逐位不变。
@@ -7399,12 +7448,12 @@ export class ParticleAnimator {
     let prevA =
       baseA *
       alphaAt(this.trailTrailA, 0, trailMinA, aMixTrail) *
-      alphaAt(this.trailLifeA, hAge, lifeMinA, aMixLife);
+      alphaAt(this.trailLifeA, hLife, lifeMinA, aMixLife);
     let prevCr = cr;
     let prevCg = cg;
     let prevCb = cb;
     const c0T = trailCol(0);
-    const c0L = lifeCol(hAge);
+    const c0L = lifeCol(hLife);
     prevCr = cr * c0T[0] * c0L[0];
     prevCg = cg * c0T[1] * c0L[1];
     prevCb = cb * c0T[2] * c0L[2];
@@ -7416,6 +7465,28 @@ export class ParticleAnimator {
     const uvOffX = this.trailSep ? 0 : this.texOffX;
     /** Static 模式头端 UV（负累计行程 × 材质 ST） */
     let prevU = headU * uvScaleX + uvOffX;
+    /**
+     * 预扫描总弧长（零长度段跳过规则必须与主循环完全一致）。Stretch UV 与
+     * `colorOverTrail` / `widthOverTrail` 都以 `cumLen / totalLen` 为位置参数。
+     */
+    let totalLen = 0;
+    {
+      let px = hx;
+      let py = hy;
+      for (let k = 0; k < m; k++) {
+        const q = trail[(head + m - 1 - k) % cap];
+        const ddx = q.x - px;
+        const ddy = q.y - py;
+        const LL = Math.hypot(ddx, ddy);
+        if (LL < 1e-6) {
+          continue;
+        }
+        totalLen += LL;
+        px = q.x;
+        py = q.y;
+      }
+    }
+    let cumLen = 0;
     for (let k = 0; k < m; k++) {
       // 逻辑顺序：k = 0 最新 … m−1 最旧（环形缓冲逻辑下标 m−1−k）
       const q = trail[(head + m - 1 - k) % cap];
@@ -7427,18 +7498,17 @@ export class ParticleAnimator {
       }
       dx /= L;
       dy /= L;
-      const nx = -dy * hw;
-      const ny = dx * hw;
-      const tPos = (k + 1) / m;
-      const tAge = Math.min(
-        1,
-        Math.max(0, (this.systemTime - q.t) / this.trailLife)
-      );
+      const sA = totalLen > 1e-9 ? cumLen / totalLen : 0;
+      cumLen += L;
+      const sB = totalLen > 1e-9 ? Math.min(1, cumLen / totalLen) : 0;
+      const tAge = uniformLife
+        ? hLife
+        : Math.max(0, Math.min(1, (this.systemTime - q.t) / tLife));
       const curA =
         baseA *
-        alphaAt(this.trailTrailA, tPos, trailMinA, aMixTrail) *
+        alphaAt(this.trailTrailA, sB, trailMinA, aMixTrail) *
         alphaAt(this.trailLifeA, tAge, lifeMinA, aMixLife);
-      const cT = trailCol(tPos);
+      const cT = trailCol(sB);
       const cL = lifeCol(tAge);
       const curCr = cr * cT[0] * cL[0];
       const curCg = cg * cT[1] * cL[1];
@@ -7465,21 +7535,27 @@ export class ParticleAnimator {
         uB = qU;
         prevU = qU;
       } else if (this.trailStretch) {
-        /** 旧 textureMode=0 Stretch：保持旧实现（按段均分，不乘材质 ST） */
-        uA = k / m;
-        uB = (k + 1) / m;
+        /** Stretch（Unity 枚举 0）：u = 归一化弧长（0=头，1=尾） */
+        uA = sA;
+        uB = sB;
       } else {
         uA = 0;
         uB = 1;
       }
-      const ax = prevX + nx;
-      const ay = prevY + ny;
-      const bx = prevX - nx;
-      const by = prevY - ny;
-      const cx2 = q.x + nx;
-      const cy2 = q.y + ny;
-      const dx2 = q.x - nx;
-      const dy2 = q.y - ny;
+      const hwA = hw * this.trailWidthFactor(sA);
+      const hwB = hw * this.trailWidthFactor(sB);
+      const nxA = -dy * hwA;
+      const nyA = dx * hwA;
+      const nxB = -dy * hwB;
+      const nyB = dx * hwB;
+      const ax = prevX + nxA;
+      const ay = prevY + nyA;
+      const bx = prevX - nxA;
+      const by = prevY - nyA;
+      const cx2 = q.x + nxB;
+      const cy2 = q.y + nyB;
+      const dx2 = q.x - nxB;
+      const dy2 = q.y - nyB;
       writeTrailVert(
         pos,
         uvs,
@@ -8080,10 +8156,10 @@ export class ParticleAnimator {
        * 带宽方向取线段方向的垂线，半宽 = 有效丝带半宽（`sizeAffectsWidth` 时乘粒子尺寸）。
        *
        * alpha 三因子相乘（`inheritParticleColor=true`）：
-       *   粒子自身 alpha × `colorOverTrail`(沿带位置) × `colorOverLifetime`(点龄)。
+       *   粒子自身 alpha × `colorOverTrail`(沿带弧长位置) × `colorOverLifetime`(粒子归一化寿命)。
        * `inheritParticleColor=false` ⇒ 基色/alpha 取白(1,1,1,1)，只剩两条 trail alpha 曲线。
        *
-       * UV：0 Stretch 保留旧口径；1 Tile 按弧长 × 材质 Tiling；2 DistributePerSegment
+       * UV：0 Stretch 按弧长均分；1 Tile 按弧长 × 材质 Tiling；2 DistributePerSegment
        * 按段均分 × 材质 Tiling（见 appendTrailRibbon）。
        */
       if (useTrail) {
@@ -8098,7 +8174,7 @@ export class ParticleAnimator {
           trailDst,
           p.x,
           p.y,
-          0,
+          pr,
           p.trail,
           p.trailHead,
           p.trailCount,
@@ -8110,7 +8186,9 @@ export class ParticleAnimator {
           tBaseA,
           rdWeight,
           -p.trailDist,
-          mixFor(p.vmix, MIX_TRAIL_COLOR)
+          mixFor(p.vmix, MIX_TRAIL_COLOR),
+          p.trailLifeEff,
+          true
         );
         if (trailSep) trailCount = trailEnd - trailRegionBase;
         else n = trailEnd;
@@ -8437,9 +8515,15 @@ export class ParticleAnimator {
             zvz = p.vz;
             vlen = Math.sqrt(zvx * zvx + zvy * zvy + zvz * zvz);
           }
-          let qxx = 1, qxy = 0, qxz = 0;
-          let qyx = 0, qyy = 1, qyz = 0;
-          let qzx = 0, qzy = 0, qzz = 1;
+          let qxx = 1,
+            qxy = 0,
+            qxz = 0;
+          let qyx = 0,
+            qyy = 1,
+            qyz = 0;
+          let qzx = 0,
+            qzy = 0,
+            qzz = 1;
           if (vlen > 1e-9) {
             qzx = zvx / vlen;
             qzy = zvy / vlen;
@@ -8603,10 +8687,8 @@ export class ParticleAnimator {
         if (d.count < 1) {
           continue;
         }
-        const hAge = Math.min(
-          1,
-          Math.max(0, (this.systemTime - d.ht) / this.trailLife)
-        );
+        const dl = Number.isFinite(d.tl) && d.tl > 0 ? d.tl : this.trailLife;
+        const hAge = Math.min(1, Math.max(0, (this.systemTime - d.ht) / dl));
         const trailDstD = trailSep ? trailRegionBase + trailCount : n;
         const trailEndD = this.appendTrailRibbon(
           pos,
@@ -8630,7 +8712,9 @@ export class ParticleAnimator {
           d.baseA,
           d.rdw,
           d.headU,
-          d.cmix
+          d.cmix,
+          dl,
+          false
         );
         if (trailSep) trailCount = trailEndD - trailRegionBase;
         else n = trailEndD;
@@ -8640,13 +8724,33 @@ export class ParticleAnimator {
     if (trailSep) {
       if (trailCount > 0) {
         const dst = n;
-        pos.copyWithin(dst * 3, trailRegionBase * 3, (trailRegionBase + trailCount) * 3);
-        uvs.copyWithin(dst * 2, trailRegionBase * 2, (trailRegionBase + trailCount) * 2);
-        muvs.copyWithin(dst * 2, trailRegionBase * 2, (trailRegionBase + trailCount) * 2);
+        pos.copyWithin(
+          dst * 3,
+          trailRegionBase * 3,
+          (trailRegionBase + trailCount) * 3
+        );
+        uvs.copyWithin(
+          dst * 2,
+          trailRegionBase * 2,
+          (trailRegionBase + trailCount) * 2
+        );
+        muvs.copyWithin(
+          dst * 2,
+          trailRegionBase * 2,
+          (trailRegionBase + trailCount) * 2
+        );
         als.copyWithin(dst, trailRegionBase, trailRegionBase + trailCount);
-        scs.copyWithin(dst * 4, trailRegionBase * 4, (trailRegionBase + trailCount) * 4);
+        scs.copyWithin(
+          dst * 4,
+          trailRegionBase * 4,
+          (trailRegionBase + trailCount) * 4
+        );
         if (rds) {
-          rds.copyWithin(dst * 4, trailRegionBase * 4, (trailRegionBase + trailCount) * 4);
+          rds.copyWithin(
+            dst * 4,
+            trailRegionBase * 4,
+            (trailRegionBase + trailCount) * 4
+          );
         }
         // Trail material ST + `_UV_t` drift (texture UV) and _mask_ST (mask UV):
         // appendTrailRibbon emitted raw base UVs when trailSep is on.
@@ -8656,8 +8760,7 @@ export class ParticleAnimator {
           const i2 = (dst + k) * 2;
           const baseU = uvs[i2];
           const baseV = uvs[i2 + 1];
-          uvs[i2] =
-            (baseU + driftU) * this.trailTexScaleX + this.trailTexOffX;
+          uvs[i2] = (baseU + driftU) * this.trailTexScaleX + this.trailTexOffX;
           uvs[i2 + 1] =
             (baseV + driftV) * this.trailTexScaleY + this.trailTexOffY;
           muvs[i2] = baseU * this.trailMaskScaleX + this.trailMaskOffX;

@@ -340,6 +340,24 @@ class TrailConfigP1Test(unittest.TestCase):
         ):
             self.assertNotIn(key, defaults)
 
+    def test_trail_max_points_scales_with_particle_lifetime_multiplier(self):
+        """Unity 实测：trail 有效寿命 = lifetime × 粒子寿命；60fps 需要足够点数。"""
+        hudie = _trail_config(
+            {"TrailModule": {"enabled": True, "lifetime": {"scalar": 0.1}}},
+            {"mode": 0, "a": 12.0, "b": 7.0, "keysA": [], "keysB": []},
+        )
+        self.assertEqual(hudie["lifetime"], 0.1)
+        self.assertEqual(hudie["maxPoints"], 81)
+        trail01 = _trail_config(
+            {"TrailModule": {"enabled": True, "lifetime": {"scalar": 0.5}}},
+            {"mode": 3, "a": 8.0, "b": 10.0, "keysA": [], "keysB": []},
+        )
+        self.assertEqual(trail01["maxPoints"], 308)
+        # 无 startLifetime 时：0.5s×1s×60=30 → 最小 64
+        self.assertEqual(
+            _trail_config({"TrailModule": {"enabled": True}})["maxPoints"], 64
+        )
+
 
 class CustomDataP1Test(unittest.TestCase):
     def test_vector0_0_only_preserves_legacy_shape(self):

@@ -3687,15 +3687,19 @@ export type ParticleMeshConfig = MeshConfig & {
     /** = `TrailModule.enabled`；为 false 时完全走原来的 quad 分支 */
     enabled: boolean;
     /**
-     * `TrailModule.lifetime`（秒）：**单个轨迹点**能活多久。
-     * ⚠️ 与粒子自身的 `startLifetime`（8~10s）不是一回事 —— 它决定丝带有多长：
-     *   `丝带长度 ≈ 粒子速度 × trail.lifetime`。
+     * `TrailModule.lifetime`：**粒子寿命的倍率**（不是绝对秒数）。
+     * Unity 2022.3.62f2 实测（`TrailLifetimeProbe.cs`，2026-12-23）：
+     * `plife=12、life=0.1 ⇒ 轨迹点存活 1.2s`；`plife=2 ⇒ 0.2s`；`plife=0.5 ⇒ 0.05s`；
+     * `TwoConstants` 粒子按各自抽到的寿命缩放。逐粒子有效寿命 =
+     * `trail.lifetime × 该粒子 startLifetime`（运行时 `Particle.trailLifeEff`）。
+     * 丝带长度 ≈ `粒子速度 × 有效寿命`。
      */
     lifetime: number;
     /**
-     * `TrailModule.minVertexDistance`（prefab 单位）：粒子每走这么远才记一个轨迹点。
-     *
-     * ★ 它只负责**分辨率**，最终点数还会被 `maxPoints` 收敛（见该字段）。
+     * `TrailModule.minVertexDistance`（prefab 单位）：粒子每个模拟步位移达到该值
+     * 才记一个轨迹点。`0`（hudie）⇒ 只要位移非零就**每帧**记点（悬停/低速段同样
+     * 持续记点，不会饿死）；`>0` 时只在每帧位移足够时记点（Unity 实测，不是
+     * `speed×lifetime/maxPoints` 抽稀）。`maxPoints` 只是缓冲容量上限。
      */
     minVertexDistance: number;
     /**
@@ -3705,8 +3709,9 @@ export type ParticleMeshConfig = MeshConfig & {
     width: ParticleMinMax;
     /**
      * `TrailModule.textureMode`（Unity `ParticleSystemTrailTextureMode`，原始序列化值）：
-     *   · 0 = **Stretch**（缺省）—— 贴图沿整条丝带拉一次；本引擎保留旧实现口径
-     *     `u = 段序号 / 总段数`（按段均分，不是按弧长；旧 config 逐位不变）。
+     *   · 0 = **Stretch**（缺省）—— 贴图沿整条丝带铺一次。Unity 2022.3 实测
+     *     （`TrailUvProbe`，2026-12-23）：`u = 累计弧长 / 总弧长`（0=头、1=尾；
+     *     变速轨迹仍严格按弧长分配，重复头段的零长度段不占弧长）。
      *   · 1 = **Tile** —— 沿丝带按距离平铺，重复率受材质 Tiling 控制（官方：
      *     *"Repeat the texture along the trail. To set the tiling rate, use
      *     Material.SetTextureScale."*）。本引擎实现 `u = 累计弧长(世界单位) ×
@@ -3757,8 +3762,10 @@ export type ParticleMeshConfig = MeshConfig & {
      *   · `worldHalfWidth = (widthOverTrail · 该本地尺寸乘子 / 2) × localScale × unitScale`。
      *     例：`width=2, startSize=4, localScale=2, unitScale=3`（无其他倍率）⇒
      *     本地宽 `8` → 世界全宽 `48`（半宽 `24`），而不是 `2·6 × 4·6 = 288`。
-     * ⚠️ 近似：Unity 逐轨迹点/逐帧求值细节未公开，本引擎每帧用整条丝带一个宽度
-     * （与既有 `width` 口径一致）；非等比缩放/Separate Axes 下只取 X 轴尺寸。
+     *   · `widthOverTrail` 曲线按归一化弧长逐顶点求值（Unity `TrailGeomProbe`：
+     *     t=0 头宽 → t=1 尾宽）；mode=1 曲线沿弧长逐段插值，其余模式每条轨迹常量。
+     * ⚠️ 近似：非等比缩放/Separate Axes 下只取 X 轴尺寸；`widthOverTrail` 的
+     *   TwoCurves 模式仍按出生常量（不逐粒子混合）。
      */
     sizeAffectsWidth?: boolean;
     /**
@@ -3789,11 +3796,16 @@ export type ParticleMeshConfig = MeshConfig & {
      */
     worldSpace?: boolean;
     /**
-     * `colorOverTrail` 的 alpha 键 `[[t, a], ...]`，`t` = **沿丝带的位置**（0 = 头部，
-     * 即粒子当前所在处；1 = 尾部）。
+     * `colorOverTrail` 的 alpha 键 `[[t, a], ...]`，`t` = **沿丝带的归一化弧长**
+     * （0 = 头部，即粒子当前所在处；1 = 尾部；与 `textureMode` 无关，Unity
+     * `TrailColorProbe` 实测与 Stretch UV 同步）。
      */
     colorOverTrailAlpha?: number[][];
-    /** `colorOverLifetime` 的 alpha 键，`t` = **轨迹点自身年龄 / lifetime** */
+    /**
+     * `colorOverLifetime` 的 alpha 键，`t` = **粒子归一化寿命 `age / startLifetime`**。
+     * Unity `TrailColorProbe` 实测：整条丝带在同一帧用同一个 `t`（不是逐轨迹点年龄），
+     * 即粒子生命周期末尾整条丝带一起淡出；沿带方向的淡出由 `colorOverTrail` 负责。
+     */
     colorOverLifetimeAlpha?: number[][];
     /**
      * ★ 2026-12-21 P2：Trail `colorOverTrail` / `colorOverLifetime` 是 Unity
@@ -3820,13 +3832,12 @@ export type ParticleMeshConfig = MeshConfig & {
     colorOverLifetimeAlphaMin?: number[][];
     colorOverLifetimeMix?: boolean;
     /**
-     * ★ **工程侧旋钮**（不是 Unity 字段）：每条轨迹的点数上限。
+     * ★ **工程侧旋钮**（不是 Unity 字段）：每条轨迹的点数上限（环形缓冲容量）。
      *
-     * 为什么必须有：`minVertexDistance = 0.2` 配 `300 prefab/s` 的速度 ⇒ 0.5s 寿命内
-     * 需要 **750 个点**，30 颗粒子就是 13.5 万个三角形，纯属浪费（而且 Unity 自己
-     * 也有内部上限）。这里改成**按上限反推步长**：`实际步长 = max(minVertexDistance,
-     * 速度 × lifetime / maxPoints)` —— 保住**丝带长度**（看起来仍是完整的一条），
-     * 只降低点的密度。缺省 64。
+     * Unity 每帧按 `minVertexDistance` 记点（`minDistance=0` 时 60fps 每秒 60 点），
+     * 有效寿命 = `lifetime × 粒子寿命` ⇒ 所需点数 ≈ `粒子寿命 × lifetime × 60`。
+     * 解码器按最长粒子寿命估算并留 8 点余量，夹在 `[64, 512]`；装满后覆盖最旧槽。
+     * （旧实现固定 64 并靠 `speed×lifetime/maxPoints` 抽稀步长，已废弃。）
      */
     maxPoints?: number;
     /**

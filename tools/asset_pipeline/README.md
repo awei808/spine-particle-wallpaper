@@ -495,6 +495,9 @@ S9 产物：`build/wallpapers/Asuna_S9/`（含 `assets/`、`project_manifest.jso
   `maskFileName` / `blend` / `alphe` / `tint` / `textureUvScale` / `textureUvOffset` / `maskUvScale` /
   `maskUvOffset` / `driftX` / `driftY`，并在 meta 写入 `trail_texture` / `trail_mask_texture` 供 projector
   导出 PNG（Lilyiro_S5 `hudie`：`FX_tuowei02.png` + `FX_ZC_Mask001.png`，不再把蝴蝶主贴图误用于丝带）。
+  Trail `maxPoints` 不再固定 64：按 `startLifetime × trail.lifetime × 60fps + 8` 估算并夹在
+  `[64,512]`（Unity 实测 `trail.lifetime` 是粒子寿命倍率、每帧记点；hudie 0.1×12s=1.2s → 81，
+  S8 trail01 0.5×10s=5s → 308）。
   Shape 关闭/缺省时运行时同样按 `nodeQuat` 投影发射本地 +Z。`uv.wrap` 在 drift≠0 时 repeat 否则 clamp（匹配 golden）；
   `renderMode=4` 的 mesh 原样带 positions/uv0/indices；`renderMode=1` (Stretched) 额外输出
   `velocityScale`/`lengthScale`（缺省会让粒子长度为 0 不可见；仅 Stretched 输出，保持 S6/S8/S9 golden 逐字节兼容）；
