@@ -2145,6 +2145,20 @@ const main = async () => {
         ) {
           texNames.push(meshConfig.raodong.textureFileName);
         }
+        if (meshConfig.type === 'particle' && meshConfig.trail) {
+          if (
+            typeof meshConfig.trail.textureFileName === 'string' &&
+            meshConfig.trail.textureFileName
+          ) {
+            texNames.push(meshConfig.trail.textureFileName);
+          }
+          if (
+            typeof meshConfig.trail.maskFileName === 'string' &&
+            meshConfig.trail.maskFileName
+          ) {
+            texNames.push(meshConfig.trail.maskFileName);
+          }
+        }
         for (const texName of texNames) {
           if (!!threeAssetList[texName]) {
             // texture has been loaded, skip
@@ -2234,6 +2248,19 @@ const main = async () => {
           cfg.raodong && cfg.raodong.textureFileName
             ? (threeAssetList[
                 cfg.raodong.textureFileName
+              ] as THREE.Texture | null)
+            : null,
+          // Trail 独立材质槽（`renderer.m_Materials[1]`）：贴图空槽保持旧行为
+          cfg.trail && typeof cfg.trail.textureFileName === 'string'
+            ? (threeAssetList[
+                cfg.trail.textureFileName
+              ] as THREE.Texture | null)
+            : null,
+          cfg.trail &&
+          typeof cfg.trail.maskFileName === 'string' &&
+          cfg.trail.maskFileName
+            ? (threeAssetList[
+                cfg.trail.maskFileName
               ] as THREE.Texture | null)
             : null
         );

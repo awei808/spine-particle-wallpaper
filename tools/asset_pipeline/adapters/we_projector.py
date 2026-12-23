@@ -602,7 +602,13 @@ def export_scene_assets(
     # ---------------- assets: particle textures ---------------------
     for pt in scene.get("particles") or []:
         meta = pt.get("meta") or {}
-        for key in ("main_texture", "mask_texture", "raodong_texture"):
+        for key in (
+            "main_texture",
+            "mask_texture",
+            "raodong_texture",
+            "trail_texture",
+            "trail_mask_texture",
+        ):
             tex = meta.get(key)
             if not tex:
                 continue

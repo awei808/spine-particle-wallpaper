@@ -709,6 +709,53 @@ def _texture_st_fields(tex: dict[str, Any] | None, prefix: str) -> dict[str, Any
     return out
 
 
+def _trail_material_fields(
+    mat: dict[str, Any], uv_drift_from_material: bool
+) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
+    """Decode the renderer's second material slot (Unity trail material).
+
+    Unity stores the trail material as ``ParticleSystemRenderer.m_Materials[1]``
+    when a Mesh/Trail system uses a different texture/shader for its ribbon
+    (e.g. Lilyiro_S5 ``hudie`` uses ``FX_cf_hudie05_a`` for the wing mesh and
+    ``FX_by_trail09_a`` for the trail ribbon).  The old decoder only read
+    ``m_Materials[0]`` and drew the trail with the butterfly texture, making the
+    trail look like a second wing copy instead of a soft streak.
+    """
+    main_tex = mat.get("main_tex")
+    mask_tex = mat.get("mask_tex")
+    if not isinstance(main_tex, dict) or not main_tex.get("name"):
+        return {}, {}, {}
+    out: dict[str, Any] = {
+        "textureFileName": str(main_tex["name"]) + ".png",
+        "blend": "add" if mat.get("additive") else "normal",
+    }
+    if mask_tex and mask_tex.get("name"):
+        out["maskFileName"] = str(mask_tex["name"]) + ".png"
+    alphe = float(mat.get("alphe", 1.0) or 1.0)
+    if abs(alphe - 1.0) > 1e-9:
+        out["alphe"] = round(alphe, 6)
+    if mat.get("tint"):
+        out["tint"] = list(mat["tint"])
+    out.update(_texture_st_fields(main_tex, "texture"))
+    out.update(_texture_st_fields(mask_tex, "mask"))
+    if material_uv_drift_enabled(uv_drift_from_material, mat):
+        dx = float(mat.get("drift_x", 0.0) or 0.0)
+        dy = float(mat.get("drift_y", 0.0) or 0.0)
+        if abs(dx) > 1e-9:
+            out["driftX"] = round(dx, 6)
+        if abs(dy) > 1e-9:
+            out["driftY"] = round(dy, 6)
+    meta_texs: dict[str, Any] = {"trail_texture": main_tex}
+    if isinstance(mask_tex, dict):
+        meta_texs["trail_mask_texture"] = mask_tex
+    return out, meta_texs, {
+        "trail_material_name": mat.get("name"),
+        "trail_material_bundle": mat.get("bundle"),
+        "trail_material_pid": mat.get("pid"),
+        "trail_shader_name": (mat.get("shader") or {}).get("name"),
+    }
+
+
 def _parse_mesh(
     store: BundleStore,
     source_bundle: str,
@@ -1444,12 +1491,21 @@ def build_particle_model(
             else "clamp"
         ),
     }
+    sm_raw = vel_m.get("speedModifier") or {}
     vel_cfg = {
         "enabled": bool(vel_m.get("enabled", False)),
         "x": _curve(vel_m.get("x") or {}, 0.0, 0.0, extended=extended),
         "y": _curve(vel_m.get("y") or {}, 0.0, 0.0, extended=extended),
-        "speedModifier": float((vel_m.get("speedModifier") or {}).get("scalar", 1.0)),
+        "speedModifier": float((sm_raw or {}).get("scalar", 1.0)),
     }
+    if isinstance(sm_raw, dict):
+        sm_state = int(sm_raw.get("minMaxState", 0) or 0)
+        sm_keys = (sm_raw.get("maxCurve") or {}).get("m_Curve") or []
+        sm_min_keys = (sm_raw.get("minCurve") or {}).get("m_Curve") or []
+        if sm_state != 0 or sm_keys or sm_min_keys:
+            vel_cfg["speedModifierCurve"] = _curve(
+                sm_raw, 1.0, 1.0, extended=extended
+            )
     unsupported: list[str] = []
     if vel_cfg["enabled"]:
         # z / world space / orbital / radial were decoded nowhere before, although
@@ -1736,6 +1792,38 @@ def build_particle_model(
     if start_delay_curve is not None:
         model["startDelayCurve"] = start_delay_curve
     trail_cfg = _trail_config(ps)
+    trail_meta_info: dict[str, Any] = {}
+    trail_meta_texs: dict[str, Any] = {}
+    if trail_cfg is not None and len(mats) > 1:
+        tm0 = mats[1]
+        tkey = f"{source_bundle}:{tm0.get('fid')}:{tm0.get('pid')}:{int(bool(material_tint))}"
+        if material_cache is not None and tkey in material_cache:
+            trail_mat = material_cache[tkey]
+        else:
+            trail_mat = describe_material(
+                store,
+                source_bundle,
+                source_env,
+                {"m_FileID": tm0.get("fid", 0), "m_PathID": tm0.get("pid", 0)},
+                candidates,
+                material_tint=material_tint,
+            )
+            if material_cache is not None:
+                material_cache[tkey] = trail_mat
+        if trail_mat is not None and trail_mat.get("main_tex"):
+            tfields, trail_meta_texs, trail_meta_info = _trail_material_fields(
+                trail_mat, uv_drift_from_material
+            )
+            if tfields:
+                trail_cfg.update(tfields)
+            else:
+                trail_meta_texs = {}
+        else:
+            _warn(
+                warnings,
+                f"particle {node_label}: trail material has no resolvable colour texture; "
+                "trail keeps using the main material",
+            )
     if trail_cfg is not None or extended or emit_trail_field:
         # TrailModule on ⇒ emit for every schema (the engine renders ribbons from
         # this block alone); previously legacy skins dropped trails silently.
@@ -1795,6 +1883,8 @@ def build_particle_model(
         "path": raw.get("path", ""),
         "unsupported": unsupported,
     }
+    meta.update(trail_meta_texs)
+    meta.update(trail_meta_info)
     if raw.get("ps_pid") is not None:
         meta["ps_pid"] = raw.get("ps_pid")
     if sub_targets:

@@ -49,6 +49,7 @@ from tools.asset_pipeline.decode.particle import (
     _start_rotation_3d_fields,
     _texture_st_fields,
     _trail_config,
+    _trail_material_fields,
     build_particle_model,
     describe_particle_renderer,
     material_uv_drift_enabled,
@@ -1687,6 +1688,101 @@ class P1ParticleFieldsTest(unittest.TestCase):
         self.assertTrue(items[3]["model"]["subOnly"])
         self.assertNotIn("subEmitters", po["model"])
         self.assertTrue(any("cannot be mapped to a mesh" in w for w in warn))
+
+
+    def test_speed_modifier_curve_decoded_and_scalar_legacy_preserved(self):
+        raw = self._raw()
+        raw["ps"]["VelocityModule"] = {
+            "enabled": True,
+            "speedModifier": {
+                "minMaxState": 1,
+                "scalar": 1.0,
+                "maxCurve": {
+                    "m_Curve": [
+                        {"time": 0.0, "value": 1.0, "inSlope": 0.0, "outSlope": 0.0,
+                         "weightedMode": 0, "inWeight": 0.33333334, "outWeight": 0.33333334},
+                        {"time": 0.436745, "value": 0.015925, "inSlope": -7.1, "outSlope": 0.0,
+                         "weightedMode": 0, "inWeight": 0.2796, "outWeight": 0.33333334},
+                        {"time": 0.955645, "value": 1.0, "inSlope": 3.75, "outSlope": 3.75,
+                         "weightedMode": 0, "inWeight": 0.909, "outWeight": 0.0},
+                    ],
+                    "m_PreInfinity": 2,
+                    "m_PostInfinity": 2,
+                },
+                "minCurve": {"m_Curve": []},
+            },
+        }
+        model = self._build(raw, extended=True)["model"]
+        self.assertEqual(model["velocity"]["speedModifier"], 1.0)
+        sm = model["velocity"]["speedModifierCurve"]
+        self.assertEqual(sm["mode"], 1)
+        self.assertEqual(sm["a"], 1.0)
+        self.assertEqual((sm["pre"], sm["post"]), (2, 2))
+        self.assertEqual([k[0] for k in sm["keysA"]], [0.0, 0.436745, 0.955645])
+        self.assertAlmostEqual(sm["keysA"][1][1], 0.015925, places=6)
+
+        # Legacy scalar/constant speedModifier: no new field, scalar preserved.
+        raw2 = self._raw()
+        raw2["ps"]["VelocityModule"] = {
+            "enabled": True,
+            "speedModifier": {"minMaxState": 0, "scalar": 0.8},
+        }
+        m2 = self._build(raw2, extended=False)["model"]
+        self.assertEqual(m2["velocity"]["speedModifier"], 0.8)
+        self.assertNotIn("speedModifierCurve", m2["velocity"])
+
+    def test_trail_material_fields_and_second_material_decode(self):
+        mat = {
+            "name": "trailMat",
+            "main_tex": {"name": "FX_tuowei02", "scale": [0.3, 1.0], "offset": [0.0, 0.0]},
+            "mask_tex": {"name": "FX_ZC_Mask001", "scale": [1.0, 1.0], "offset": [0.1, 0.0]},
+            "additive": True,
+            "alphe": 1.0,
+            "drift_x": -0.4,
+            "drift_y": 0.0,
+            "uv_t_declared": True,
+            "tint": None,
+        }
+        fields, meta_tex, meta_info = _trail_material_fields(mat, True)
+        self.assertEqual(fields["textureFileName"], "FX_tuowei02.png")
+        self.assertEqual(fields["maskFileName"], "FX_ZC_Mask001.png")
+        self.assertEqual(fields["blend"], "add")
+        self.assertEqual(fields["textureUvScale"], [0.3, 1.0])
+        self.assertEqual(fields["maskUvOffset"], [0.1, 0.0])
+        self.assertEqual(fields["driftX"], -0.4)
+        self.assertEqual(meta_tex["trail_texture"]["name"], "FX_tuowei02")
+        self.assertEqual(meta_tex["trail_mask_texture"]["name"], "FX_ZC_Mask001")
+        self.assertEqual(meta_info["trail_material_name"], "trailMat")
+
+        main_mat = {
+            "name": "main",
+            "main_tex": {"name": "FX_cf_hudie03"},
+            "mask_tex": None,
+            "additive": True,
+            "alphe": 1.0,
+            "drift_x": 0.0,
+            "drift_y": 0.0,
+            "uv_t_declared": False,
+        }
+        raw = self._raw(TrailModule={"enabled": True})
+        raw["materials"] = [{"fid": 0, "pid": 1}, {"fid": 0, "pid": 2}]
+        store = mock.Mock()
+        store.get.return_value = object()
+        with mock.patch(
+            "tools.asset_pipeline.decode.particle.describe_material",
+            side_effect=[main_mat, mat],
+        ) as dm:
+            built = build_particle_model(
+                store, raw, [], extended=False, uv_drift_from_material=True
+            )
+        self.assertEqual(dm.call_count, 2)
+        tr = built["model"]["trail"]
+        self.assertEqual(tr["textureFileName"], "FX_tuowei02.png")
+        self.assertEqual(tr["maskFileName"], "FX_ZC_Mask001.png")
+        self.assertEqual(tr["textureUvScale"], [0.3, 1.0])
+        self.assertEqual(tr["driftX"], -0.4)
+        self.assertEqual(built["meta"]["trail_texture"]["name"], "FX_tuowei02")
+        self.assertEqual(built["meta"]["trail_mask_texture"]["name"], "FX_ZC_Mask001")
 
 
 if __name__ == "__main__":

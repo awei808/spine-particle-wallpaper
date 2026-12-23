@@ -2743,7 +2743,20 @@ export type ParticleMeshConfig = MeshConfig & {
     enabled: boolean;
     x: ParticleMinMax;
     y: ParticleMinMax;
+    /**
+     * `VelocityModule.speedModifier` 的旧标量口径（常量 `scalar`）。
+     * 运行期仅在未提供 `speedModifierCurve` 时沿用旧行为（出生速度乘子）；
+     * 提供了曲线时改由 `speedModifierCurve` 逐帧按归一化寿命求值。
+     */
     speedModifier: number;
+    /**
+     * `VelocityModule.speedModifier` 的完整 MinMaxCurve（官方 *"Applies a multiplier
+     * to the speed of particles, along/around their current direction of travel."*）。
+     * 缺省/常量 ⇒ 旧 config 保持 `speedModifier` 标量出生乘子逐位不变；曲线
+     * （如 Lilyiro_S5 `hudie`：飞行中段降到 0.0159 让蝴蝶在脸前悬停，末段恢复 1）
+     * 每帧按 `age/life` 求值，乘到本帧速度/轨道/径向位移上，返回时恢复原速度。
+     */
+    speedModifierCurve?: ParticleMinMax;
     /**
      * z 轴线性速度（prefab 单位/秒）。
      *
@@ -3816,6 +3829,25 @@ export type ParticleMeshConfig = MeshConfig & {
      * 只降低点的密度。缺省 64。
      */
     maxPoints?: number;
+    /**
+     * ★ Trail 独立材质槽（Unity `ParticleSystemRenderer.m_Materials[1]`）：
+     * 存在 `textureFileName` 时丝带改用自己的 texture/mask/shader 属性，主图元与
+     * 丝带在运行时按 material group 分开绘制。字段由解码器从第二材质解码；旧 config
+     * 没有这些字段 ⇒ 丝带继续复用主材质贴图，逐位不变。
+     */
+    textureFileName?: string;
+    maskFileName?: string | null;
+    blend?: 'add' | 'normal';
+    alphe?: number;
+    tint?: [number, number, number, number];
+    /** Trail 材质 `_Texture_ST` / `_mask_ST` */
+    textureUvScale?: [number, number];
+    textureUvOffset?: [number, number];
+    maskUvScale?: [number, number];
+    maskUvOffset?: [number, number];
+    /** Trail 材质 `_UV_t`（UV/秒；`UVliudong` 系 shader 的贴图流动） */
+    driftX?: number;
+    driftY?: number;
   } | null;
 
   /* ═══════════════════════════════════════════════════════════════════════════

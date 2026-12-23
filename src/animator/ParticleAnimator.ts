@@ -52,7 +52,9 @@
  *     不能宣称"与游戏逐值一致"。
  *  c. `in_TEXCOORD1 ≡ Custom1.xy` 是**逻辑锁定、非直读**（见 config.type.ts 的
  *     `customData` 注释）。唯一可判定实验 = 扫过行程 0.6 UV / 1.5 s、方向从左到右。
- *  d. `speedModifier` 按官方措辞"倍率乘在粒子速度上"实现为**初始速度的乘子**。
+ *  d. `speedModifier` 已按官方 MinMaxCurve 解码（`speedModifierCurve`）：逐帧按归一化寿命
+ *     求值并乘到本帧线性速度 / orbital / radial 位移上（Lilyiro_S5 蝴蝶中段悬停、末段复飞）；
+ *     无曲线字段的旧 config 仍走原 scalar 出生速度乘子，逐位不变。
  *
  * ── 着色（对齐 `UVliudong` / `UVliudong_Blended` 的编译后 GLSL）──────────────
  * 游戏有两支 shader，8 个系统按**材质实际绑定**分两组（按 pathID 反查，非按名字）：
@@ -124,6 +126,8 @@ type SubEmitterSlot = {
   active: boolean;
   /** 子实例刚触发时只推进到当前帧末的剩余时间。 */
   pendingDt: number | null;
+  /** 触发本槽的父粒子：Unity 子发射器跟随父粒子位置（World 子粒子在路径上留下拖尾）。 */
+  parent: Particle | null;
 };
 
 type SubEmitterPool = {
@@ -1233,6 +1237,8 @@ const MIX_ROT_X = 29;
 const MIX_ROT_Y = 30;
 /** P2: per-trail TwoGradients / TwoColors mix factor (does not consume rng) */
 const MIX_TRAIL_COLOR = 31;
+/** VelocityModule.speedModifier 的 TwoCurves/TwoConstants 逐粒子系数 */
+const MIX_VEL_SPEED_MOD = 32;
 
 /** 由 `p.vmix`（salt=0 原样返回）派生的逐属性独立随机系数，返回 `[0,1)` */
 function mixFor(vmix: number, salt: number): number {
@@ -2210,6 +2216,12 @@ type Particle = {
   rvx: number;
   rvy: number;
   rvz: number;
+  /** Mesh + RenderAlignment=Velocity：按 Unity Euler 顺序累计的三轴初始/瞬时角度（弧度）。
+   *  `startRotation3D` 的 X/Y/Z 为初值，`rotationOverLifetime.separateAxes` 的 X/Y
+   *  以及 Z 曲线逐帧积分；对齐速度时 R_world = LookRotation(velocity, up) * Ry*Rx*Rz。 */
+  eulerX: number;
+  eulerY: number;
+  eulerZ: number;
 
   /**
    * 本帧**总速度大小**（世界单位/秒）= `|v| = hypot(vx + volX, vy + volY + gvy, vz + volZ)`。
@@ -2407,6 +2419,8 @@ export class ParticleAnimator {
   private volZOn = false;
   /** `VelocityModule` 的 x/y 是否按**世界**空间给（false = Local，缺省 = 现状） */
   private volWorld = false;
+  /** full velocityOverLifetime.speedModifier curve (if declared; legacy scalar path stays) */
+  private velSpeedCurve: ParticleMinMax | null = null;
   /** 轨道旋转（绕 X/Y/Z 的角速度）是否启用 */
   private orbOn = false;
   /** 径向速度是否启用 */
@@ -2805,6 +2819,23 @@ export class ParticleAnimator {
   private trailLifeAlphaMin: number[][] | null = null;
   private trailLifeMode = 1;
   private trailLifeMix = false;
+  /** Trail material slot 2 (`renderer.m_Materials[1]`): separate ribbon texture/shader. */
+  private trailSep = false;
+  private trailBlendAdd = false;
+  private trailAlphe = 1;
+  private trailTint: [number, number, number, number] = [1, 1, 1, 1];
+  private trailTexScaleX = 1;
+  private trailTexScaleY = 1;
+  private trailTexOffX = 0;
+  private trailTexOffY = 0;
+  private trailMaskScaleX = 1;
+  private trailMaskScaleY = 1;
+  private trailMaskOffX = 0;
+  private trailMaskOffY = 0;
+  private trailDriftX = 0;
+  private trailDriftY = 0;
+  /** Vertex-buffer offset where the trail region starts when trailSep (materials split). */
+  private trailRegionBase = 0;
   /** `dieWithParticles=false` 的 detached 轨迹（有上限，防固定顶点缓冲溢出） */
   private detachedTrails: DetachedTrail[] = [];
   private maxDetached = 0;
@@ -2832,7 +2863,9 @@ export class ParticleAnimator {
     maskTexture?: THREE.Texture | null,
     cabinMode?: 'gravity' | 'game',
     spriteTiltDeg?: number,
-    raodongTexture?: THREE.Texture | null
+    raodongTexture?: THREE.Texture | null,
+    trailTexture?: THREE.Texture | null,
+    trailMaskTexture?: THREE.Texture | null
   ) {
     if (!texture) {
       throw 'particle texture does not fully loaded';
@@ -3019,6 +3052,10 @@ export class ParticleAnimator {
     const velOn = !!(vel && vel.enabled);
     this.volZOn = velOn && !!vel!.z;
     this.volWorld = velOn && vel!.space === 1;
+    this.velSpeedCurve =
+      velOn && vel && (vel as any).speedModifierCurve
+        ? p1Curve((vel as any).speedModifierCurve)
+        : null;
     const orbX = velOn ? vel!.orbitalX : undefined;
     const orbY = velOn ? vel!.orbitalY : undefined;
     const orbZ = velOn ? vel!.orbitalZ : undefined;
@@ -3445,6 +3482,44 @@ export class ParticleAnimator {
         ? Math.floor(Number(tAny.colorOverLifetimeMode))
         : 1;
       this.trailLifeMix = tAny.colorOverLifetimeMix === true;
+      if (typeof tAny.textureFileName === 'string' && tAny.textureFileName) {
+        this.trailSep = true;
+        this.trailBlendAdd = tAny.blend === 'add';
+        const ta = Number(tAny.alphe);
+        if (Number.isFinite(ta) && ta >= 0) this.trailAlphe = ta;
+        if (Array.isArray(tAny.tint) && tAny.tint.length >= 4) {
+          for (let i = 0; i < 4; i++) {
+            const tv = Number(tAny.tint[i]);
+            if (Number.isFinite(tv) && tv >= 0) this.trailTint[i] = tv;
+          }
+        }
+        const readPair = (
+          key: string,
+          defA: number,
+          defB: number
+        ): [number, number] => {
+          const arr = tAny[key];
+          const a = Array.isArray(arr) ? Number(arr[0]) : NaN;
+          const b = Array.isArray(arr) && arr.length > 1 ? Number(arr[1]) : NaN;
+          return [Number.isFinite(a) ? a : defA, Number.isFinite(b) ? b : defB];
+        };
+        const ts = readPair('textureUvScale', 1, 1);
+        const to = readPair('textureUvOffset', 0, 0);
+        const ms = readPair('maskUvScale', 1, 1);
+        const mo = readPair('maskUvOffset', 0, 0);
+        this.trailTexScaleX = ts[0];
+        this.trailTexScaleY = ts[1];
+        this.trailTexOffX = to[0];
+        this.trailTexOffY = to[1];
+        this.trailMaskScaleX = ms[0];
+        this.trailMaskScaleY = ms[1];
+        this.trailMaskOffX = mo[0];
+        this.trailMaskOffY = mo[1];
+        const dx = Number(tAny.driftX);
+        const dy = Number(tAny.driftY);
+        if (Number.isFinite(dx)) this.trailDriftX = dx;
+        if (Number.isFinite(dy)) this.trailDriftY = dy;
+      }
     }
     /**
      * `dieWithParticles=false`：detached 轨迹与活粒子共用同一顶点缓冲 ⇒ 按上限
@@ -3473,6 +3548,10 @@ export class ParticleAnimator {
     const vertCap =
       max * vpp +
       (this.maxDetached > 0 ? this.maxDetached * this.trailMaxPts * 6 : 0);
+    const primVpp = Math.max(6, meshVpp);
+    if (this.trailSep) {
+      this.trailRegionBase = max * primVpp;
+    }
     /**
      * 一个 mesh 承载本系统的全部粒子（动态四边形）。这样 z 排序只需给这一个
      * mesh 一个 `position.z`，与分层背景 / 角色共用同一套
@@ -3540,6 +3619,17 @@ export class ParticleAnimator {
         meshConfig.uv && meshConfig.uv.wrap === 'repeat'
           ? THREE.RepeatWrapping
           : THREE.ClampToEdgeWrapping;
+    }
+    if (this.trailSep) {
+      for (const t of [trailTexture, trailMaskTexture]) {
+        if (!t) continue;
+        t.premultiplyAlpha = false;
+        t.generateMipmaps = false;
+        t.minFilter = THREE.LinearFilter;
+        t.magFilter = THREE.LinearFilter;
+        t.wrapS = THREE.RepeatWrapping;
+        t.wrapT = THREE.RepeatWrapping;
+      }
     }
 
     /**
@@ -3864,7 +3954,55 @@ export class ParticleAnimator {
       material.blendEquation = THREE.AddEquation;
     }
 
-    this.mesh = new THREE.Mesh(this.geometry, material);
+    /**
+     * Trail material slot 2（Unity renderer.m_Materials[1]）：丝带共用同一几何/
+     * shader，但有独立 texture/mask/tint/ST/_UV_t 漂移与 blend。用 material group
+     * 把主图元（group 0）和丝带（group 1）分给两个 material，避免把蝴蝶贴图套在
+     * 拖尾上（Lilyiro_S5 `hudie` 的拖尾是 FX_tuowei02 软光带）。
+     */
+    let trailMaterial: THREE.ShaderMaterial | null = null;
+    if (this.trailSep) {
+      const tMap = trailTexture || texture;
+      const tMask = trailMaskTexture || null;
+      const tTintVec = new THREE.Vector4(
+        this.trailTint[0],
+        this.trailTint[1],
+        this.trailTint[2],
+        this.trailTint[3]
+      );
+      const trailUniforms: Record<string, { value: any }> = Object.assign(
+        {},
+        uniforms,
+        {
+          uMap: { value: tMap },
+          uMask: { value: tMask || WHITE_1X1 },
+          uHasMask: { value: tMask ? 1 : 0 },
+          uAlphe: { value: this.trailAlphe },
+          uTint: { value: tTintVec },
+          uAdditive: { value: this.trailBlendAdd ? 1 : 0 },
+        }
+      );
+      trailMaterial = new THREE.ShaderMaterial({
+        uniforms: trailUniforms,
+        vertexShader,
+        fragmentShader,
+        transparent: true,
+        depthWrite: false,
+        depthTest: true,
+        side: THREE.DoubleSide,
+      });
+      if (this.trailBlendAdd) {
+        trailMaterial.blending = THREE.CustomBlending;
+        trailMaterial.blendSrc = THREE.OneFactor;
+        trailMaterial.blendDst = THREE.OneFactor;
+        trailMaterial.blendEquation = THREE.AddEquation;
+      }
+    }
+
+    this.mesh = new THREE.Mesh(
+      this.geometry,
+      trailMaterial ? [material, trailMaterial] : material
+    );
     /**
      * ★ `+ this.zShift`：`renderer.sortingFudge × fudgeToZ` 的 z 微调
      *   （官方逐字：*"This setting only affects where an **entire system** appears in the
@@ -3969,7 +4107,13 @@ export class ParticleAnimator {
       };
       const slots: SubEmitterSlot[] = [];
       for (let i = 0; i < maxInstances; i++) {
-        slots.push({ animator: null, seq: 0, active: false, pendingDt: null });
+        slots.push({
+          animator: null,
+          seq: 0,
+          active: false,
+          pendingDt: null,
+          parent: null,
+        });
       }
       this.subPools.push({
         binding: b.binding,
@@ -4196,6 +4340,22 @@ export class ParticleAnimator {
     }
   }
 
+  /** 父粒子相对父系统 mesh 的屏幕局部位置（含 groupRotation 公转）。 */
+  private parentParticleWorldOffset(p: Particle): [number, number] {
+    let wx = p.x;
+    let wy = p.y;
+    const gr = this.cfg.groupRotation;
+    if (gr) {
+      const rx = p.x - gr.pivotX;
+      const ry = p.y - gr.pivotY;
+      const ca = Math.cos(this.groupAngle);
+      const sa = Math.sin(this.groupAngle);
+      wx = gr.pivotX + rx * ca - ry * sa;
+      wy = gr.pivotY + rx * sa + ry * ca;
+    }
+    return [wx, wy];
+  }
+
   /** 取一个池槽（优先空槽/未激活槽，满员时按 LRU 复用最旧槽）并重置目标实例。 */
   private activateSubEmitter(
     pool: SubEmitterPool,
@@ -4264,21 +4424,11 @@ export class ParticleAnimator {
     slot.seq = ++this.subTriggerSeq;
     slot.active = true;
     slot.pendingDt = remainingDt;
-    // 子发射器挂在父系统的变换上：粒子世界/屏幕位置（含整组自转）+ 父系统的 z
-    let wx = p.x;
-    let wy = p.y;
-    const gr = this.cfg.groupRotation;
-    if (gr) {
-      const rx = p.x - gr.pivotX;
-      const ry = p.y - gr.pivotY;
-      const ca = Math.cos(this.groupAngle);
-      const sa = Math.sin(this.groupAngle);
-      wx = gr.pivotX + rx * ca - ry * sa;
-      wy = gr.pivotY + rx * sa + ry * ca;
-    }
+    slot.parent = p;
+    const pw = this.parentParticleWorldOffset(p);
     child.mesh.position.set(
-      this.mesh.position.x + wx,
-      this.mesh.position.y + wy,
+      this.mesh.position.x + pw[0],
+      this.mesh.position.y + pw[1],
       this.mesh.position.z
     );
     // 从头起播（清旧粒子/旧 detached 轨迹 + 复位时钟），随后注入本次继承快照
@@ -4301,10 +4451,25 @@ export class ParticleAnimator {
         if (!slot.animator || !slot.active) {
           continue;
         }
+        const child = slot.animator;
+        if (slot.parent) {
+          const pw = this.parentParticleWorldOffset(slot.parent);
+          const nx = this.mesh.position.x + pw[0];
+          const ny = this.mesh.position.y + pw[1];
+          const dx = nx - child.mesh.position.x;
+          const dy = ny - child.mesh.position.y;
+          if (dx !== 0 || dy !== 0) {
+            child.mesh.position.x = nx;
+            child.mesh.position.y = ny;
+            // World 子粒子坐标保持世界定点：发射器移动时反向补偿旧粒子
+            // （与 update() 的 emitter motion 跟踪同语义），新粒子沿父路径发射。
+            child.applyEmitterMotion(dx, dy);
+          }
+        }
         const childDt =
           slot.pendingDt === null ? dt : Math.min(dt, slot.pendingDt);
         slot.pendingDt = null;
-        slot.animator.updateInternal(childDt, budget, depth + 1);
+        child.updateInternal(childDt, budget, depth + 1);
       }
     }
   }
@@ -4480,9 +4645,13 @@ export class ParticleAnimator {
     let tyy = 1;
     let tyz = 0;
     let tiltOn = false;
+    let spawnRotX = 0;
+    let spawnRotY = 0;
     if (this.startRot3D || this.rotSepX || this.rotSepY) {
       const srx = this.startRotX ? spawnValue(this.startRotX, r, mainT) : 0;
       const sry = this.startRotY ? spawnValue(this.startRotY, r, mainT) : 0;
+      spawnRotX = srx;
+      spawnRotY = sry;
       const cx = Math.cos(srx);
       const sx = Math.sin(srx);
       const cy = Math.cos(sry);
@@ -4589,6 +4758,9 @@ export class ParticleAnimator {
       rvx: 0,
       rvy: 0,
       rvz: 0,
+      eulerX: spawnRotX,
+      eulerY: spawnRotY,
+      eulerZ: startRotRaw,
       /** 由 step() 每帧写回（见 Particle.spd）；这里给出生瞬间的初值 */
       spd: 0,
     };
@@ -4605,9 +4777,12 @@ export class ParticleAnimator {
     // ── 初始位置/速度：ShapeModule ──
     const sh = c.shape;
     const dirAngle = Math.atan2(c.emitDir[1], c.emitDir[0]);
-    // speedModifier 按官方措辞"倍率乘在粒子速度上"实现为初始速度的乘子
+    // 旧标量 speedModifier 保持"初始速度乘子"；若提供完整曲线，则由 step 每帧
+    // 按 speedModifierCurve 乘到当前速度/轨道/径向位移上（避免重复乘一次）。
     const spdMul =
-      c.velocity && c.velocity.enabled ? c.velocity.speedModifier : 1;
+      c.velocity && c.velocity.enabled && !this.velSpeedCurve
+        ? c.velocity.speedModifier
+        : 1;
     /**
      * 形状类型（已把 obsolete 的 shell/edge 变体折叠到基类型，见 `normShapeType`）。
      * 缺省 −1 ⇒ 走"无形状"分支（与 `!sh` 同一条路）。
@@ -6427,6 +6602,20 @@ export class ParticleAnimator {
       let tx = p.vx + vvx;
       let ty = p.vy + vvy + p.gvy;
       let tz = p.vz + vvz;
+      /** Speed Modifier（Velocity over Lifetime 的完整曲线）：逐帧倍率乘在本帧速度上；
+       *  曲线恢复后粒子按原持久速度继续（与 Unity 实测蝴蝶中段悬停、末段复飞一致）。 */
+      const speedMul = this.velSpeedCurve
+        ? lifeMulMix(
+            this.velSpeedCurve,
+            pr,
+            mixFor(p.vmix, MIX_VEL_SPEED_MOD)
+          )
+        : 1;
+      if (this.velSpeedCurve && Number.isFinite(speedMul)) {
+        tx *= speedMul;
+        ty *= speedMul;
+        tz *= speedMul;
+      }
       if (
         c.clamp.enabled &&
         Number.isFinite(p.clampLimit) &&
@@ -6479,6 +6668,24 @@ export class ParticleAnimator {
         let rx = p.x - this.orbOx;
         let ry = p.y - this.orbOy;
         let rz = p.z - this.orbOz;
+        // Unity VelocityModule 的 x/y/z 与 orbital 轴都在模块的 space 里；Local
+        // 系统会随节点四元数旋转。引擎粒子坐标存的是世界轴，所以 Local + nodeQuat
+        // 时必须先逆旋到本地轴做轨道旋转，再旋回世界（hudie 蝴蝶绕本地 X 翻转）。
+        const orbitalLocal = this.orbOn && this.hasNq && !this.volWorld;
+        if (orbitalLocal) {
+          const l = quatRotate3(
+            -this.nqx,
+            -this.nqy,
+            -this.nqz,
+            this.nqw,
+            rx,
+            ry,
+            rz
+          );
+          rx = l[0];
+          ry = l[1];
+          rz = l[2];
+        }
         if (this.radOn) {
           const L = Math.sqrt(rx * rx + ry * ry + rz * rz);
           if (L > 1e-5) {
@@ -6486,7 +6693,8 @@ export class ParticleAnimator {
               (lifeMulMix(c.velocity!.radial!, pr, mixFor(p.vmix, MIX_RADIAL)) *
                 s *
                 u *
-                pdt) /
+                pdt *
+                (Number.isFinite(speedMul) ? speedMul : 1)) /
               L;
             rx += rx * k;
             ry += ry * k;
@@ -6495,20 +6703,27 @@ export class ParticleAnimator {
         }
         if (this.orbOn) {
           const vo = c.velocity!;
+          const orbMul = (Number.isFinite(speedMul) ? speedMul : 1) * pdt;
           const w = rotEuler3(
             rx,
             ry,
             rz,
             vo.orbitalX
-              ? lifeMulMix(vo.orbitalX, pr, mixFor(p.vmix, MIX_ORBITAL_X)) * pdt
+              ? lifeMulMix(vo.orbitalX, pr, mixFor(p.vmix, MIX_ORBITAL_X)) * orbMul
               : 0,
             vo.orbitalY
-              ? lifeMulMix(vo.orbitalY, pr, mixFor(p.vmix, MIX_ORBITAL_Y)) * pdt
+              ? lifeMulMix(vo.orbitalY, pr, mixFor(p.vmix, MIX_ORBITAL_Y)) * orbMul
               : 0,
             vo.orbitalZ
-              ? lifeMulMix(vo.orbitalZ, pr, mixFor(p.vmix, MIX_ORBITAL_Z)) * pdt
+              ? lifeMulMix(vo.orbitalZ, pr, mixFor(p.vmix, MIX_ORBITAL_Z)) * orbMul
               : 0
           );
+          rx = w[0];
+          ry = w[1];
+          rz = w[2];
+        }
+        if (orbitalLocal) {
+          const w = quatRotate3(this.nqx, this.nqy, this.nqz, this.nqw, rx, ry, rz);
           rx = w[0];
           ry = w[1];
           rz = w[2];
@@ -6586,6 +6801,15 @@ export class ParticleAnimator {
         const wy = this.rotSepY
           ? lifeMulMix(this.rotSepY, pr, mixFor(p.vmix, MIX_ROT_Y))
           : 0;
+        // Unity RotationOverLifetime.separateAxes 是绕粒子本地 X/Y 轴的欧拉角增量；
+        // Mesh + RenderAlignment=Velocity 的最终朝向按 `Ry(ey)·Rx(ex)·Rz(ez)` 复合，
+        // 必须先累计角度，不能像旧 2D 投影那样逐帧左乘到 tiltBasis 列上。
+        p.eulerX += wx * pdt;
+        p.eulerY += wy * pdt;
+        if (c.rotationEnabled && c.rotationSeparateAxes === true) {
+          p.eulerZ +=
+            lifeMul(c.rotationCurve, pr, mixFor(p.vmix, MIX_ROT)) * pdt;
+        }
         if (wx) {
           const a = wx * pdt;
           const ca = Math.cos(a);
@@ -7186,8 +7410,12 @@ export class ParticleAnimator {
     prevCb = cb * c0T[2] * c0L[2];
     /** Tile 模式沿丝带累计的已走距离（世界单位，头部 = 0） */
     let dist = 0;
+    // Trail 独立材质：先保留原始 UV（0..1 / 距离 / 段号），统一在 buildGeometry
+    // 的 trail 顶点收尾处施加 trail 材质的 ST 与 `_UV_t` 漂移（与主材质槽互不干扰）。
+    const uvScaleX = this.trailSep ? 1 : this.texScaleX;
+    const uvOffX = this.trailSep ? 0 : this.texOffX;
     /** Static 模式头端 UV（负累计行程 × 材质 ST） */
-    let prevU = headU * this.texScaleX + this.texOffX;
+    let prevU = headU * uvScaleX + uvOffX;
     for (let k = 0; k < m; k++) {
       // 逻辑顺序：k = 0 最新 … m−1 最旧（环形缓冲逻辑下标 m−1−k）
       const q = trail[(head + m - 1 - k) % cap];
@@ -7219,21 +7447,21 @@ export class ParticleAnimator {
       let uB: number;
       if (mode === 1) {
         /** Tile（Unity 枚举 1）：u 按距离平铺，材质 Tiling/Offset 控制重复率 */
-        uA = dist * this.texScaleX + this.texOffX;
+        uA = dist * uvScaleX + uvOffX;
         dist += L;
-        uB = dist * this.texScaleX + this.texOffX;
+        uB = dist * uvScaleX + uvOffX;
       } else if (mode === 2) {
         /** DistributePerSegment（Unity 枚举 2）：整条铺一次，顶点视为等距 */
-        uA = (k / m) * this.texScaleX + this.texOffX;
-        uB = ((k + 1) / m) * this.texScaleX + this.texOffX;
+        uA = (k / m) * uvScaleX + uvOffX;
+        uB = ((k + 1) / m) * uvScaleX + uvOffX;
       } else if (mode === 3) {
         /** RepeatPerSegment（Unity 枚举 3）：每段 u 递增 1（再乘材质 ST） */
-        uA = k * this.texScaleX + this.texOffX;
-        uB = (k + 1) * this.texScaleX + this.texOffX;
+        uA = k * uvScaleX + uvOffX;
+        uB = (k + 1) * uvScaleX + uvOffX;
       } else if (mode === 4) {
         /** Static（Unity 枚举 4）：点 UV 记录时冻结（负累计行程） */
         uA = prevU;
-        const qU = (q.u ?? 0) * this.texScaleX + this.texOffX;
+        const qU = (q.u ?? 0) * uvScaleX + uvOffX;
         uB = qU;
         prevU = qU;
       } else if (this.trailStretch) {
@@ -7621,6 +7849,10 @@ export class ParticleAnimator {
       drawOrder = order;
     }
     let n = 0;
+    /** trailSep: trail vertices are staged after the main primitive region, then compacted. */
+    const trailSep = this.trailSep;
+    let trailCount = 0;
+    const trailRegionBase = this.trailRegionBase;
     const drawCount = this.particles.length;
     for (let oi = 0; oi < drawCount; oi++) {
       const i = drawOrder ? drawOrder[oi] : oi;
@@ -7855,14 +8087,15 @@ export class ParticleAnimator {
        * 按段均分 × 材质 Tiling（见 appendTrailRibbon）。
        */
       if (useTrail) {
-        n = this.appendTrailRibbon(
+        const trailDst = trailSep ? trailRegionBase + trailCount : n;
+        const trailEnd = this.appendTrailRibbon(
           pos,
           uvs,
           muvs,
           als,
           scs,
           rds,
-          n,
+          trailDst,
           p.x,
           p.y,
           0,
@@ -7879,7 +8112,14 @@ export class ParticleAnimator {
           -p.trailDist,
           mixFor(p.vmix, MIX_TRAIL_COLOR)
         );
-        continue; // 丝带粒子不再画 quad
+        if (trailSep) trailCount = trailEnd - trailRegionBase;
+        else n = trailEnd;
+        // Unity 的 Trail 是叠加在默认渲染上的；RenderMode=None(5) 才只画丝带。
+        // Mesh 档需要同时画网格（hudie 蝴蝶：丝带 + 翅翼网格）；其余旧 trail 粒子
+        // 保持历史行为（只画丝带），避免历史工程顶点数变化。
+        if (this.rMode !== 4) {
+          continue;
+        }
       }
 
       /**
@@ -8171,7 +8411,75 @@ export class ParticleAnimator {
          * 依据 = Cocos `matFromRTS(rot, pos, compScale)`，其中 `compScale = scale × size`
          * ⇒ 与本引擎 quad 的"单位几何 × 尺寸"完全同构。⚠️ **不做归一化**：
          *   `FX_Model_ZC_Plane13` extent ≈ 3.96×1.76 远超"直径 1"，归一化会把它缩小近 4 倍。
+         *
+         * ★ `RenderAlignment = Velocity`（Lilyiro_S5 蝴蝶，Unity 2022.3 BakeMesh 实测）：
+         *   最终朝向不是屏幕 2D 旋转，而是
+         *     `R_world = LookRotation(v_world, up=(0,1,0)) * Ry(eulerY) * Rx(eulerX) * Rz(eulerZ)`
+         *   （Unity 的 Euler 顺序 Z→X→Y；相机正视下 up=+Y）。节点四元数只参与
+         *   模拟本地速度/位置投影，不额外左乘到 Mesh 图元上——速度已经包含节点朝向。
+         *   `p.euler*` 初值来自 `startRotation3D`（缺省仅 Z），并在 step 中累计
+         *   `rotationOverLifetime.separateAxes` 的角速度。其余档保持旧路径逐位不变。
          */
+        let meshVel = false;
+        let mv00 = 1;
+        let mv01 = 0;
+        let mv10 = 0;
+        let mv11 = 1;
+        if (this.rAlignVel) {
+          meshVel = true;
+          let zvx = p.rvx;
+          let zvy = p.rvy;
+          let zvz = p.rvz;
+          let vlen = Math.sqrt(zvx * zvx + zvy * zvy + zvz * zvz);
+          if (vlen <= 1e-9) {
+            zvx = p.vx;
+            zvy = p.vy + p.gvy;
+            zvz = p.vz;
+            vlen = Math.sqrt(zvx * zvx + zvy * zvy + zvz * zvz);
+          }
+          let qxx = 1, qxy = 0, qxz = 0;
+          let qyx = 0, qyy = 1, qyz = 0;
+          let qzx = 0, qzy = 0, qzz = 1;
+          if (vlen > 1e-9) {
+            qzx = zvx / vlen;
+            qzy = zvy / vlen;
+            qzz = zvz / vlen;
+            const xl = Math.hypot(qzz, qzx);
+            if (xl > 1e-6) {
+              qxx = qzz / xl;
+              qxy = 0;
+              qxz = -qzx / xl;
+            } else {
+              qxx = 1;
+              qxy = 0;
+              qxz = 0;
+            }
+            qyx = qzy * qxz - qzz * qxy;
+            qyy = qzz * qxx - qzx * qxz;
+            qyz = qzx * qxy - qzy * qxx;
+          }
+          const ex = p.eulerX;
+          const ey = p.eulerY;
+          const ez = p.eulerZ;
+          const cxE = Math.cos(ex);
+          const sxE = Math.sin(ex);
+          const cyE = Math.cos(ey);
+          const syE = Math.sin(ey);
+          const czE = Math.cos(ez);
+          const szE = Math.sin(ez);
+          // R = Ry(ey) * Rx(ex) * Rz(ez) 的前两列（本地 X/Y 轴在模拟本地空间中的方向）
+          const vXx = cyE * czE + syE * sxE * szE;
+          const vXy = cxE * szE;
+          const vXz = -syE * czE + cyE * sxE * szE;
+          const vYx = -cyE * szE + syE * sxE * czE;
+          const vYy = cxE * czE;
+          const vYz = syE * szE + cyE * sxE * czE;
+          // 投影到屏幕 XY：Q * R（mesh 本地 z=0 ⇒ 只看前两列）
+          mv00 = qxx * vXx + qyx * vXy + qzx * vXz;
+          mv01 = qxx * vYx + qyx * vYy + qzx * vYz;
+          mv10 = qxy * vXx + qyy * vXy + qzy * vXz;
+          mv11 = qxy * vYx + qyy * vYy + qzy * vYz;
+        }
         const mp = this.rMeshPos!;
         const mu = this.rMeshUv!;
         const mi = this.rMeshIdx!;
@@ -8185,16 +8493,23 @@ export class ParticleAnimator {
            */
           const lx0 = mp[vi * 2 + 0] * mk * sX2 + ox;
           const ly0 = mp[vi * 2 + 1] * mk * sY2 + oy;
-          /** P1 3D 轴投影：本地 X/Y 基经相机系 X/Y 旋转后投影到屏幕（缺省不读） */
-          const lx = p.tiltOn ? lx0 * p.txx + ly0 * p.tyx : lx0;
-          const ly = p.tiltOn ? lx0 * p.txy + ly0 * p.tyy : ly0;
-          let px = lx * cs - ly * sn;
-          let py = lx * sn + ly * cs;
-          if (useNqLocal) {
-            const nx = this.nbxX * px + this.nbyX * py;
-            const ny = this.nbxY * px + this.nbyY * py;
-            px = nx;
-            py = ny;
+          let px: number;
+          let py: number;
+          if (meshVel) {
+            px = mv00 * lx0 + mv01 * ly0;
+            py = mv10 * lx0 + mv11 * ly0;
+          } else {
+            /** P1 3D 轴投影：本地 X/Y 基经相机系 X/Y 旋转后投影到屏幕（缺省不读） */
+            const lx = p.tiltOn ? lx0 * p.txx + ly0 * p.tyx : lx0;
+            const ly = p.tiltOn ? lx0 * p.txy + ly0 * p.tyy : ly0;
+            px = lx * cs - ly * sn;
+            py = lx * sn + ly * cs;
+            if (useNqLocal) {
+              const nx = this.nbxX * px + this.nbyX * py;
+              const ny = this.nbxY * px + this.nbyY * py;
+              px = nx;
+              py = ny;
+            }
           }
           pos[n * 3 + 0] = cx + px;
           pos[n * 3 + 1] = cy + py;
@@ -8292,14 +8607,15 @@ export class ParticleAnimator {
           1,
           Math.max(0, (this.systemTime - d.ht) / this.trailLife)
         );
-        n = this.appendTrailRibbon(
+        const trailDstD = trailSep ? trailRegionBase + trailCount : n;
+        const trailEndD = this.appendTrailRibbon(
           pos,
           uvs,
           muvs,
           als,
           scs,
           rds,
-          n,
+          trailDstD,
           d.hx,
           d.hy,
           hAge,
@@ -8316,7 +8632,43 @@ export class ParticleAnimator {
           d.headU,
           d.cmix
         );
+        if (trailSep) trailCount = trailEndD - trailRegionBase;
+        else n = trailEndD;
       }
+    }
+
+    if (trailSep) {
+      if (trailCount > 0) {
+        const dst = n;
+        pos.copyWithin(dst * 3, trailRegionBase * 3, (trailRegionBase + trailCount) * 3);
+        uvs.copyWithin(dst * 2, trailRegionBase * 2, (trailRegionBase + trailCount) * 2);
+        muvs.copyWithin(dst * 2, trailRegionBase * 2, (trailRegionBase + trailCount) * 2);
+        als.copyWithin(dst, trailRegionBase, trailRegionBase + trailCount);
+        scs.copyWithin(dst * 4, trailRegionBase * 4, (trailRegionBase + trailCount) * 4);
+        if (rds) {
+          rds.copyWithin(dst * 4, trailRegionBase * 4, (trailRegionBase + trailCount) * 4);
+        }
+        // Trail material ST + `_UV_t` drift (texture UV) and _mask_ST (mask UV):
+        // appendTrailRibbon emitted raw base UVs when trailSep is on.
+        const driftU = this.trailDriftX * this.systemTime;
+        const driftV = this.trailDriftY * this.systemTime;
+        for (let k = 0; k < trailCount; k++) {
+          const i2 = (dst + k) * 2;
+          const baseU = uvs[i2];
+          const baseV = uvs[i2 + 1];
+          uvs[i2] =
+            (baseU + driftU) * this.trailTexScaleX + this.trailTexOffX;
+          uvs[i2 + 1] =
+            (baseV + driftV) * this.trailTexScaleY + this.trailTexOffY;
+          muvs[i2] = baseU * this.trailMaskScaleX + this.trailMaskOffX;
+          muvs[i2 + 1] = baseV * this.trailMaskScaleY + this.trailMaskOffY;
+        }
+      }
+      const total = n + trailCount;
+      this.geometry.clearGroups();
+      if (n > 0) this.geometry.addGroup(0, n, 0);
+      if (trailCount > 0) this.geometry.addGroup(n, trailCount, 1);
+      n = total;
     }
 
     /**

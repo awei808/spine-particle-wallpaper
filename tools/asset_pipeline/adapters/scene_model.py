@@ -1395,7 +1395,7 @@ def build_scene_model(
     existing_textures: dict[str, dict[str, Any]] = {}
     for pt in particle_models:
         meta = pt.get("meta") or {}
-        for key in ("main_texture", "mask_texture"):
+        for key in ("main_texture", "mask_texture", "trail_texture", "trail_mask_texture"):
             tex = meta.get(key)
             if isinstance(tex, dict) and tex.get("name"):
                 existing_textures[str(tex["name"]).lower()] = dict(tex)

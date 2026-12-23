@@ -488,6 +488,13 @@ S9 产物：`build/wallpapers/Asuna_S9/`（含 `assets/`、`project_manifest.jso
   得到 30× 尺寸与速度）；`nodeRotZ` 取节点本地 z 旋转、`nodeQuat` 仅在 x/y 非零时写入、
   `emitDir` = 节点本地 +Z 经**完整四元数**旋转后投影到屏幕 XY 并归一化（本地 +Z 落在景深方向时回退旧口径，
   保持 S6/S8/S9 golden 逐字节兼容；3D 倾斜节点如 Lilyiro_S5 `hudie` 不再用 Euler-Z 近似算错方向）；
+  `VelocityModule.speedModifier` 不再只读 scalar：raw 为曲线（`minMaxState != 0` 或带 keys）时
+  额外解码 `velocity.speedModifierCurve`（Lilyiro_S5 `hudie` 在寿命 0.4367~0.7124 段降到 0.0159，
+  使蝴蝶飞到脸前后减速悬停再复飞；运行期逐帧乘到本帧速度/轨道/径向位移，旧标量字段继续按出生速度乘子）；
+  粒子材质第二槽 `ParticleSystemRenderer.m_Materials[1]` 为 Trail 独立材质时，解码 `trail.textureFileName` /
+  `maskFileName` / `blend` / `alphe` / `tint` / `textureUvScale` / `textureUvOffset` / `maskUvScale` /
+  `maskUvOffset` / `driftX` / `driftY`，并在 meta 写入 `trail_texture` / `trail_mask_texture` 供 projector
+  导出 PNG（Lilyiro_S5 `hudie`：`FX_tuowei02.png` + `FX_ZC_Mask001.png`，不再把蝴蝶主贴图误用于丝带）。
   Shape 关闭/缺省时运行时同样按 `nodeQuat` 投影发射本地 +Z。`uv.wrap` 在 drift≠0 时 repeat 否则 clamp（匹配 golden）；
   `renderMode=4` 的 mesh 原样带 positions/uv0/indices；`renderMode=1` (Stretched) 额外输出
   `velocityScale`/`lengthScale`（缺省会让粒子长度为 0 不可见；仅 Stretched 输出，保持 S6/S8/S9 golden 逐字节兼容）；
