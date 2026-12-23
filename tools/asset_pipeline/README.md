@@ -548,6 +548,9 @@ S9 产物：`build/wallpapers/Asuna_S9/`（含 `assets/`、`project_manifest.jso
   `m_ShowMaskGraphic=0` 的遮罩图形层）与 NGUI `TweenPosition`（子层输出 `motion`/`motions`：
   `dx/dy/duration/style/delay`，循环/往返/单次）；引擎 `TextureAnimator` 注入片元裁剪并按
   `update(delta)` 推进位置—— Akaset_S5 电视屏内云层裁剪 + 120s/60s 循环滚动（2026-12-23）。
+  粒子 `startRotation3D` + `nodeQuat` + `RenderAlignment=Local` 按 Unity 2022.3 BakeMesh 实测
+  在节点本地系合成 `Ry(-ry)·Rx(-rx)·Rz(rot)` 后再经完整四元数投影（Freesia_S5 `yumao` 的
+  `startRotationX=90°` 不再被压成零面积；未开启 nodeQuat/View 对齐仍走旧 2D 投影口径）。
   `ColorModule.enabled=false` 默认仍保留旧 golden 的残留 alphaKeys 近似（`alphaSource: constant`）；
   profile/calibration 打开 `respectColorModuleEnabled: true` 时解码器输出 `alphaSource: disabled`，
   引擎对该标记强制 alpha 恒定（Colcher_S2 楼梯花不再闪；S9/S6/Akaset 既有粒子渲染不变）。

@@ -340,6 +340,59 @@ console.log('\n[3] TextureAnimator clipRect 注入 + TweenPosition motion');
   );
 }
 
+/* ── [4] yumao：3D startRotation + nodeQuat + RenderAlignment.Local ── */
+console.log(
+  '\n[4] 3D startRotation 在节点本地系与 nodeQuat 复合（Unity 2022.3 BakeMesh 对照）'
+);
+{
+  // Freesia_S5 fx_touch01_yumao：q1 把本地 +Z 指向屏幕右下；startRotationX=90°
+  // 使本地 Y 轴转到本地 Z 轴。Unity 实测屏幕 X 轴 = q*localX = (0.8727,0.4882)，
+  // 屏幕 +Y 轴 = -q*localZ = (-0.4882,0.8727)（面积 = 尺寸 2×1 = 2）。旧实现把
+  // Y 投成 0 ⇒ 零面积整层不可见。
+  const q1 = [0.680848539, 0.176051185, 0.180701971, 0.687603116];
+  const a: any = run(
+    makeBase({
+      maxNumParticles: 1,
+      startSize: K(2),
+      startSizeY: K(1),
+      size3D: true,
+      startLifetime: K(10),
+      startRotation3D: true,
+      startRotationX: K(Math.PI / 2),
+      startRotationY: K(0),
+      startRotationZ: K(0),
+      startRotation: K(0),
+      nodeQuat: q1,
+      renderer: { renderMode: 0, alignment: 2, pivot: [0, 0, 0] },
+    }),
+    1 / 60
+  );
+  const pos = a.geometry.getAttribute('position').array as Float32Array;
+  const v0 = [pos[0], pos[1]];
+  const v1 = [pos[3], pos[4]];
+  const v3 = [pos[15], pos[16]];
+  const X = [v1[0] - v0[0], v1[1] - v0[1]];
+  const Y = [v3[0] - v0[0], v3[1] - v0[1]];
+  const area = Math.abs(X[0] * Y[1] - X[1] * Y[0]);
+  chk(
+    'yumao 3D 旋转 + Local + q1：面积 ≈ 2×1 = 2（不再被压成零面积）',
+    near(area, 2, 2e-3),
+    `area=${area.toFixed(4)} X=${X.map((v) => v.toFixed(4))} Y=${Y.map((v) =>
+      v.toFixed(4)
+    )}`
+  );
+  chk(
+    '屏幕 X 轴 = q1·localX，Y 轴 = -q1·localZ（Unity BakeMesh 实测方向）',
+    near(X[0], 1.745411, 1e-3) &&
+      near(X[1], 0.976462, 1e-3) &&
+      near(Y[0], -0.488168, 1e-3) &&
+      near(Y[1], 0.872681, 1e-3),
+    `X=(${X[0].toFixed(4)},${X[1].toFixed(4)}) Y=(${Y[0].toFixed(
+      4
+    )},${Y[1].toFixed(4)})`
+  );
+}
+
 console.log('\n' + '='.repeat(78));
 console.log(`结果：${pass} 通过 / ${fail} 失败`);
 console.log('='.repeat(78));
