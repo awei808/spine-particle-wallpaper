@@ -15,6 +15,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 from tools.asset_pipeline.adapters.scene_model import (
+    _curve_peak,
     _wire_sub_emitters,
     build_scene_model,
 )
@@ -114,6 +115,17 @@ def _build(raw: dict, **kw):
 
 
 class SizeAndRotationSeparateAxesTest(unittest.TestCase):
+    def test_curve_peak_two_curves_uses_shared_scalar(self):
+        # mode 2 shares `a` for both curves; `b` residue must not affect peak
+        cfg = {
+            "mode": 2,
+            "a": 50.0,
+            "b": 0.0,
+            "keysA": [[0.0, 1.0]],
+            "keysB": [[0.0, 0.5]],
+        }
+        self.assertAlmostEqual(_curve_peak(cfg), 50.0, places=6)
+
     def test_size_separate_axes_emitted_only_when_enabled(self):
         size_m = {
             "enabled": True,

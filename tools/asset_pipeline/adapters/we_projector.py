@@ -81,6 +81,8 @@ PARTICLE_CONFIG_KEYS = [
     "textureUvOffset",
     "maskUvScale",
     "maskUvOffset",
+    "textureWrap",
+    "maskWrap",
     "raodong",
     "customData",
     "subEmitters",
@@ -283,6 +285,12 @@ def _build_meshes(scene: dict[str, Any], profile: dict[str, Any] | None = None) 
             m["spinDegPerSec"] = float(t["spinDegPerSec"])
         if t.get("slice"):
             m["slice"] = t["slice"]
+        if t.get("clipRect"):
+            m["clipRect"] = t["clipRect"]
+        if t.get("motion"):
+            m["motion"] = t["motion"]
+        if t.get("motions"):
+            m["motions"] = t["motions"]
         meshes.append(m)
     for sp in scene.get("spines") or []:
         m = {

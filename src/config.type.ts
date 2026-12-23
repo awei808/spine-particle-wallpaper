@@ -2263,6 +2263,36 @@ export type TextureSliceConfig = {
   vTop?: number;
 };
 
+/**
+ * Unity UI `Mask` / `RectMask2D` 的矩形裁剪区域（世界单位，2026-12-23）。
+ *
+ * `cx/cy` = 遮罩中心（该贴图层 z 平面上的世界坐标）；`halfW/halfH` = 半宽/半高；
+ * `rotation` = 遮罩绕中心的世界 Z 旋转（度，同 `rotation`/`zdeg` 方向）。
+ * 片元只保留落在该（可旋转）矩形内的部分；用于 Akaset_S5 电视屏内的云层滚动裁剪。
+ */
+export type TextureClipRect = {
+  cx: number;
+  cy: number;
+  halfW: number;
+  halfH: number;
+  rotation?: number;
+};
+
+/**
+ * Unity NGUI `TweenPosition` 的解码结果（2026-12-23）。
+ *
+ * 贴图层从 `config.position` 出发，在 `duration` 秒内匀速位移 `(dx, dy)` 世界单位。
+ * `style` = NGUI `UITweener.Style`：0 Once / 1 Loop / 2 PingPong（缺省 1）。
+ * `delay` = 起始延迟（秒，可省略）。实现见 `TextureAnimator.update`。
+ */
+export type TextureMotionConfig = {
+  dx: number;
+  dy: number;
+  duration: number;
+  style?: number;
+  delay?: number;
+};
+
 export type TextureMeshConfig = MeshConfig & {
   type: 'texture';
   width: number;
@@ -2323,6 +2353,17 @@ export type TextureMeshConfig = MeshConfig & {
    * 缺省省略 ⇒ 整张 Plane 拉伸（旧行为）。见 `TextureSliceConfig`。
    */
   slice?: TextureSliceConfig;
+  /**
+   * **遮罩裁剪矩形**（Unity UI `Mask` / `RectMask2D`，2026-12-23）。
+   * 缺省省略 ⇒ 不裁剪（旧行为）。见 `TextureClipRect`。
+   */
+  clipRect?: TextureClipRect;
+  /**
+   * **位置补间**（Unity NGUI `TweenPosition`，2026-12-23）。
+   * 单条运动写 `motion`；同一条路径上存在多层 TweenPosition 时按顺序写 `motions`。
+   */
+  motion?: TextureMotionConfig;
+  motions?: TextureMotionConfig[];
 };
 
 export type VideoMeshConfig = MeshConfig & {

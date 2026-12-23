@@ -178,12 +178,16 @@ def build_action_effects(
                 bg_asset_path=asset_path,
                 entity_asset_path=None,
                 candidates=all_cands,
+                normalize_root_scale=True,
             )
         except Exception as exc:
             warnings.append(
                 f"action effect {eid} prefab {pname} walk failed: {type(exc).__name__}: {exc}"
             )
             continue
+        for warning in raw.get("warnings") or []:
+            if warning not in warnings:
+                warnings.append(f"action effect {eid} ({pname}): {warning}")
         stem_base = Path(pname).name.lower()
         suffix = stem_base.rsplit("_", 1)[-1] if "_" in stem_base else stem_base
         prefix = f"fx_{suffix}_"

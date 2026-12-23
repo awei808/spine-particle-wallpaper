@@ -18,7 +18,12 @@
  */
 
 import * as THREE from 'three';
-import { TextureMeshConfig, TextureSliceConfig } from '@src/config.type';
+import {
+  TextureClipRect,
+  TextureMeshConfig,
+  TextureMotionConfig,
+  TextureSliceConfig,
+} from '@src/config.type';
 import * as Scene from '@src/initScene';
 
 /**
@@ -54,12 +59,19 @@ function buildSlicedGeometry(
     B *= k;
     T *= k;
   }
-  const uFrac = (v: unknown, world: number, total: number, fallbackEdge: boolean) => {
+  const uFrac = (
+    v: unknown,
+    world: number,
+    total: number,
+    fallbackEdge: boolean
+  ) => {
     if (Number.isFinite(v as number)) {
       return Math.max(0, Math.min(1, v as number));
     }
     // 缺省：用世界边框/整幅宽度的比例（对未拉伸的图与 UV 分界一致）
-    return fallbackEdge ? Math.max(0, Math.min(1, world / total)) : 1 - Math.max(0, Math.min(1, world / total));
+    return fallbackEdge
+      ? Math.max(0, Math.min(1, world / total))
+      : 1 - Math.max(0, Math.min(1, world / total));
   };
   let uL = uFrac(slice.uLeft, L, w, true);
   let uR = uFrac(slice.uRight, R, w, false);
@@ -99,6 +111,62 @@ function buildSlicedGeometry(
 }
 
 /**
+ * Unity UI `Mask` / `RectMask2D` 裁剪（2026-12-23）。
+ *
+ * 把片元世界坐标转换到遮罩矩形本地坐标（支持 rotZ），落在矩形外即 discard。
+ * 用 `onBeforeCompile` 注入而非新材质，保留 `MeshBasicMaterial` 的透明/颜色/
+ * 纹理采样语义；`customProgramCacheKey` 确保带/不带裁剪的材质不会共用程序。
+ */
+function applyClipRectShader(
+  material: THREE.MeshBasicMaterial,
+  clipRect: TextureClipRect | undefined
+): void {
+  if (!clipRect) return;
+  const cx = Number(clipRect.cx);
+  const cy = Number(clipRect.cy);
+  const halfW = Number(clipRect.halfW);
+  const halfH = Number(clipRect.halfH);
+  if (
+    !Number.isFinite(cx) ||
+    !Number.isFinite(cy) ||
+    !Number.isFinite(halfW) ||
+    !Number.isFinite(halfH) ||
+    halfW <= 0 ||
+    halfH <= 0
+  ) {
+    return;
+  }
+  const rad = ((Number(clipRect.rotation) || 0) * Math.PI) / 180;
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+  material.onBeforeCompile = (shader) => {
+    shader.uniforms.uClipCenter = { value: new THREE.Vector2(cx, cy) };
+    shader.uniforms.uClipHalf = { value: new THREE.Vector2(halfW, halfH) };
+    shader.uniforms.uClipCos = { value: cos };
+    shader.uniforms.uClipSin = { value: sin };
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        '#include <common>\nvarying vec2 vClipWorld;'
+      )
+      .replace(
+        '#include <begin_vertex>',
+        '#include <begin_vertex>\nvClipWorld = (modelMatrix * vec4(transformed, 1.0)).xy;'
+      );
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        '#include <common>\nuniform vec2 uClipCenter;\nuniform vec2 uClipHalf;\nuniform float uClipCos;\nuniform float uClipSin;\nvarying vec2 vClipWorld;'
+      )
+      .replace(
+        '#include <clipping_planes_fragment>',
+        '#include <clipping_planes_fragment>\nvec2 clipRel = vClipWorld - uClipCenter;\nvec2 clipLocal = vec2(clipRel.x * uClipCos + clipRel.y * uClipSin, -clipRel.x * uClipSin + clipRel.y * uClipCos);\nif (abs(clipLocal.x) > uClipHalf.x || abs(clipLocal.y) > uClipHalf.y) discard;'
+      );
+  };
+  material.customProgramCacheKey = () => 'wallpaper-texture-clip-v1';
+}
+
+/**
  * from example: https://stemkoski.github.io/Three.js/Texture-Animation.html
  */
 export class TextureAnimator {
@@ -113,6 +181,13 @@ export class TextureAnimator {
   private textureMesh: THREE.Mesh;
   /** 自转角速度（度/秒，带符号；0 = 不自转） */
   private spinDegPerSec: number;
+  /** 静态初始位置（TweenPosition 位移的基准） */
+  private baseX: number;
+  private baseY: number;
+  /** 位置补间列表（Unity NGUI TweenPosition / 多层叠加） */
+  private motions: TextureMotionConfig[];
+  /** 补间已累计的时间（秒） */
+  private motionElapsed: number;
 
   /**
    *
@@ -137,32 +212,40 @@ export class TextureAnimator {
       depthWrite: false,
       alphaTest: 0,
     });
+    applyClipRectShader(material, meshConfig?.clipRect);
     var geometry = meshConfig?.slice
       ? buildSlicedGeometry(
           meshConfig.width,
           meshConfig.height,
           meshConfig.slice
         )
-      : new THREE.PlaneGeometry(
-          meshConfig?.width,
-          meshConfig?.height,
-          1,
-          1
-        );
+      : new THREE.PlaneGeometry(meshConfig?.width, meshConfig?.height, 1, 1);
     geometry.scale(
       meshConfig.scale ?? 1,
       meshConfig.scale ?? 1,
       meshConfig.scale ?? 1
     );
     var textureMesh = new THREE.Mesh(geometry, material);
+    this.baseX = meshConfig?.position?.x ?? 0;
+    this.baseY = meshConfig?.position?.y ?? 0;
     textureMesh.position.set(
-      meshConfig?.position?.x ?? 0,
-      meshConfig?.position?.y ?? 0,
+      this.baseX,
+      this.baseY,
       meshConfig?.position?.z ?? -1000
     );
     Scene.scene?.add(textureMesh);
 
     this.texture = texture;
+    this.motions = [];
+    if (meshConfig?.motion) {
+      this.motions.push(meshConfig.motion);
+    }
+    if (Array.isArray(meshConfig?.motions)) {
+      for (const m of meshConfig.motions) {
+        if (m) this.motions.push(m);
+      }
+    }
+    this.motionElapsed = 0;
     this.tilesHorizontal = meshConfig?.tilesHorizontal ?? 1;
     this.tilesVertical = meshConfig?.tilesVertical ?? 1;
     this.numberOfTiles = meshConfig?.numTiles ?? 1;
@@ -232,6 +315,39 @@ export class TextureAnimator {
       const step = ((this.spinDegPerSec * Math.PI) / 180) * delta;
       this.textureMesh.rotation.z =
         (this.textureMesh.rotation.z + step) % TWO_PI;
+    }
+
+    /**
+     * ★ TweenPosition（2026-12-23）：贴在 `tileDisplayDuration === 0` 的提前
+     * 返回之前累计，与自转同口径（delta 已由上游钳到 0.1s）。
+     * style：0 Once（跑完停在终点）/ 1 Loop（循环，缺省）/ 2 PingPong（往返）。
+     */
+    if (this.motions.length > 0) {
+      this.motionElapsed += delta;
+      let offX = 0;
+      let offY = 0;
+      for (const m of this.motions) {
+        const dur = Number(m.duration);
+        if (!Number.isFinite(dur) || dur <= 1e-6) continue;
+        const delay = Number.isFinite(Number(m.delay)) ? Number(m.delay) : 0;
+        const t = Math.max(0, this.motionElapsed - delay);
+        const rawStyle = Number(m.style);
+        const style = Number.isFinite(rawStyle) ? Math.floor(rawStyle) : 1;
+        let p: number;
+        if (style === 0) {
+          p = Math.min(1, t / dur);
+        } else if (style === 2) {
+          const phase = (t / dur) % 2;
+          p = phase <= 1 ? phase : 2 - phase;
+        } else {
+          p = (t / dur) % 1;
+          if (p < 0) p += 1;
+        }
+        offX += (Number(m.dx) || 0) * p;
+        offY += (Number(m.dy) || 0) * p;
+      }
+      this.textureMesh.position.x = this.baseX + offX;
+      this.textureMesh.position.y = this.baseY + offY;
     }
 
     const milliSec = 1000 * delta;

@@ -521,7 +521,14 @@ S9 产物：`build/wallpapers/Asuna_S9/`（含 `assets/`、`project_manifest.jso
   Trail `maxPoints` 不再固定 64：按 `startLifetime × trail.lifetime × 60fps + 8` 估算并夹在
   `[64,512]`（Unity 实测 `trail.lifetime` 是粒子寿命倍率、每帧记点；hudie 0.1×12s=1.2s → 81，
   S8 trail01 0.5×10s=5s → 308）。
-  Shape 关闭/缺省时运行时同样按 `nodeQuat` 投影发射本地 +Z。`uv.wrap` 在 drift≠0 时 repeat 否则 clamp（匹配 golden）；
+  Shape 关闭/缺省时运行时同样按 `nodeQuat` 投影发射本地 +Z。
+  `MinMaxCurve` mode 2（TwoCurves）两条曲线共用 `scalar`（解码 `a=b=scalar`，`minScalar`
+  只属常量档；运行期也只读 `a`）—— Colcher_S3 蝴蝶 `radial` 与 Freesia_S5 `yumao` 旋转不再
+  被 `minScalar` 残留塌缩（2026-12-23）。
+  贴图 wrap 取自材质 `Texture2D.m_TextureSettings.m_WrapU/V`（0=Repeat/1=Clamp）：`uv.wrap`
+  不再只看 `_UV_t` 漂移；主/遮罩槽 wrap 不同时分别写 `textureWrap`/`maskWrap` 覆盖（旧 config
+  缺省仍回退 `uv.wrap` 逐位兼容）—— Freesia_S5 `shui_ring`（repeat + `_Dffuse_ST` scale [4,-1]）
+  与 `guang`（负 ST）不会被 clamp 采样到透明边缘（2026-12-23）。
   `renderMode=4` 的 mesh 原样带 positions/uv0/indices；`renderMode=1` (Stretched) 额外输出
   `velocityScale`/`lengthScale`（缺省会让粒子长度为 0 不可见；仅 Stretched 输出，保持 S6/S8/S9 golden 逐字节兼容）；
   `_UV_t` 漂移仅在 Shader `m_PropInfo.m_Props` 声明 `_UV_t` 时启用；legacy Animation 旋转曲线→`groupRotation`
@@ -534,6 +541,13 @@ S9 产物：`build/wallpapers/Asuna_S9/`（含 `assets/`、`project_manifest.jso
   Colcher y≈8367、S8 y≈1829），越界组挂到实体 `Point_Root` 变换（位置 × 实体全局缩放 + 全局平移；
   挂载 Z 旋角同步到 `nodeRotZ`/`nodeQuat`/`emitDir`；Hierarchy 粒子尺寸再乘挂载缩放均值，Local
   保持 30×）；S6 画面内 prefab（|x|≤width, |y|≤height）保持原样；越界但缺 `Point_Root` 时写 warning。
+  动作特效 prefab 根 `RectTransform` 的 scale 在走树前归一化为 1（根缩放是挂载/作者态产物，
+  如 Freesia_S5 `FX_Freesia_S5_Background_Touch01` 根 scale 1.775=1/`ui_per_spine`；不再把子粒子
+  位置/localScale 放大 1.775 倍推出画面，2026-12-23）。
+  贴图层节点支持 Unity UI `Mask` / `RectMask2D` 裁剪（子层输出世界单位 `clipRect`，跳过
+  `m_ShowMaskGraphic=0` 的遮罩图形层）与 NGUI `TweenPosition`（子层输出 `motion`/`motions`：
+  `dx/dy/duration/style/delay`，循环/往返/单次）；引擎 `TextureAnimator` 注入片元裁剪并按
+  `update(delta)` 推进位置—— Akaset_S5 电视屏内云层裁剪 + 120s/60s 循环滚动（2026-12-23）。
   `ColorModule.enabled=false` 默认仍保留旧 golden 的残留 alphaKeys 近似（`alphaSource: constant`）；
   profile/calibration 打开 `respectColorModuleEnabled: true` 时解码器输出 `alphaSource: disabled`，
   引擎对该标记强制 alpha 恒定（Colcher_S2 楼梯花不再闪；S9/S6/Akaset 既有粒子渲染不变）。

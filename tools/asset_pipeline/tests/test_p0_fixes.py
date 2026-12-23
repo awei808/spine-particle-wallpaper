@@ -320,8 +320,9 @@ class GravityAndDelayDecoderTest(unittest.TestCase):
         self.assertTrue(
             _curve_is_zero({"mode": 3, "a": 0.0, "b": 0.0, "keysA": [[0.0, 1.0]]})
         )
-        # mode 2: a*keysA == 0 but empty keysB falls back to b != 0
-        self.assertFalse(
+        # mode 2 TwoCurves shares `a` (scalar) for both curves; `b` is a
+        # constant-mode residue and must not turn a zero curve non-zero.
+        self.assertTrue(
             _curve_is_zero(
                 {"mode": 2, "a": 0.0, "b": 0.5, "keysA": [[0.0, 1.0]], "keysB": []}
             )
@@ -329,6 +330,22 @@ class GravityAndDelayDecoderTest(unittest.TestCase):
         self.assertTrue(
             _curve_is_zero(
                 {"mode": 2, "a": 0.0, "b": 0.0, "keysA": [[0.0, 1.0]], "keysB": []}
+            )
+        )
+        self.assertFalse(
+            _curve_is_zero(
+                {"mode": 2, "a": 0.5, "b": 0.0, "keysA": [[0.0, 0.0]], "keysB": []}
+            )
+        )
+        self.assertFalse(
+            _curve_is_zero(
+                {
+                    "mode": 2,
+                    "a": 0.5,
+                    "b": 0.0,
+                    "keysA": [[0.0, 0.0]],
+                    "keysB": [[0.0, 1.0]],
+                }
             )
         )
         # mode 1: scalar multiplies keys
@@ -377,7 +394,7 @@ class GravityAndDelayDecoderTest(unittest.TestCase):
                     "minCurve": {"m_Curve": [{"time": 0.0, "value": 1.0}]},
                 }
             ),
-            (0.4 * 0.5 + 0.2 * 1.0) / 2.0,
+            (0.4 * 0.5 + 0.4 * 1.0) / 2.0,
         )
         c = {
             "minMaxState": 2,
@@ -439,6 +456,8 @@ class GravityAndDelayDecoderTest(unittest.TestCase):
         model = self._build(raw, extended=False)["model"]
         curve = model["gravityModifierCurve"]
         self.assertEqual(curve["mode"], 2)
+        self.assertEqual(curve["a"], 1.0)
+        self.assertEqual(curve["b"], 1.0)  # shared scalar, minScalar residue ignored
         self.assertEqual(curve["keysA"][1], [1.0, 0.8])
         self.assertEqual(curve["keysB"][1], [1.0, 1.0])
         # full extrapolation metadata for the new curve field (even on legacy profiles)

@@ -242,7 +242,8 @@ def _curve_peak(cfg: dict[str, Any] | None) -> float:
     if mode == 1:
         return peak(a, cfg.get("keysA"))
     if mode == 2:
-        return max(peak(a, cfg.get("keysA")), peak(b, cfg.get("keysB")))
+        # TwoCurves: both curves share `a` (scalar); `b` is a constant-mode residue.
+        return max(peak(a, cfg.get("keysA")), peak(a, cfg.get("keysB")))
     if mode == 3:
         return max(0.0, a, b)
     return max(0.0, abs(a), abs(b))
@@ -993,6 +994,51 @@ def build_scene_model(
         spin = float(im.get("spin_deg_per_sec", 0.0) or 0.0)
         if abs(spin) > 1e-9:
             model["spinDegPerSec"] = round(spin, 6)
+        # Unity UI Mask / RectMask2D clipping region (2026-12-23).  The walker
+        # keeps it in UI design pixels; convert to world units at this layer's
+        # z with the same projection as the layer centre.
+        mask_rect = im.get("mask_rect")
+        if isinstance(mask_rect, dict):
+            hw = float(mask_rect.get("half_w", 0.0) or 0.0) * s
+            hh = float(mask_rect.get("half_h", 0.0) or 0.0) * s
+            if hw > 1e-6 and hh > 1e-6:
+                model["clipRect"] = {
+                    "cx": round(
+                        origin_x + (float(mask_rect.get("cx", 0.0)) + offset_x) * s, 4
+                    ),
+                    "cy": round(
+                        origin_y + (float(mask_rect.get("cy", 0.0)) + offset_y) * s, 4
+                    ),
+                    "halfW": round(hw, 4),
+                    "halfH": round(hh, 4),
+                    "rotation": round(float(mask_rect.get("deg", 0.0) or 0.0), 4),
+                }
+        # NGUI TweenPosition on the node or an ancestor: translation delta in
+        # world units over `duration` seconds, starting from the static
+        # `position` (which reflects the prefab's initial/from local position).
+        raw_motions = im.get("motions") or []
+        if isinstance(raw_motions, list) and raw_motions:
+            converted: list[dict[str, Any]] = []
+            for mv in raw_motions:
+                if not isinstance(mv, dict):
+                    continue
+                dur = float(mv.get("duration", 0.0) or 0.0)
+                if dur <= 1e-6:
+                    continue
+                entry: dict[str, Any] = {
+                    "dx": round(float(mv.get("dx", 0.0) or 0.0) * s, 4),
+                    "dy": round(float(mv.get("dy", 0.0) or 0.0) * s, 4),
+                    "duration": round(dur, 6),
+                    "style": int(mv.get("style", 0) or 0),
+                }
+                delay = float(mv.get("delay", 0.0) or 0.0)
+                if abs(delay) > 1e-9:
+                    entry["delay"] = round(delay, 6)
+                converted.append(entry)
+            if len(converted) == 1:
+                model["motion"] = converted[0]
+            elif converted:
+                model["motions"] = converted
         if bool(profile.get("emitTextureScaleX", calib.get("emitTextureScaleX", False))):
             model["scaleX"] = 1
         return model

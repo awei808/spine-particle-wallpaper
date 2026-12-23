@@ -414,6 +414,64 @@ class TrailP2DecodeTest(unittest.TestCase):
             self.assertNotIn(key, out)
 
 
+class UvWrapDecodeTest(unittest.TestCase):
+    """2026-12-23: per-slot wrap from material Texture2D (not drift-only clamp)."""
+
+    def _build_with(self, mat, *, uv_drift_from_material=True):
+        store = mock.Mock()
+        store.get.return_value = object()
+        with mock.patch(
+            "spine_particle_decoder.particle.describe_material",
+            return_value=mat,
+        ):
+            return build_particle_model(
+                store,
+                _particle_raw(),
+                [],
+                uv_drift_from_material=uv_drift_from_material,
+            )
+
+    def test_material_repeat_wrap_fixes_negative_st_sampling(self):
+        # Freesia_S5 shui_ring: texture wrap=repeat, _ST scale=[4,-1], no drift.
+        mat = dict(_MAT)
+        mat["main_tex"] = {
+            "name": "T",
+            "wrap": "repeat",
+            "scale": [4.0, -1.0],
+            "offset": [0.0, 0.0],
+        }
+        built = self._build_with(mat)
+        model = built["model"]
+        self.assertEqual(model["uv"]["wrap"], "repeat")
+        self.assertEqual(model["textureUvScale"], [4.0, -1.0])
+        # main matches uv.wrap legacy value ⇒ no redundant override
+        self.assertNotIn("textureWrap", model)
+
+    def test_mask_wrap_override_emitted_when_different(self):
+        mat = dict(_MAT)
+        mat["main_tex"] = {"name": "T", "wrap": "repeat"}
+        mat["mask_tex"] = {"name": "M", "wrap": "clamp"}
+        model = self._build_with(mat)["model"]
+        self.assertEqual(model["uv"]["wrap"], "repeat")
+        self.assertEqual(model["maskWrap"], "clamp")
+        self.assertEqual(model["maskFileName"], "M.png")
+
+    def test_texture_wrap_override_emitted_for_drift_with_clamp_texture(self):
+        mat = dict(_MAT)
+        mat["main_tex"] = {"name": "T", "wrap": "clamp"}
+        mat["uv_t_declared"] = True
+        mat["drift_x"] = 0.1
+        mat["drift_y"] = 0.0
+        with mock.patch(
+            "spine_particle_decoder.particle.material_uv_drift_enabled",
+            return_value=True,
+        ):
+            model = self._build_with(mat)["model"]
+        self.assertEqual(model["uv"]["driftX"], 0.1)
+        self.assertEqual(model["uv"]["wrap"], "repeat")
+        self.assertEqual(model["textureWrap"], "clamp")
+
+
 class ProjectorP2WhitelistTest(unittest.TestCase):
     def test_renderer_sort_mode_decoded_only_nonzero(self):
         self.assertNotIn("sortMode", describe_particle_renderer({}))
@@ -423,10 +481,14 @@ class ProjectorP2WhitelistTest(unittest.TestCase):
 
     def test_new_fields_survive_clean_particle_model(self):
         self.assertIn("emitterVelocity", PARTICLE_CONFIG_KEYS)
+        self.assertIn("textureWrap", PARTICLE_CONFIG_KEYS)
+        self.assertIn("maskWrap", PARTICLE_CONFIG_KEYS)
         model = {
             "type": "particle",
             "name": "p",
             "emitterVelocity": [3.0, -1.0],
+            "textureWrap": "repeat",
+            "maskWrap": "clamp",
             "shape": {
                 "type": 17,
                 "donutRadius": 0.2,
@@ -443,6 +505,8 @@ class ProjectorP2WhitelistTest(unittest.TestCase):
         }
         out = _clean_particle_model(model)
         self.assertEqual(out["emitterVelocity"], [3.0, -1.0])
+        self.assertEqual(out["textureWrap"], "repeat")
+        self.assertEqual(out["maskWrap"], "clamp")
         self.assertEqual(out["shape"]["donutRadius"], 0.2)
         self.assertEqual(out["shape"]["boxThickness"], [0.1, 0.2, 0.3])
         self.assertEqual(out["shape"]["randomDirectionAmount"], 0.5)

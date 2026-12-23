@@ -578,8 +578,9 @@ console.log('='.repeat(78));
     emission: burstN,
     gravityModifierCurve: {
       mode: 2,
-      a: 0.0,
-      b: 1.0,
+      // TwoCurves shares `scalar` (`a`) for both sides; `b` is a constant-mode residue.
+      a: 1.0,
+      b: 0.0,
       keysA: [[0, 0]],
       keysB: [
         [0, 1],
@@ -602,8 +603,8 @@ console.log('='.repeat(78));
     emission: burstN,
     gravityModifierCurve: {
       mode: 2,
-      a: 0.0,
-      b: 1.0,
+      a: 1.0,
+      b: 0.0,
       keysA: [[0, 0]],
       keysB: [
         [0, 1],
