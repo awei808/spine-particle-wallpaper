@@ -8,7 +8,8 @@
 //   B. 关闭自适应（contain/cover）在各视口比例下：
 //      - 自由取景范围 = **最大画幅**（最底层 texture 的完整覆盖，S9 1700×1558，y 可负）
 //      - 选中矩形始终锁定为当前屏幕比例（只平移/缩放，不自由拉伸）；
-//        缺省 = 最大画幅内最大屏幕比例矩形（锚设计中心）；displayRect 始终夹回最大画幅
+//        缺省 = 以设计画布宽度为基准的屏幕比例矩形（超出最大画幅才等比缩小，锚设计中心）；
+//        displayRect 始终夹回最大画幅
 //      - 真实 S9 config：所有 texture/video 覆盖层盖住实际展示区（无露黑）
 //      - 自定义 frameRect（平移/缩放/越界）同样无变形/无露黑、越界被夹回最大画幅
 //   C. 对齐：designRectToViewport / designPointToViewport / normalizeZones（热区）与
@@ -367,9 +368,55 @@ console.log('\n── B. 关闭自适应：no-distortion / no-leak / 自定义�
         near(def.displayRect.w, FB.w, 1e-3) &&
         near(def.displayRect.h, FB.w / (16 / 9), 1e-3) &&
         near(def.displayRect.y + def.displayRect.h / 2, H / 2, 1e-3),
-      'B0b 默认取景 = 最大画幅内最大屏幕比例矩形（锚设计画布中心）',
+      'B0b 默认取景 = 设计宽度基准屏幕比例矩形（锚设计画布中心，S9 恰与最大画幅宽一致）',
       JSON.stringify(def.displayRect)
     );
+    {
+      // P1：默认取景以设计画布宽度为基准，不再随最底层 texture 的
+      // 最大画幅宽度漂移（oversized bottom texture 不能把默认画面缩小）。
+      const wideBounds: FrameRect = { x: -621, y: -535, w: 2943, h: 1755 };
+      const defWide = resolveFrameRectForViewport(
+        null,
+        wideBounds,
+        16 / 9,
+        W / 2,
+        H / 2,
+        W,
+        H
+      );
+      check(
+        near(defWide.w / defWide.h, 16 / 9, 1e-9) &&
+          near(defWide.w, W, 1e-3) &&
+          near(defWide.h, W / (16 / 9), 1e-3) &&
+          near(defWide.x + defWide.w / 2, W / 2, 1e-3) &&
+          near(defWide.y + defWide.h / 2, H / 2, 1e-3) &&
+          defWide.x >= wideBounds.x - 1e-6 &&
+          defWide.x + defWide.w <= wideBounds.x + wideBounds.w + 1e-6 &&
+          defWide.y >= wideBounds.y - 1e-6 &&
+          defWide.y + defWide.h <= wideBounds.y + wideBounds.h + 1e-6,
+        'B0d 默认取景以设计宽度为基准（2943×1755 最大画幅仍取 1700×956，不随底图漂移）',
+        JSON.stringify(defWide)
+      );
+      const smallBounds: FrameRect = { x: 0, y: 0, w: 1200, h: 750 };
+      const defSmall = resolveFrameRectForViewport(
+        null,
+        smallBounds,
+        16 / 9,
+        W / 2,
+        H / 2,
+        W,
+        H
+      );
+      check(
+        near(defSmall.w / defSmall.h, 16 / 9, 1e-9) &&
+          defSmall.w <= smallBounds.w + 1e-6 &&
+          defSmall.h <= smallBounds.h + 1e-6 &&
+          near(defSmall.w, 1200, 1e-3) &&
+          near(defSmall.h, 1200 / (16 / 9), 1e-3),
+        'B0e 设计宽度基准超出最大画幅时等比缩小，仍不越界',
+        JSON.stringify(defSmall)
+      );
+    }
     const oldRatio = fitFree(1920, 1080, 'cover', {
       x: 300,
       y: 100,
@@ -1200,7 +1247,7 @@ console.log('\n── E. 设置面板 DOM（DOM 桩） ──');
     JSON.stringify(p2.frameRect)
   );
 
-  /** 最大取景（默认最大画幅内按屏幕比例适配） */
+  /** 最大取景（默认按设计宽度基准的屏幕比例取景） */
   click(byId('wb-set-frame-full'));
   click(byId('wb-set-save'));
   const p3 = saved[saved.length - 1];
@@ -1208,7 +1255,7 @@ console.log('\n── E. 设置面板 DOM（DOM 桩） ──');
     p3.frameRect === null &&
       p3.fitAdaptive === false &&
       p3.frameFill === 'cover',
-    'E7 点击「最大取景」：frameRect 回 null（默认最大取景），其余设置保留'
+    'E7 点击「默认取景」：frameRect 回 null（默认取景），其余设置保留'
   );
 
   /** 恢复默认取景（草稿级；仍要点保存） */

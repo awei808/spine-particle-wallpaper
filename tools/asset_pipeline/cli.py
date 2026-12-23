@@ -81,6 +81,11 @@ from tools.asset_pipeline.adapters.we_projector import (
     project_scene,
 )
 from tools.asset_pipeline.decode import audio as audio_mod
+from tools.asset_pipeline.frame_thumb import (
+    THUMBNAIL_WIDTH as FRAME_THUMB_WIDTH,
+    generate_frame_thumbnail,
+    write_frame_thumbnail_config,
+)
 from spine_particle_decoder.bundle_store import BundleStore
 from spine_particle_decoder.prefab_walk import walk_prefab_scene
 from tools.asset_pipeline.extracted import (
@@ -1155,6 +1160,7 @@ def cmd_project(args: argparse.Namespace) -> int:
             extracted_assets=raw_path.parent / ASSETS_DIRNAME,
             extracted_manifest=pkg_manifest,
             festival_manifest=festival_manifest,
+            frame_thumbnail=bool(getattr(args, "frame_thumbnail", False)),
         )
     else:
         root_raw = getattr(args, "root", None) or os.environ.get(ENV_ROOT) or raw_doc.get("resource_root")
@@ -1175,6 +1181,7 @@ def cmd_project(args: argparse.Namespace) -> int:
                 resolve_audio=resolve_audio_flag,
                 repo_root=REPO_ROOT,
                 festival_manifest=festival_manifest,
+                frame_thumbnail=bool(getattr(args, "frame_thumbnail", False)),
             )
         finally:
             store.save_cab_cache()
@@ -1195,6 +1202,8 @@ def cmd_project(args: argparse.Namespace) -> int:
     }
     if result.get("shell"):
         summary["shell"] = result["shell"]
+    if result.get("frame_thumbnail") is not None:
+        summary["frame_thumbnail"] = result["frame_thumbnail"]
     if args.json:
         _print_json(summary)
     else:
@@ -1584,6 +1593,8 @@ def _unpack_target(
         state["audio_resolved"] = bool(manifest.get("audio_resolved"))
         scene = raw_doc.get("scene") or {}
         state["warnings"] = scene.get("warnings") or []
+        if isinstance(scene.get("gameFraming"), dict):
+            state["gameFraming"] = scene["gameFraming"]
         prov = raw_doc.get("profile_provenance") or scene.get("profile_provenance")
         if isinstance(prov, dict):
             state["profile"] = prov
@@ -1743,6 +1754,8 @@ def _run_batch_target(
         cmd += ["--festival-dir", str(args.festival_dir)]
     if getattr(args, "no_festival", False):
         cmd += ["--no-festival"]
+    if getattr(args, "frame_thumbnails", False):
+        cmd += ["--frame-thumbnail"]
     ok = run_stage("project", cmd)
     if ok:
         cmd = base + ["validate", "--project", str(out_dir), "--json"]
@@ -1761,6 +1774,10 @@ def _run_batch_target(
                 )
             except Exception:
                 project_manifest = None
+        if isinstance(scene.get("gameFraming"), dict):
+            state["gameFraming"] = scene["gameFraming"]
+        elif isinstance((project_manifest or {}).get("gameFraming"), dict):
+            state["gameFraming"] = project_manifest["gameFraming"]
         prov = (
             (project_manifest or {}).get("profile")
             or raw_doc.get("profile_provenance")
@@ -1796,6 +1813,75 @@ def _run_batch_target(
     state["finished_at"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
     _write_state(state_dir, slug, state)
     return state
+
+
+def _update_manifest_frame_thumbnail(project: Path, info: dict[str, Any]) -> None:
+    manifest_path = project / "project_manifest.json"
+    if not manifest_path.is_file():
+        return
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8-sig"))
+    except Exception:
+        return
+    if not isinstance(manifest, dict):
+        return
+    manifest["frame_thumbnail"] = info
+    exported = manifest.get("exported")
+    if isinstance(exported, dict):
+        theme = exported.get("theme_assets")
+        fname = info.get("file")
+        if isinstance(theme, list) and isinstance(fname, str) and fname not in theme:
+            theme.append(fname)
+    tmp = manifest_path.with_name(f".{manifest_path.name}.tmp-{uuid.uuid4().hex[:8]}")
+    try:
+        tmp.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + chr(10), encoding="utf-8")
+        os.replace(tmp, manifest_path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def cmd_frame_thumbnails(args: argparse.Namespace) -> int:
+    """Regenerate max-frame thumbnails for already built wallpaper projects."""
+    root = Path(args.out).expanduser() if getattr(args, "out", None) else (REPO_ROOT / "build" / "wallpapers")
+    if not root.is_dir():
+        raise PipelineError(f"wallpapers root not found: {root}")
+    only = str(getattr(args, "only", "") or "")
+    width = int(getattr(args, "width", 0) or FRAME_THUMB_WIDTH)
+    projects = sorted(
+        p for p in root.iterdir()
+        if p.is_dir() and (p / "assets" / "config.json").is_file()
+        and (not only or only in p.name)
+    )
+    results = []
+    failed = 0
+    for project in projects:
+        info = generate_frame_thumbnail(project, slug=project.name, width=width)
+        if info.get("generated"):
+            write_frame_thumbnail_config(project / "assets" / "config.json", str(info["file"]))
+            _update_manifest_frame_thumbnail(project, info)
+        else:
+            failed += 1
+        results.append({"slug": project.name, **info})
+    summary = {
+        "out": str(root),
+        "targets": len(projects),
+        "generated": sum(1 for r in results if r.get("generated")),
+        "skipped": failed,
+        "results": results,
+    }
+    if getattr(args, "json", False):
+        _print_json(summary)
+    else:
+        print(
+            f"frame-thumbnails: targets={summary['targets']} generated={summary['generated']} "
+            f"skipped={summary['skipped']}"
+        )
+        for r in results:
+            if r.get("generated"):
+                print(f"  - {r['slug']}: {r.get('file')} ({r.get('viewport')})")
+            else:
+                print(f"  - {r['slug']}: skipped: {r.get('reason')}")
+    return 0 if failed == 0 else 1
 
 
 def cmd_batch(args: argparse.Namespace) -> int:
@@ -2279,6 +2365,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--no-audio", action="store_true", help="跳过 voice/bgm 提取")
     p.add_argument("--festival-dir", help=f"节日语音缓存目录（默认 {DEFAULT_FESTIVAL_DIR}）")
     p.add_argument("--no-festival", action="store_true", help="不注入节日特殊语音")
+    p.add_argument(
+        "--frame-thumbnail",
+        action="store_true",
+        help="生成最大画幅缩略图 assets/<slug>_FrameThumb.png 并写入 config.frameThumbnail（需引擎壳 + Playwright）",
+    )
     p.add_argument("--json", action="store_true", help="输出 JSON")
     p.set_defaults(handler=cmd_project)
 
@@ -2314,6 +2405,17 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--json", action="store_true", help="输出 JSON")
     p.set_defaults(handler=cmd_unpack)
 
+    # frame-thumbnails
+    p = sub.add_parser(
+        "frame-thumbnails",
+        help="为已生成工程补拍最大画幅缩略图并写入 config.frameThumbnail",
+    )
+    p.add_argument("--out", help="壁纸工程根目录（默认 build/wallpapers）")
+    p.add_argument("--only", help="只处理名称包含该子串的工程")
+    p.add_argument("--width", type=int, default=FRAME_THUMB_WIDTH, help=f"缩略图宽度（默认 {FRAME_THUMB_WIDTH}）")
+    p.add_argument("--json", action="store_true", help="输出 JSON")
+    p.set_defaults(handler=cmd_frame_thumbnails)
+
     # batch
     p = sub.add_parser("batch", help="按 catalog 批量生成（优先使用已解包资源，失败隔离 + per-skin state）")
     p.add_argument("--catalog", help="catalog JSON")
@@ -2333,6 +2435,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--skip-audio", action="store_true", help="跳过 voice/bgm 提取")
     p.add_argument("--festival-dir", help=f"节日语音缓存目录（默认 {DEFAULT_FESTIVAL_DIR}）")
     p.add_argument("--no-festival", action="store_true", help="不注入节日特殊语音")
+    p.add_argument(
+        "--frame-thumbnails",
+        action="store_true",
+        help="为每项生成最大画幅缩略图并写入 config.frameThumbnail（需引擎壳 + Playwright）",
+    )
     p.add_argument("--ts", action="store_true", help="每项运行 TS 校验脚本")
     p.add_argument("--json", action="store_true", help="输出 JSON")
     p.set_defaults(handler=cmd_batch)

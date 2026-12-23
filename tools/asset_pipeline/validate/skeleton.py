@@ -266,6 +266,31 @@ def validate_project(project_dir: Path | str, *, audio_resolved: bool | None = N
         errors.append("subtitle.skin.image is missing (subtitle bubble disabled)")
     report["checks"]["uiSkin"] = {"image": skin_image, "exists": not skin_missing}
 
+    # optional max-frame thumbnail referenced by the free-framing preview map
+    frame_thumb = cfg.get("frameThumbnail")
+    if frame_thumb is not None and frame_thumb != "":
+        if not isinstance(frame_thumb, str) or not frame_thumb.strip():
+            errors.append("invalid frameThumbnail: must be a non-empty string")
+            report["checks"]["frameThumbnail"] = {"file": None, "exists": False}
+        else:
+            thumb = frame_thumb.strip()
+            # Same resolution as settingsPanel: leading ``assets/`` resolves from
+            # the project root; anything else resolves under assets/.
+            rel = thumb.replace("\\", "/")
+            if rel.lower().startswith("assets/"):
+                target = assets / rel[len("assets/"):]
+            else:
+                target = assets / rel
+            frame_thumb_exists = target.is_file()
+            if not frame_thumb_exists:
+                errors.append(f"missing frameThumbnail image: {frame_thumb}")
+            report["checks"]["frameThumbnail"] = {
+                "file": thumb,
+                "exists": frame_thumb_exists,
+            }
+    else:
+        report["checks"]["frameThumbnail"] = {"file": None, "exists": False}
+
     # voice / bgm existence — only when audio was actually produced for this
     # project (`--no-audio` runs skip the transcode on purpose)
     voices = collect_voice_files(events)

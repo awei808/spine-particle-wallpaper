@@ -2,8 +2,9 @@
 """Generate max-frame thumbnails of generated wallpapers via Playwright.
 
 Runs each wallpaper in a fresh browser context (fresh localStorage) with
-fitAdaptive:false so the free-frame view shows the full max frame when the
-viewport aspect equals the max-frame aspect. Captures only the WebGL canvas.
+fitAdaptive:false and an explicit frameRect equal to the max frame (the
+runtime's default free-frame rect is design-width based now), so the capture
+shows the full max frame. Captures only the WebGL canvas.
 
 ★ Thumbnail must show **idle** (待机动作), not a greeting/touch action:
 auto events are disabled through localStorage overrides and the page is
@@ -12,10 +13,14 @@ engine is ready (before boot greeting), then we wait for the picture to
 settle before screenshotting.
 """
 import json
-import math
 import sys
 from pathlib import Path
 
+_ROOT = Path(__file__).resolve().parent.parent
+if str(_ROOT) not in sys.path:
+    sys.path.insert(0, str(_ROOT))
+
+from tools.asset_pipeline.frame_geometry import frame_bounds  # noqa: E402
 from playwright.sync_api import sync_playwright
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -30,35 +35,6 @@ SLUGS = sys.argv[3:] or [
     "Colcher_S2",
     "Akaset_S4",
 ]
-
-
-def frame_bounds(cfg: dict) -> tuple[float, float, float, float]:
-    """Mirror frameGeometry.maxFrameRectOf (bottom-most texture coverage)."""
-    W = cfg.get("width", 1700)
-    H = cfg.get("height", 750)
-    fov = cfg.get("fov", 75)
-    cam_x = cfg.get("cameraX", 0)
-    tan_half = math.tan(math.radians(fov) / 2)
-    layers = []
-    for m in cfg.get("meshes") or []:
-        if not isinstance(m, dict) or m.get("type") != "texture" or not isinstance(m.get("position"), dict):
-            continue
-        layers.append(m)
-    if not layers:
-        return (0.0, 0.0, W, H)
-    b = min(layers, key=lambda m: m["position"]["z"])
-    w = (b.get("width") or 1) * (b.get("scale") or 1)
-    h = (b.get("height") or 1) * (b.get("scale") or 1)
-    z = abs(b["position"]["z"])
-    half_h = z * tan_half
-    bottom = b["position"]["y"] - h / 2
-    cam_y = half_h + bottom if half_h + bottom > 0 else 0
-    px_world = (2 * half_h) / H
-    x0 = W / 2 + (b["position"]["x"] - w / 2 - cam_x) / px_world
-    x1 = W / 2 + (b["position"]["x"] + w / 2 - cam_x) / px_world
-    y0 = H / 2 - (b["position"]["y"] + h / 2 - cam_y) / px_world
-    y1 = H / 2 - (b["position"]["y"] - h / 2 - cam_y) / px_world
-    return (min(x0, x1), min(y0, y1), abs(x1 - x0), abs(y1 - y0))
 
 
 def main() -> None:
@@ -84,9 +60,11 @@ def main() -> None:
             vw = TARGET_W
             vh = max(1, round(vw * bh / bw))
             context = browser.new_context(viewport={"width": vw, "height": vh}, device_scale_factor=1)
+            frame_rect = {"x": bx, "y": by, "w": bw, "h": bh}
             context.add_init_script(
                 "try { localStorage.setItem('wb.swe.settings.v1', JSON.stringify({"
-                "fitAdaptive:false, frameFill:'contain', showDisclaimer:false, "
+                "fitAdaptive:false, frameFill:'contain', "
+                "frameRect:" + json.dumps(frame_rect) + ", showDisclaimer:false, "
                 "showArchive:false, panelOpen:false, cornerCollapsed:true, "
                 # 缩略图必须拍待机动作：先关掉全部事件通道与常驻序列，防止任何自动动作触发
                 "resumeKinds:[], touchKinds:[], standbyKinds:[], idleSequenceEnabled:false"

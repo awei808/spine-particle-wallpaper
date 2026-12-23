@@ -1,9 +1,9 @@
 """Verify that an engine shell supports the current free-framing geometry.
 
-The pipeline generates ``config.fitAdaptive=false`` (free framing) for skins
-without a manual profile and omits ``frameRect`` so the runtime computes the
-default max-frame rect.  That requires a current shell bundle containing the
-new geometry (``maxFrameRectOf`` / ``resolveFrameRectForViewport``); old shells
+Generated projects may enable ``config.fitAdaptive=false`` (free framing, an
+explicit profile/user choice; candidate defaults are adaptive width now) and
+rely on the current geometry (``maxFrameRectOf`` / ``resolveFrameRectForViewport``).
+The pipeline still verifies a fresh shell bundle as its baseline; old shells
 (e.g. the tracked demo bundle or pre-framing project copies) either ignore
 ``fitAdaptive`` or treat a missing ``frameRect`` as the plain design canvas.
 
@@ -236,9 +236,9 @@ def _fail(
     raise PipelineError(
         f"engine shell at {shell_dir} does not support current free-framing geometry: "
         f"{reason}{missing_txt}. (checked via {method}){stale_txt} "
-        "Generated configs default missing manual profiles to free framing "
-        "(config.fitAdaptive=false, frameRect omitted -> runtime max-frame geometry), "
-        "which requires a current bundle with maxFrameRectOf/resolveFrameRectForViewport. "
+        "The pipeline baseline requires a current bundle with "
+        "maxFrameRectOf/resolveFrameRectForViewport (free-framing geometry is opt-in; "
+        "candidate defaults are adaptive width but explicit profiles may enable free framing). "
         "Fix: run `npm run build` and pass `--shell-from dist` (or a freshly generated "
         "project with engine-manifest.json); do not reuse the stale demo/S9 shell or "
         "an old project bundle."

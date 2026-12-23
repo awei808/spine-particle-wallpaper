@@ -84,7 +84,7 @@ def _scene() -> dict:
             "height": 750,
             "fov": 59.255924,
             "cameraX": 0.0,
-            "fitAdaptive": False,
+            "fitAspect": "width",
         },
         "textures": [
             {
@@ -208,8 +208,11 @@ class CandidateProfileTest(unittest.TestCase):
             prov = raw["_provenance"]
             self.assertEqual(prov["kind"], "generated_candidate")
             self.assertIs(prov["calibrated"], False)
-            self.assertEqual(prov["framing"]["fitAdaptive"], False)
-            self.assertIs(raw["canvas"]["fitAdaptive"], False)
+            self.assertEqual(prov["framing"]["mode"], "adaptive_width")
+            self.assertEqual(prov["framing"]["fitAdaptive"], True)
+            self.assertEqual(prov["framing"]["fitAspect"], "width")
+            self.assertNotIn("fitAdaptive", raw["canvas"])
+            self.assertEqual(raw["canvas"]["fitAspect"], "width")
             self.assertNotIn("frameRect", raw["canvas"])
             # FOV is inherited framework default, not measured/invented here.
             self.assertNotIn("fov", raw["canvas"])
@@ -385,7 +388,7 @@ class CandidateProfileTest(unittest.TestCase):
                 )
             self.assertEqual(seen, [False])
 
-    def test_candidate_scene_config_is_free_framing_without_invented_fov_or_frame_rect(self):
+    def test_candidate_scene_config_is_adaptive_width_without_invented_fov_or_frame_rect(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             profiles, gen = _profile_fixture(root)
@@ -407,7 +410,8 @@ class CandidateProfileTest(unittest.TestCase):
                 prof,
                 base_dir=Path("."),
             )
-            self.assertIs(scene["canvas"]["fitAdaptive"], False)
+            self.assertNotIn("fitAdaptive", scene["canvas"])
+            self.assertEqual(scene["canvas"]["fitAspect"], "width")
             self.assertNotIn("frameRect", scene["canvas"])
             self.assertEqual(scene["canvas"]["fov"], 59.255924)
             self.assertEqual(scene["profile_provenance"]["source"], "generated_candidate")
@@ -421,7 +425,7 @@ class CandidateProfileTest(unittest.TestCase):
             # stale extract-time candidate warning with a different path is replaced, not duplicated
             warnings: list[str] = [
                 "using generated uncalibrated candidate profile work/old/T_S1.json "
-                "(free framing fitAdaptive=false; not a manual calibration)"
+                "(adaptive width framing fitAspect=width; not a manual calibration)"
             ]
             cfg, _ = build_config_document(scene, prof, warnings)
             self.assertEqual(
@@ -432,7 +436,8 @@ class CandidateProfileTest(unittest.TestCase):
                 ),
                 1,
             )
-            self.assertIs(cfg["fitAdaptive"], False)
+            self.assertNotIn("fitAdaptive", cfg)
+            self.assertEqual(cfg["fitAspect"], "width")
             self.assertNotIn("frameRect", cfg)
             self.assertNotIn("minAspect", cfg)
             self.assertNotIn("maxAspect", cfg)
@@ -543,7 +548,8 @@ class CandidateProfileTest(unittest.TestCase):
                 resolve_audio=False,
             )
             cfg = json.loads((out / "assets" / "config.json").read_text(encoding="utf-8"))
-            self.assertIs(cfg["fitAdaptive"], False)
+            self.assertNotIn("fitAdaptive", cfg)
+            self.assertEqual(cfg["fitAspect"], "width")
             self.assertNotIn("frameRect", cfg)
             saved = json.loads((out / "project_manifest.json").read_text(encoding="utf-8"))
             self.assertEqual(saved["profile"]["source"], "generated_candidate")
@@ -921,7 +927,8 @@ class BatchStateProvenanceTest(unittest.TestCase):
             )
             self.assertEqual(project_manifest["profile"]["source"], "generated_candidate")
             cfg = json.loads((out / "T_S1" / "assets" / "config.json").read_text(encoding="utf-8"))
-            self.assertIs(cfg["fitAdaptive"], False)
+            self.assertNotIn("fitAdaptive", cfg)
+            self.assertEqual(cfg["fitAspect"], "width")
             self.assertNotIn("frameRect", cfg)
             # candidate persisted only in the generated store
             self.assertTrue((gen / "overrides" / "T_S1.json").is_file())

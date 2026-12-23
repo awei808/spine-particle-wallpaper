@@ -16,9 +16,10 @@ Resolution order (highest first):
 
 Manual profiles are never written to or overwritten.  The generated store is
 ignored by git (``work/`` is local-only) and its contents are deliberately
-uncalibrated: candidates enable free framing (``canvas.fitAdaptive=false``)
-and omit ``frameRect`` / do not invent a per-skin ``fov``; the runtime computes
-the default max-frame rect from the generated scene geometry.
+uncalibrated: candidates use adaptive width framing for desktop viewports
+(``canvas.fitAspect="width"``, ``fitAdaptive`` left at its runtime default of
+true) and omit ``frameRect`` / do not invent a per-skin ``fov``.  Free framing
+remains an explicit user setting / manual profile choice.
 """
 
 from __future__ import annotations
@@ -101,10 +102,12 @@ def generated_profile_path(
 def candidate_profile_document(slug: str) -> dict[str, Any]:
     """Deterministic uncalibrated defaults for skins without a manual profile.
 
-    Deliberately omits ``fov`` and ``fitAspect`` (inherited framework defaults,
-    not measured per skin) and omits ``frameRect`` so the current runtime's
-    free-framing default (max-frame geometry) applies.  ``canvas.fitAdaptive``
-    is ``False``: the free-framing path.
+    Deliberately omits ``fov`` (inherited framework default, not measured per
+    skin) and omits ``frameRect`` (unused with adaptive framing).  Framing is
+    adaptive **width** (``fitAspect: "width"``, ``fitAdaptive`` omitted => the
+    runtime default true), matching the desktop/PC target; the in-game height
+    alignment is a deliberate per-profile choice (mobile 20:9 etc.).  Free
+    framing is opt-in via the settings panel or a manual profile.
     """
     calibration = json.loads(json.dumps(DEFAULT_PROFILE["calibration"]))
     return {
@@ -116,7 +119,7 @@ def candidate_profile_document(slug: str) -> dict[str, Any]:
             "dpr": DEFAULT_PROFILE["canvas"]["dpr"],
             "antialias": DEFAULT_PROFILE["canvas"]["antialias"],
             "maxFps": DEFAULT_PROFILE["canvas"]["maxFps"],
-            "fitAdaptive": False,
+            "fitAspect": "width",
         },
         # New uncalibrated skins have no golden byte-identity constraint:
         # use the full modern particle schema so curves keep Unity endpoint
@@ -127,8 +130,9 @@ def candidate_profile_document(slug: str) -> dict[str, Any]:
         "uvDriftFromMaterial": True,
         "calibration": calibration,
         "_note": (
-            "Generated uncalibrated candidate defaults (no manual profile). "
-            "Manual profile wins; place calibration in profiles/overrides/<slug>.json."
+            "Generated uncalibrated candidate defaults (no manual profile): "
+            "adaptive width framing (PC default). Manual profile wins; place "
+            "calibration in profiles/overrides/<slug>.json."
         ),
         "_provenance": {
             "schema": 1,
@@ -140,15 +144,17 @@ def candidate_profile_document(slug: str) -> dict[str, Any]:
             "manual_profile": f"profiles/overrides/{slug}.json",
             "manual_profile_present": False,
             "framing": {
-                "mode": "free",
-                "fitAdaptive": False,
-                "frameRect": "omitted (runtime default max-frame geometry)",
+                "mode": "adaptive_width",
+                "fitAdaptive": True,
+                "fitAspect": "width",
+                "frameRect": "omitted (unused with adaptive framing)",
                 "fov": "inherited framework default (not calibrated)",
             },
             "notes": [
                 "No manual per-skin profile; deterministic uncalibrated defaults.",
                 "Manual per-skin profile wins if present; this store is regenerated on demand.",
-                "FrameRect is omitted so the runtime computes default free-framing geometry.",
+                "Framing uses adaptive width (fitAspect=width) for desktop viewports; free framing is opt-in.",
+                "FrameRect is omitted; it is only used by the opt-in free-framing mode.",
                 "FOV is not invented/measured for this skin; framework default is inherited.",
             ],
         },
@@ -177,6 +183,55 @@ def _write_bytes_atomic(path: Path, data: bytes) -> None:
         raise
 
 
+def _legacy_free_candidate_document(slug: str) -> dict[str, Any]:
+    """Exact pre-2026-12-23 canonical candidate document (for migration only)."""
+    doc = candidate_profile_document(slug)
+    canvas = dict(doc["canvas"])
+    canvas.pop("fitAspect", None)
+    canvas["fitAdaptive"] = False
+    doc["canvas"] = canvas
+    doc["_note"] = (
+        "Generated uncalibrated candidate defaults (no manual profile). "
+        "Manual profile wins; place calibration in profiles/overrides/<slug>.json."
+    )
+    prov = doc["_provenance"]
+    prov["framing"] = {
+        "mode": "free",
+        "fitAdaptive": False,
+        "frameRect": "omitted (runtime default max-frame geometry)",
+        "fov": "inherited framework default (not calibrated)",
+    }
+    prov["notes"] = [
+        "No manual per-skin profile; deterministic uncalibrated defaults.",
+        "Manual per-skin profile wins if present; this store is regenerated on demand.",
+        "FrameRect is omitted so the runtime computes default free-framing geometry.",
+        "FOV is not invented/measured for this skin; framework default is inherited.",
+    ]
+    return doc
+
+
+def _is_legacy_free_candidate(data: dict[str, Any]) -> bool:
+    """True only for the exact canonical pre-2026-12-23 free-framing candidate.
+
+    Full-document comparison: any local edit (extra top-level key, canvas
+    calibration, config/events reference, etc.) makes this False, so edited
+    candidates are never overwritten.  ``pipeline_version`` is ignored because
+    the legacy store may have been written by an earlier pipeline version.
+    """
+    if not isinstance(data, dict):
+        return False
+    slug = data.get("skin")
+    if not isinstance(slug, str) or not slug:
+        return False
+    expected = _legacy_free_candidate_document(slug)
+    actual = json.loads(json.dumps(data))
+    for doc in (actual, expected):
+        prov = doc.get("_provenance")
+        if isinstance(prov, dict):
+            prov.pop("pipeline_version", None)
+    return actual == expected
+
+
 def ensure_generated_candidate(
     slug: str,
     path: Path,
@@ -187,13 +242,15 @@ def ensure_generated_candidate(
 
     An existing valid JSON dict is honoured (so a locally edited candidate is
     what the fingerprint sees); a missing/invalid file is written from the
-    canonical ``candidate_profile_bytes`` only when ``persist`` is true.  It
-    never writes anywhere except ``path`` (the generated store).
+    canonical ``candidate_profile_bytes`` only when ``persist`` is true.  The
+    old canonical free-framing candidate is migrated to the adaptive-width
+    default; edited candidates are never overwritten.  It never writes
+    anywhere except ``path`` (the generated store).
     """
     if path.is_file():
         try:
             data = json.loads(path.read_text(encoding="utf-8-sig"))
-            if isinstance(data, dict):
+            if isinstance(data, dict) and not _is_legacy_free_candidate(data):
                 return data
         except Exception:
             pass
@@ -350,12 +407,20 @@ def profile_fingerprint(
     data: dict[str, Any] | None = None
     if source == "generated_candidate":
         if path.is_file():
-            _hash_file_into(h, path, "generated_candidate")
             try:
                 parsed = load_jsonc(path)
                 data = parsed if isinstance(parsed, dict) else None
             except Exception:
                 data = None
+            if isinstance(data, dict) and _is_legacy_free_candidate(data):
+                # Migrate the fingerprint to the new canonical bytes so an old
+                # extracted package built with the legacy free-framing default
+                # is invalidated even before ensure_generated_candidate rewrites
+                # the file.
+                h.update(b"generated_candidate\0")
+                _hash_bytes_into(h, candidate_profile_bytes(slug), path.name)
+            else:
+                _hash_file_into(h, path, "generated_candidate")
         else:
             # Hash canonical bytes with the same shape as an on-disk file so
             # a cache built before the candidate was written stays valid.
@@ -404,7 +469,7 @@ def profile_warnings(profile: dict[str, Any] | None) -> list[str]:
     path = summary.get("path") or "generated candidate profile"
     return [
         CANDIDATE_WARNING_PREFIX
-        + f"{path} (free framing fitAdaptive=false; not a manual calibration)"
+        + f"{path} (adaptive width framing fitAspect=width; not a manual calibration)"
     ]
 
 

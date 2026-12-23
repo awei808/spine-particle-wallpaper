@@ -2925,7 +2925,7 @@ export const createSettingsPanel = (
   /**
    * 自由取景（TODO §1.4 N1）：关闭 `fitAspect` 自适应，在**最大画幅**内取景。
    *
-   * 全部零键盘自绘：开关、可拖预览 map + 小按钮（平移/缩放/最大取景/恢复默认）。
+   * 全部零键盘自绘：开关、可拖预览 map + 小按钮（平移/缩放/默认取景/恢复默认）。
    * map 底层铺最大画幅缩略图（`config.frameThumbnail`）；蓝色框 = 选中显示矩形
    * `frameRect`。矩形比例直接读取当前屏幕比例并**锁定**（只允许平移/缩放，
    * 不再自由拉伸），且限制在最大画幅内（最底层 texture 的完整覆盖）。
@@ -3090,7 +3090,7 @@ export const createSettingsPanel = (
     frameEditor
   );
 
-  /** 最大画幅内的**默认取景**：最大屏幕比例矩形，锚设计中心并夹回最大画幅内 */
+  /** **默认取景**：以设计画布宽度为基准按屏幕比例计算（超出最大画幅才等比缩小），锚设计中心并夹回最大画幅内 */
   const defaultRectNow = (): FrameRect =>
     resolveFrameRectForViewport(
       null,
@@ -3102,7 +3102,7 @@ export const createSettingsPanel = (
       frameDesignH
     );
 
-  /** 当前草稿的显示矩形（空/非法 ⇒ 默认最大取景；比例始终锁定当前屏幕） */
+  /** 当前草稿的显示矩形（空/非法 ⇒ 默认取景；比例始终锁定当前屏幕） */
   const displayRectNow = (): FrameRect => {
     const norm = normalizeFrameRect(
       draft.frameRect,
@@ -3158,7 +3158,7 @@ export const createSettingsPanel = (
       '×' +
       Math.round(rect.h) +
       (isDefault
-        ? '（默认最大取景）'
+        ? '（默认取景）'
         : '（缩放 ' + (def.w / rect.w).toFixed(2) + '×）') +
       ' · 比例锁定 ' +
       vpAspect.toFixed(2) +
@@ -3248,15 +3248,15 @@ export const createSettingsPanel = (
   );
   makeFrameTool(
     'wb-set-frame-full',
-    '最大取景',
-    '恢复默认最大取景（最大画幅内按当前屏幕比例取最大矩形，锚设计中心）',
+    '默认取景',
+    '恢复默认取景（以设计宽度为基准按当前屏幕比例计算，超出最大画幅才等比缩小，锚设计中心）',
     () => setDraftFrameRect(null)
   );
   const btnFrameReset = createEl('button', BTN_TINY, frameTools);
   btnFrameReset.id = 'wb-set-frame-reset';
   btnFrameReset.textContent = '恢复默认取景';
   btnFrameReset.title =
-    '恢复默认取景（开启自适应 + 留边 + 默认最大取景）；仍要点底部「保存并应用」生效。';
+    '恢复默认取景（开启自适应 + 留边 + 默认取景）；仍要点底部「保存并应用」生效。';
   btnFrameReset.addEventListener('click', () => {
     draft.fitAdaptive = true;
     draft.frameFill = 'contain';

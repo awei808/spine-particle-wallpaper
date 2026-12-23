@@ -549,8 +549,9 @@ export const computeFitView = (
     }
   } else {
     // ── 关闭自适应：在最大画幅内按屏幕比例锁定矩形（只平移/缩放） ──
-    // `resolveFrameRectForViewport`：raw 为空 ⇒ 最大画幅内能放下的最大屏幕比例矩形，
-    // 锚在设计画布中心并夹回最大画幅内；已有矩形比例不同 ⇒ 以中心/宽度为准锁定比例。
+    // `resolveFrameRectForViewport`：raw 为空 ⇒ 以设计画布宽度为基准、按屏幕比例
+    // 计算默认矩形（超出最大画幅才等比缩小），锚在设计画布中心并夹回最大画幅内；
+    // 已有矩形比例不同 ⇒ 以中心/宽度为准锁定比例。
     displayRect = resolveFrameRectForViewport(
       opts.frameRect,
       frameBounds,

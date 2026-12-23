@@ -8,7 +8,7 @@ See ``tools/asset_pipeline/README.md`` and
 """
 
 __version__ = "0.2.0"
-PIPELINE_VERSION = "p1.0"
+PIPELINE_VERSION = "p1.1"
 
 # Standalone particle runtime/decoder lives in the git submodule
 # `packages/spine-particle-runtime` (Python package `spine_particle_decoder`).

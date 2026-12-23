@@ -19,6 +19,7 @@ from spine_particle_decoder.bundle_store import BundleStore
 from ..decode.spine_unit import extract_spine_unit
 from ..errors import DependencyError, PipelineError
 from ..framing import normalize_explicit_frame_rect
+from ..frame_thumb import generate_frame_thumbnail, write_frame_thumbnail_config
 from ..profiles import (
     apply_profile_warnings,
     profile_public_summary,
@@ -216,6 +217,9 @@ def _copy_ui_theme_assets(
     skin = sub.get("skin") if isinstance(sub, dict) else None
     if isinstance(skin, dict) and isinstance(skin.get("image"), str):
         names.append(Path(skin["image"]).name)
+    thumb = cfg.get("frameThumbnail")
+    if isinstance(thumb, str) and thumb.strip():
+        names.append(Path(thumb).name)
     for n in _UI_THEME_ASSETS:
         if n not in names:
             names.append(n)
@@ -371,6 +375,15 @@ def build_config_document(
     cfg = _deep_merge(template, config_override)
     canvas = scene.get("canvas") or {}
     profile_canvas = profile.get("canvas") if isinstance(profile.get("canvas"), dict) else {}
+    # Migrated canonical generated candidates are adaptive width: an old
+    # extracted scene.json still carries the legacy candidate's fitAdaptive=false.
+    # Do not let that stale scene field override the migrated profile; an
+    # explicitly edited candidate (which writes fitAdaptive in profile canvas)
+    # or a manual profile keeps its own framing.
+    skip_stale_candidate_fit_adaptive = (
+        profile.get("_profile_source") == "generated_candidate"
+        and "fitAdaptive" not in profile_canvas
+    )
     for k in (
         "width",
         "height",
@@ -383,6 +396,8 @@ def build_config_document(
         "fitAdaptive",
         "frameFill",
     ):
+        if k == "fitAdaptive" and skip_stale_candidate_fit_adaptive:
+            continue
         if k in canvas:
             cfg[k] = canvas[k]
         elif k in ("fitAdaptive", "frameFill") and k in profile_canvas:
@@ -796,6 +811,7 @@ def _project_scene_into(
     extracted_assets: Path | str | None = None,
     extracted_manifest: dict[str, Any] | None = None,
     festival_manifest: dict[str, Any] | None = None,
+    frame_thumbnail: bool = False,
 ) -> dict[str, Any]:
     out_dir = Path(out_dir)
     assets_dir = out_dir / "assets"
@@ -875,6 +891,42 @@ def _project_scene_into(
                 shutil.copy2(sp, out_dir / name)
         write_engine_manifest(out_dir, shell_info)
 
+    # optional max-frame thumbnail for the free-framing settings preview map
+    thumbnail_info: dict[str, Any] | None = None
+    if frame_thumbnail:
+        thumbnail_info = generate_frame_thumbnail(
+            out_dir,
+            slug=str(scene.get("slug") or out_dir.name),
+        )
+        if thumbnail_info.get("generated"):
+            write_frame_thumbnail_config(config_path, str(thumbnail_info["file"]))
+            fname = str(thumbnail_info["file"])
+            if fname not in exported["theme_assets"]:
+                exported["theme_assets"].append(fname)
+        else:
+            warnings.append(
+                "frame thumbnail skipped: " + str(thumbnail_info.get("reason") or "unknown reason")
+            )
+
+    game_framing = scene.get("gameFraming")
+    if not isinstance(game_framing, dict):
+        scene_canvas = scene.get("canvas") or {}
+        game_framing = {
+            "available": False,
+            "source": "pre_extracted_scene",
+            "reason": "extracted scene predates CanvasScaler gameFraming metadata; re-run unpack",
+            "fit_aspect": None,
+            "match_width_or_height": None,
+            "reference_resolution": None,
+            "design_canvas": {
+                "width": int(round(float(scene_canvas.get("width", cfg.get("width", 1700)) or 1700))),
+                "height": int(round(float(scene_canvas.get("height", cfg.get("height", 750)) or 750))),
+            },
+        }
+        warnings.append(
+            "scene has no gameFraming metadata (extracted before CanvasScaler parsing); "
+            "re-run unpack to refresh"
+        )
     result = {
         "out_dir": str(out_dir),
         "assets_dir": str(assets_dir),
@@ -891,7 +943,10 @@ def _project_scene_into(
         "exported": exported,
         "warnings": warnings,
         "profile": profile_public_summary(profile),
+        "gameFraming": game_framing,
     }
+    if thumbnail_info is not None:
+        result["frame_thumbnail"] = thumbnail_info
     if shell_info is not None:
         result["shell"] = shell_info
     # strip bulky metadata from manifest
@@ -929,6 +984,7 @@ def project_scene(
     extracted_assets: Path | str | None = None,
     extracted_manifest: dict[str, Any] | None = None,
     festival_manifest: dict[str, Any] | None = None,
+    frame_thumbnail: bool = False,
 ) -> dict[str, Any]:
     """Build a project in staging and atomically replace the destination.
 
@@ -954,6 +1010,7 @@ def project_scene(
             extracted_assets=extracted_assets,
             extracted_manifest=extracted_manifest,
             festival_manifest=festival_manifest,
+            frame_thumbnail=frame_thumbnail,
         )
         # Keep existing per-project WE metadata when the shell source (e.g.
         # dist/) does not carry its own project.json/preview.jpg.  This applies
@@ -974,6 +1031,12 @@ def project_scene(
         manifest_path = staging_dir / "project_manifest.json"
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
         manifest.update(path_map)
+        thumb_info = manifest.get("frame_thumbnail")
+        if isinstance(thumb_info, dict) and isinstance(thumb_info.get("path"), str):
+            fixed_thumb_path = str(final_assets / Path(thumb_info["path"]).name)
+            thumb_info["path"] = fixed_thumb_path
+            if isinstance(result.get("frame_thumbnail"), dict):
+                result["frame_thumbnail"]["path"] = fixed_thumb_path
         manifest_path.write_text(
             json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
         )

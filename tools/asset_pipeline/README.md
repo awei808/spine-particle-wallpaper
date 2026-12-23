@@ -7,10 +7,10 @@ Web 壁纸工程（`config.json` + `events.jsonc` + assets）」整理成可重�
 
 当前进度：**P0 完成；P1 S9 端到端闭环已跑通（2026-12-19）；P2 S6/S8 批量生成已跑通（2026-12-19）；
 已解包资源缓存（`unpack` → `work/extracted/<slug>/`）已接入（2026-12-20）；无手动 profile 的皮肤
-生成独立候选 profile + 自由取景默认（2026-12-22）**。
+生成独立候选 profile + 自适应按宽默认（2026-12-23 起；2026-12-22 曾为自由取景）**。
 - 已实现命令：`doctor` / `restore`（dry-run 默认，`--apply` 才写且强制 MD5） / `index`（sqlite）/
   `catalog` / `plan` / **`extract`** / **`project`** / **`validate`** / **`unpack`** / **`batch`** /
-  **`festival-unpack`**（按角色解包节日特殊语音）。
+  **`frame-thumbnails`**（补拍最大画幅缩略图）/ **`festival-unpack`**（按角色解包节日特殊语音）。
 - 一次 `unpack` 把选中的皮肤从源 AB 解成 `work/extracted/<slug>/`（`scene.json` + `assets/` +
   `manifest.json`）；之后 `project` / `batch` 直接复制已解出的贴图/骨架/音频并重建
   `config.json` / `events.jsonc`，**不再打开 AssetBundle / LuaJIT / assetMap，也不再要求 `--root`**。
@@ -30,11 +30,13 @@ Web 壁纸工程（`config.json` + `events.jsonc` + assets）」整理成可重�
 
 ```text
 tools/asset_pipeline/
-  cli.py                       # 子命令解析 / 实现 / --help（不硬编码本机绝对路径）
+  cli.py                       # 子命令解析 / 实现 / --help（不硬编码本机绝对路径；含 frame-thumbnails）
   errors.py                    # PipelineError / DependencyError / SourceError
   extracted.py                 # work/extracted/<slug>/ 布局 / 指纹（selected、profile、源文件）/ 有效性校验
   profiles.py                  # profile 解析优先级 / 生成候选 profile（独立存储）/ profile_fingerprint / provenance
   framing.py                   # 显式 frameRect 校验（有限数、正宽高；拒绝 NaN/Infinity）
+  frame_geometry.py            # Python 版最大画幅几何（与 src/frameGeometry.ts 同公式，供缩略图/工具共用）
+  frame_thumb.py               # 最大画幅缩略图生成（Playwright 截 idle 最大画幅并写 config.frameThumbnail）
   shell.py                     # --shell-from 壳校验（manifest → source map → bundle 符号）与 engine-manifest 写入
   requirements.txt             # UnityPy + lupa + opencv-python-headless
   sources/
@@ -73,7 +75,8 @@ tools/asset_pipeline/
     test_sources.py            # P0 离线 unittest（合成 fixture）
     test_p1_decode.py          # P1/P2 离线 unittest（曲线/梯度/事件/婚皮族/pointer/投影/校验/批量目标）
     test_extracted.py          # 解包缓存：指纹/失效校验 + 无 store 的缓存组装
-    test_profiles_candidates.py # 候选 profile 优先级/存储隔离/幂等/指纹/自由取景 config/shell 校验/批量 override 隔离/显式婚皮动画
+    test_profiles_candidates.py # 候选 profile 优先级/存储隔离/幂等/指纹/自适应按宽 config/shell 校验/批量 override 隔离/显式婚皮动画
+    test_frame_thumbnail.py    # 最大画幅几何/缩略图生成与配置/CanvasScaler gameFraming/validator 缩略图检查
     smoke_real_sources.py      # P0 真实资源只读 smoke
     report_golden.py           # P1/P2 可重复 golden 对比摘要脚本（只打印指标，不含游戏文本）
     sync_golden_events.py      # 把部署 golden 的 events.jsonc 复制到 ignored work/golden-events/（本地生成用）
@@ -109,7 +112,7 @@ work/extracted/<slug>/
 - 缓存只在本地，`work/` 已 gitignore（`.gitignore` 里也显式列了 `/work/extracted/`）；
   不要把解包产物提交进 git。
 
-## 无手动 profile：生成候选 + 自由取景（2026-12-22）
+## 无手动 profile：生成候选 + 自适应按宽（2026-12-23 更新；2026-12-22 曾为自由取景）
 
 - **独立生成存储**：手动 profile 仍在 `tools/asset_pipeline/profiles/overrides/<slug>.json`；
   没有手动 profile 时，管线会在 `work/generated-profiles/overrides/<slug>.json` 生成**确定性、带
@@ -120,11 +123,13 @@ work/extracted/<slug>/
 - **优先级**：显式 `--override <path>`（只允许单目标）> 手动 slug profile >
   生成候选 > 框架默认。`batch` / `unpack` 匹配到多个目标时再传单个 `--override` 会直接报错
   （提示改用 `profiles/overrides/<slug>.json` 或 `--only` 单目标），避免误复用。
-- **候选默认 = 自由取景 + 扩展粒子 schema**：候选 `canvas.fitAdaptive: false`，**省略 `frameRect`**（不发明矩形，
-  由当前运行时的 `frameGeometry.maxFrameRectOf` / `defaultFrameRectFor` 从实际 mesh 计算默认最大画幅），
-  也**不发明/测量 FOV**（候选文件不写 `fov`，沿用框架默认并用同一值做 mesh 投影）。若作者在
-  `profile.config.frameRect` 显式写了合法矩形则保留；`scene.canvas.frameRect` 优先于 config；
-  非法/非有限/非正宽高会被丢弃并告警（`tools/asset_pipeline/framing.py`）。
+- **候选默认 = 自适应按宽 + 扩展粒子 schema**：候选显式 `canvas.fitAspect: "width"`，**省略
+  `fitAdaptive`**（运行时缺省 `true`，即自适应按宽，适配桌面 16:9/16:10；手机 20:9 / 与游戏内
+  按高一致由手动 profile 显式写 `fitAspect: "height"`），也省略 `frameRect`（自适应模式不需要）。
+  不发明/测量 FOV（候选文件不写 `fov`，沿用框架默认并用同一值做 mesh 投影）。若作者在
+  `profile.config.frameRect` 显式写了合法矩形则保留（自由取景用）；`scene.canvas.frameRect` 优先于
+  config；非法/非有限/正宽高规则见 `tools/asset_pipeline/framing.py`。旧版遗留的规范自由取景候选
+  （`_provenance.framing.mode:"free"` 且未被人为修改）会在下次加载时自动迁移，编辑过的候选不覆盖。
   候选 profile 同时默认 `particleSchema: "extended"` + `uvDriftFromMaterial: true`：扩展 schema 才会
   写出曲线端点模式（`pre/post`，Unity serialized `0=PingPong/1=Loop/2=Clamp/3=Default`）与逐键
   Hermite `tangentsA/B`（Lilyiro_S5 `hudie` 蝴蝶要按 `RotationModule.x` 的 raw `post=1 = Loop` 在整段
@@ -135,6 +140,26 @@ work/extracted/<slug>/
   `project_manifest.json` 中如实标记；不会把候选称为手动/金标校准。`profile_fingerprint` 已包含
   候选文件/provenance（手动 profile 的 v1 指纹保持不变，已校准缓存不失效）；候选修改/删除或手动
   profile 出现/移除都会使解包缓存失效。
+- **自由取景默认矩形（2026-12-23）**：`frameGeometry.defaultFrameRectFor` 改为以**设计画布宽度**为基准
+  计算屏幕比例矩形（宽取设计宽、高按视口比例，超出最大画幅时才等比缩小），锚设计画布中心；不再从
+  最底层 texture 的 `frameBounds` 取最大比例矩形（否则底图特别大/小的皮肤默认缩放会漂移）。用户手动
+  平移/缩放/最大取景与已保存 `frameRect` 行为不变；`maxFrameRectOf` 仍作为自由取景的边界上限。
+- **最大画幅缩略图（2026-12-23）**：自由取景面板预览缺省需要 `config.frameThumbnail`。新增
+  缩略图生成入口：`project --frame-thumbnail`、`batch --frame-thumbnails`、独立
+  `cli.py frame-thumbnails [--out build/wallpapers] [--only ...] [--width 850]`；Playwright 以
+  `fitAdaptive:false` + 显式 `frameRect=最大画幅`、关闭自动事件并 `lockIdle()` 后截 idle 画面，写
+  `assets/<slug>_FrameThumb.png` 并更新 `config.json` 的 `frameThumbnail`。缺引擎壳（`index.html` +
+  `bundle.js`）或 Playwright 时非致命跳过并写 warning（不伪造图片）。`tools/make_frame_thumbs.py`
+  复用 `frame_geometry.py` 同一套 `frame_bounds` 公式；`validate` 会检查 `frameThumbnail` 指向的文件
+  存在，`_copy_ui_theme_assets` 也会复制 profile 显式指定的缩略图。
+- **游戏内取景基准元数据（2026-12-23）**：`prefab_walk` 解析 prefab 中出现的 `CanvasScaler`
+  （`m_UiScaleMode` / `m_ReferenceResolution` / `m_ScreenMatchMode` / `m_MatchWidthOrHeight`），
+  `scene_model` 记录到 `scene.gameFraming`（`fit_aspect: height|width|None`、原始
+  `match_width_or_height`、`fit_aspect_exact`：`match` 在 (0,1) 混合值按 ≥0.5 归 height 并标记
+  exact=false；参考分辨率是否等于设计画布，参考分辨率不一致会告警），并带入 `project_manifest.json`；
+  旧缓存缺 `gameFraming` 时 projector 写 `available:false/source:pre_extracted_scene` 并告警。
+  当前皮肤 prefab 树里没有 `CanvasScaler` 时如实记录 `available:false`（不编造）；该元数据供需要
+  游戏一致/手机 20:9 的 profile 校准核对，桌面默认仍按宽。
 - **婚皮显式动画**：`CfgSoulSpineActionTable` 行的 `MarryActionState`（catalog 的 `marry_animation`）
   是誓约后动画的权威来源（如 Colcher_S3 的 `touch1 -> touch_marry`）；`apply_phase_animations`
   优先使用骨架中存在的显式名，缺失时才回退旧的后缀/相似 `_marry` 名启发式；后缀已解析为同名时
@@ -268,9 +293,10 @@ python tools/asset_pipeline/tests/report_golden.py --project build/wallpapers/Fr
   时自动解包后再组装（`extracted: unpacked`）；`--refresh-extracted` 强制重解；
   `--extracted-dir` 可换缓存根目录；全量命中时 `--root` 可省略。`--only` 支持 slug/角色名；
   `--workers` 多线程启动独立子进程；失败/跳过/partial 都落 state；`--continue-on-error` 控制
-  失败后继续；`--ts` 每项跑 TS 校验。无手动 profile 的目标使用生成候选（`fitAdaptive:false` 自由
-  取景，state/`project_manifest.json` 记录 `profile.source=generated_candidate`、`calibrated:false`
-  与 fingerprint）；匹配多个目标时传 `--override` 会直接报错（单目标才允许）。
+  失败后继续；`--ts` 每项跑 TS 校验；`--frame-thumbnails` 为每项补拍最大画幅缩略图（`project
+  --frame-thumbnail`）。无手动 profile 的目标使用生成候选（自适应按宽 `fitAspect:"width"`，state/
+  `project_manifest.json` 记录 `profile.source=generated_candidate`、`calibrated:false` 与
+  fingerprint）；匹配多个目标时传 `--override` 会直接报错（单目标才允许）。
 
 ## 批量审查修复（2026-12-19，全量 110 套）
 
@@ -541,8 +567,8 @@ S9 产物：`build/wallpapers/Asuna_S9/`（含 `assets/`、`project_manifest.jso
   `validate` 的 `uiSkin` 检查文件存在且 `subtitle.skin.image` 未缺失。
 - 取景/风格人工值（S9/S6/S8 的 canvas/subtitle/touch/pointerTrail/bgm 音量等）放
   `profiles/overrides/<slug>.json`，自动生成不覆盖；无手动 profile 的候选默认写到独立
-  `work/generated-profiles/overrides/<slug>.json`（`fitAdaptive:false`、省略 `frameRect`、
-  不发明 FOV，带 provenance）；`minAspect/maxAspect` 不再生成。
+  `work/generated-profiles/overrides/<slug>.json`（自适应按宽 `fitAspect:"width"`、省略
+  `fitAdaptive`/`frameRect`、不发明 FOV，带 provenance）；`minAspect/maxAspect` 不再生成。
 - 只读源：除 `restore --apply` 外不写资源目录；不拷贝 `soultide-live2d-spine-tools` 实现。
 
 ## 验证命令

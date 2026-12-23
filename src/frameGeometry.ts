@@ -178,8 +178,15 @@ export const fitAspectRectSize = (
 };
 
 /**
- * 默认取景矩形：`bounds` 内**最大的屏幕比例矩形**，锚点默认设计画布中心
- * （`designW/2, designH/2`）并夹回 bounds 内。
+ * 默认取景矩形：以**设计画布宽度**为基准的屏幕比例矩形，锚点为调用方传入的
+ * 设计画布中心（运行时/面板传 `designW/2, designH/2`；未传时回落 bounds 中心），
+ * 夹回 bounds 内。
+ *
+ * 为什么不直接从 `bounds`（最大画幅）取最大比例矩形：`bounds` 来自最底层
+ * texture 的覆盖范围，不同皮肤底图大小差别很大（例如 S9 1700×1558、部分皮肤
+ * 2943×1755），直接按 bounds 取景会让默认构图随底图尺寸漂移、画面被缩得过小。
+ * 默认值改为与桌面端“按宽对齐”同尺度：宽取设计画布宽（忽略 `bounds` 多出的
+ * 宽度），高按视口比例计算，只有超出 `bounds` 时才等比缩小以保证不露黑。
  *
  * 为什么锚设计中心而不是 max frame 中心：设计画幅才是原游戏构图（S9 的
  * 1700×750 位于 1700×1558 最大画幅的中下部），按设计中心取景能保留原构图，
@@ -189,12 +196,21 @@ export const defaultFrameRectFor = (
   bounds: FrameRect,
   aspect: number,
   anchorX?: number,
-  anchorY?: number
+  anchorY?: number,
+  designW?: number
 ): FrameRect => {
   const b = validRect(bounds) ?? fullFrameRect(1700, 750);
-  const size = fitAspectRectSize(b, aspect);
-  const w = Math.min(b.w, Math.max(1e-9, size.w));
-  const h = Math.min(b.h, Math.max(1e-9, size.h));
+  const a = isFiniteNum(aspect) && aspect > 0 ? aspect : b.w / b.h;
+  const baseW =
+    isFiniteNum(designW) && designW > 0
+      ? designW
+      : b.w;
+  let w = Math.max(1e-9, baseW);
+  let h = Math.max(1e-9, w / (isFiniteNum(a) && a > 0 ? a : 1));
+  // 只有以设计宽为基准的矩形超出最大画幅时才等比缩小，避免越界露黑。
+  const s = Math.min(1, b.w / w, b.h / h);
+  w = Math.min(b.w, Math.max(1e-9, w * s));
+  h = Math.min(b.h, Math.max(1e-9, h * s));
   const ax = isFiniteNum(anchorX) ? anchorX : b.x + b.w / 2;
   const ay = isFiniteNum(anchorY) ? anchorY : b.y + b.h / 2;
   const x = clamp(
@@ -213,7 +229,7 @@ export const defaultFrameRectFor = (
 /**
  * 把显示矩形**锁定到当前屏幕比例**（只允许平移/缩放，不做自由拉伸）。
  *
- * - `raw` 为空/非法 ⇒ 取默认最大画幅取景 `defaultFrameRectFor`；
+ * - `raw` 为空/非法 ⇒ 取默认设计宽度基准取景 `defaultFrameRectFor`；
  * - `raw` 已合法但比例不等于 `aspect`（旧存档、窗口改比例后）⇒ 保留中心与宽度，
  *   把高度改成 `w / aspect`；超出 bounds 时等比缩小并夹回 bounds 内；
  * - 比例已一致（浮点容差内）⇒ 原样返回（幂等）。
@@ -242,7 +258,7 @@ export const resolveFrameRectForViewport = (
       : b.h;
   const norm = normalizeFrameRect(raw, dw, dh, b);
   if (!norm) {
-    return defaultFrameRectFor(b, aspect, anchorX, anchorY);
+    return defaultFrameRectFor(b, aspect, anchorX, anchorY, dw);
   }
   const a =
     isFiniteNum(aspect) && aspect > 0 ? aspect : norm.w / norm.h;

@@ -498,7 +498,7 @@ def _scene_canvas(
     """Projected canvas keys; free-framing fields only when explicitly set.
 
     ``frameRect`` is omitted unless a profile explicitly provides a dict (the
-    current runtime computes the default max-frame rect itself when the key is
+    runtime computes its design-width-based default rect when the key is
     absent).  ``fov`` is the same value used for mesh projection, never
     derived per skin.
     """
@@ -528,6 +528,79 @@ def _scene_canvas(
                 "ignoring invalid scene canvas frameRect (must be finite x/y and positive w/h)"
             )
     return out
+
+
+def _game_framing_metadata(
+    scaler: Any,
+    width: float,
+    height: float,
+    warnings: list[str],
+) -> dict[str, Any]:
+    """Record the prefab CanvasScaler as the game's framing baseline.
+
+    Desktop generation deliberately defaults to adaptive width framing; this
+    metadata preserves the game-authored reference (height/width/mixed) for
+    verification and for game-faithful / mobile 20:9 manual profiles.
+    """
+    design_canvas = {"width": int(round(width)), "height": int(round(height))}
+    if not isinstance(scaler, dict):
+        return {
+            "available": False,
+            "source": "prefab_canvas_scaler_unavailable",
+            "reason": "prefab walk found no CanvasScaler component",
+            "fit_aspect": None,
+            "match_width_or_height": None,
+            "reference_resolution": None,
+            "design_canvas": design_canvas,
+        }
+    mode = scaler.get("ui_scale_mode")
+    screen_mode = scaler.get("screen_match_mode")
+    match = scaler.get("match_width_or_height")
+    ref = scaler.get("reference_resolution") if isinstance(scaler.get("reference_resolution"), dict) else {}
+    rw = ref.get("x")
+    rh = ref.get("y")
+    fit_aspect: str | None = None
+    fit_exact: bool | None = None
+    if mode == 1 and screen_mode in (0, None) and isinstance(match, (int, float)):
+        if 0 <= float(match) <= 1:
+            fit_aspect = "height" if float(match) >= 0.5 else "width"
+            fit_exact = float(match) in (0.0, 1.0)
+    elif screen_mode in (1, 2):
+        # Expand / Shrink scaling is not the engine's linear width/height fit;
+        # keep raw fields so callers can still inspect the game reference.
+        fit_aspect = None
+        fit_exact = False
+    matches_design = bool(
+        isinstance(rw, (int, float))
+        and isinstance(rh, (int, float))
+        and abs(float(rw) - width) <= 1e-6
+        and abs(float(rh) - height) <= 1e-6
+    )
+    if (
+        isinstance(rw, (int, float))
+        and isinstance(rh, (int, float))
+        and float(rw) > 0
+        and float(rh) > 0
+        and not matches_design
+    ):
+        warnings.append(
+            f"prefab CanvasScaler reference resolution {rw}x{rh} differs from "
+            f"design canvas {int(round(width))}x{int(round(height))}"
+        )
+    return {
+        "available": True,
+        "source": "prefab_canvas_scaler",
+        "node_path": scaler.get("node_path"),
+        "ui_scale_mode": mode,
+        "screen_match_mode": screen_mode,
+        "match_width_or_height": match,
+        "reference_resolution": {"x": rw, "y": rh},
+        "reference_pixels_per_unit": scaler.get("reference_pixels_per_unit"),
+        "fit_aspect": fit_aspect,
+        "fit_aspect_exact": fit_exact,
+        "matches_design_canvas": matches_design,
+        "design_canvas": design_canvas,
+    }
 
 
 def build_scene_model(
@@ -633,8 +706,9 @@ def build_scene_model(
     profile_source = profile.get("_profile_source")
     if profile_source == "generated_candidate":
         # Deterministic uncalibrated defaults: do NOT pretend they are a
-        # manual/golden calibration.  Framing uses free framing
-        # (fitAdaptive=false) and is recorded in provenance/state.
+        # manual/golden calibration.  Framing uses adaptive width (``fitAspect``
+        # default ``width``, ``fitAdaptive`` default true) and is recorded in
+        # provenance/state; free framing is opt-in.
         for w in profile_warnings(profile):
             if w not in warnings:
                 warnings.append(w)
@@ -1437,6 +1511,9 @@ def build_scene_model(
         "actionEffects": action_info.get("actionEffects") or [],
         "extra_textures": extra_textures,
         "cv_point": raw_prefab.get("cv_point"),
+        "gameFraming": _game_framing_metadata(
+            raw_prefab.get("canvas_scaler"), width, height, warnings
+        ),
         "hit_areas": raw_prefab.get("hit_areas") or [],
         "events": events_doc,
         "bgm": bgm_info,

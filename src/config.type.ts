@@ -197,7 +197,8 @@ export type Configs = {
    *
    * `false` ⇒ 关闭 `fitAspect` 自适应：在**最大画幅**（最底层 texture 的完整覆盖）内
    * 按**当前屏幕比例**取景（只允许平移/缩放，比例锁定，不做自由拉伸）；`frameRect`
-   * 缺省时取最大画幅内能放下的最大屏幕比例矩形并锚定设计画布中心。
+   * 缺省时取以设计画布宽度为基准的屏幕比例矩形（超出最大画幅才等比缩小），
+   * 锚定设计画布中心。
    * 该字段通常由设置覆盖层 `fitAdaptive` 写入（localStorage `wb.swe.settings.v1`），
    * `config.json` 也可写一份默认值。
    */
@@ -212,7 +213,8 @@ export type Configs = {
   frameFill?: FrameFillMode;
   /**
    * 自由取景选中的显示矩形（设计画布 px；允许落在最大画幅的负 y 区域）。
-   * 缺省 `undefined` / `null` = 默认取景（最大画幅内的最大屏幕比例矩形，锚设计中心）。
+   * 缺省 `undefined` / `null` = 默认取景（以设计画布宽度为基准、按屏幕比例计算并
+   * 夹回最大画幅内，锚设计中心）。
    * 非法值/越界部分由 `frameGeometry.normalizeFrameRect` 夹回最大画幅内；
    * 实际渲染/面板显示还会经 `resolveFrameRectForViewport` 锁定到当前屏幕比例。
    * **仅在 `fitAdaptive === false` 时生效**。
