@@ -11,7 +11,7 @@
  *   ⑦ SubEmitter manual 公开 API / prewarm 触发 / inherit.duration 实测口径
  *   ⑧ Unity reference fixture（曲线 Hermite / Donut / BoxShell / trail / rateOverDistance / ring buffer）
  *
- * fixture：`tools/asset_pipeline/tests/fixtures/unity_particle_reference_2022_3.json`
+ * fixture：`packages/spine-particle-runtime/tests/fixtures/unity_particle_reference_2022_3.json`
  * （来自本机 Unity 2022.3.62f2 探针的合成参数值，不含游戏素材）。
  *
  * 用法：npx ts-node --transpile-only _regress/127_回归_粒子近似项补全.ts
@@ -49,8 +49,8 @@ const REF: any = JSON.parse(
   fs.readFileSync(
     path.join(
       ROOT,
-      'tools',
-      'asset_pipeline',
+      'packages',
+      'spine-particle-runtime',
       'tests',
       'fixtures',
       'unity_particle_reference_2022_3.json'

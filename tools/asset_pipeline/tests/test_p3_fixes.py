@@ -8,7 +8,7 @@ from unittest import mock
 
 from tools.asset_pipeline.adapters.scene_model import build_scene_model
 from tools.asset_pipeline.adapters.we_projector import _build_meshes, build_config_document
-from tools.asset_pipeline.decode.particle import _raodong_fields, build_particle_model
+from spine_particle_decoder.particle import _raodong_fields, build_particle_model
 
 
 class ProjectorP3Test(unittest.TestCase):
@@ -141,7 +141,7 @@ class ParticleDecoderP3Test(unittest.TestCase):
         }
         store = mock.Mock()
         store.get.return_value = object()
-        with mock.patch("tools.asset_pipeline.decode.particle.describe_material", return_value=mat):
+        with mock.patch("spine_particle_decoder.particle.describe_material", return_value=mat):
             return build_particle_model(store, raw, [], **kw)
 
     def test_pure_z_cone_keeps_node_quat_for_3d_axis_projection(self):

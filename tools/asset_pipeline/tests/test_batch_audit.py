@@ -16,8 +16,8 @@ from tools.asset_pipeline.adapters.we_projector import (
     declare_synthesized_family,
 )
 from tools.asset_pipeline.cli import _batch_targets, _unexpected_batch_failure
-from tools.asset_pipeline.decode.material import _is_grab_pass, _material_alphe, _material_tint
-from tools.asset_pipeline.decode.particle import _curve_is_zero
+from spine_particle_decoder.material import _is_grab_pass, _material_alphe, _material_tint
+from spine_particle_decoder.particle import _curve_is_zero
 from tools.asset_pipeline.decode.spine_unit import _varint, animation_exists, pick_animation
 from tools.asset_pipeline.tests.test_p1_decode import _Repo
 from tools.asset_pipeline.validate.skeleton import validate_project

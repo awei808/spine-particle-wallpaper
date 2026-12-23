@@ -17,6 +17,7 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
+import { bindParticleScene } from '../packages/spine-particle-runtime/src/sceneBridge';
 import THREE from 'three';
 import {
   Configs,
@@ -106,6 +107,19 @@ export const designFrame = {
  */
 export const visibleRectAtZ = (z: number): DesignFrameRect | null =>
   designFrame.visibleRectAtZ(z);
+
+/**
+ * Bind the standalone particle runtime (`packages/spine-particle-runtime`)
+ * to this host scene. Closures read the live exported bindings and
+ * `designFrame` callbacks, so tests that temporarily override
+ * `designFrame.rectAtZ` / `visibleRectAtZ` keep working.
+ */
+bindParticleScene({
+  getScene: () => scene,
+  getCamera: () => camera,
+  designFrameRectAtZ: (z) => designFrame.rectAtZ(z),
+  visibleRectAtZ: (z) => designFrame.visibleRectAtZ(z),
+});
 
 /**
  * 最近一次**光标位置更新**的时刻（ms）。

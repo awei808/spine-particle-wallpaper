@@ -21,7 +21,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Optional
 
-from ..decode.ab_reader import AbTextAssetIndex
+from spine_particle_decoder.ab_reader import AbTextAssetIndex
 from ..errors import DependencyError, SourceError
 
 _I18N_PREFIX = "\x01i18n:"

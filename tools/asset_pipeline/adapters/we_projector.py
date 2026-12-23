@@ -14,8 +14,8 @@ import numpy as np
 from PIL import Image
 
 from ..decode import audio as audio_mod
-from ..decode.asset_refs import read_typetree
-from ..decode.bundle_store import BundleStore
+from spine_particle_decoder.asset_refs import read_typetree
+from spine_particle_decoder.bundle_store import BundleStore
 from ..decode.spine_unit import extract_spine_unit
 from ..errors import DependencyError, PipelineError
 from ..framing import normalize_explicit_frame_rect

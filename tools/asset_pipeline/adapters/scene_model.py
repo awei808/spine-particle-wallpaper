@@ -12,10 +12,10 @@ from .events_builder import (
     build_events,
     collect_animation_names,
 )
-from ..decode.bundle_store import BundleStore
-from ..decode.particle import animation_rotation_map, build_particle_model
+from spine_particle_decoder.bundle_store import BundleStore
+from spine_particle_decoder.particle import animation_rotation_map, build_particle_model
 from ..decode.pointer_textures import resolve_pointer_trail_textures
-from ..decode.prefab_walk import qmul, qrot, z_deg_of
+from spine_particle_decoder.prefab_walk import qmul, qrot, z_deg_of
 from ..decode.spine_unit import (
     animation_exists,
     animation_names_with_suffix,

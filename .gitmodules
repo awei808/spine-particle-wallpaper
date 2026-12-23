@@ -1,3 +1,6 @@
 [submodule "packages/threejs-spine-3.8-runtime-es6"]
 	path = packages/threejs-spine-3.8-runtime-es6
 	url = https://github.com/awei808/threejs-spine-3.8-runtime-es6.git
+[submodule "packages/spine-particle-runtime"]
+	path = packages/spine-particle-runtime
+	url = https://github.com/awei808/spine-particle-runtime.git

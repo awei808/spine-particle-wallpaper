@@ -24,7 +24,7 @@ if __name__ in ("__main__", ""):
     if str(_REPO_ROOT) not in sys.path:
         sys.path.insert(0, str(_REPO_ROOT))
 
-from tools.asset_pipeline.decode.ab_reader import unitypy_status
+from spine_particle_decoder.ab_reader import unitypy_status
 from tools.asset_pipeline.errors import PipelineError
 from tools.asset_pipeline.sources.asset_map import AssetMapReader
 from tools.asset_pipeline.sources.catalog import build_catalog, find_skins, pick_primary_skin

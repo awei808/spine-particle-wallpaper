@@ -10,8 +10,8 @@ import numpy as np
 from PIL import Image
 
 from ..errors import PipelineError
-from .asset_refs import read_typetree, resolve_pptr
-from .bundle_store import BundleStore
+from spine_particle_decoder.asset_refs import read_typetree, resolve_pptr
+from spine_particle_decoder.bundle_store import BundleStore
 from .etc2_clean import clean_etc2_spine_pma_v3, detect_pma_etc2_atlas
 
 # Bilinear filtering only reads a 2x2 texel footprint (atlas filter is Linear,

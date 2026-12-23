@@ -6,10 +6,10 @@ import re
 from pathlib import Path
 from typing import Any
 
-from ..decode.asset_refs import read_typetree
-from ..decode.bundle_store import BundleStore
-from ..decode.particle import build_particle_model
-from ..decode.prefab_walk import walk_prefab_scene
+from spine_particle_decoder.asset_refs import read_typetree
+from spine_particle_decoder.bundle_store import BundleStore
+from spine_particle_decoder.particle import build_particle_model
+from spine_particle_decoder.prefab_walk import walk_prefab_scene
 from ..sources.lua_source import LuaTableRepository
 
 

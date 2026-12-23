@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Iterator, Optional
 
 from ..errors import SourceError
-from ..decode.ab_reader import AbTextAssetIndex
+from spine_particle_decoder.ab_reader import AbTextAssetIndex
 
 DEFAULT_TABLES_BUNDLE_REL = "11_tables/11_tables_base.ab"
 

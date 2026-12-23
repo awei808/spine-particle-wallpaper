@@ -37,7 +37,7 @@ from tools.asset_pipeline.decode.etc2_clean import (
     cv2_status,
     detect_pma_etc2_atlas,
 )
-from tools.asset_pipeline.decode.particle import (
+from spine_particle_decoder.particle import (
     _alpha_keys,
     _color_module_cfg,
     _curve,
@@ -57,7 +57,7 @@ from tools.asset_pipeline.decode.particle import (
     shape_box_fields,
 )
 from tools.asset_pipeline.decode.pointer_textures import resolve_pointer_trail_textures
-from tools.asset_pipeline.decode.prefab_walk import qmul, qrot, z_deg_of
+from spine_particle_decoder.prefab_walk import qmul, qrot, z_deg_of
 from tools.asset_pipeline.decode.spine_unit import (
     _varint,
     animation_exists,
@@ -1105,7 +1105,7 @@ class ScalingModeAndActionMountTest(unittest.TestCase):
         store = mock.Mock()
         store.get.return_value = object()
         with mock.patch(
-            "tools.asset_pipeline.decode.particle.describe_material",
+            "spine_particle_decoder.particle.describe_material",
             return_value=mat,
         ):
             built = build_particle_model(store, self._legacy_particle(), [], extended=False)
@@ -1376,7 +1376,7 @@ class P1ParticleFieldsTest(unittest.TestCase):
         store = mock.Mock()
         store.get.return_value = object()
         with mock.patch(
-            "tools.asset_pipeline.decode.particle.describe_material",
+            "spine_particle_decoder.particle.describe_material",
             return_value=mat,
         ):
             return build_particle_model(store, raw, [], **kw)
@@ -1587,10 +1587,10 @@ class P1ParticleFieldsTest(unittest.TestCase):
         )
         warnings: list[str] = []
         with mock.patch(
-            "tools.asset_pipeline.decode.particle.resolve_pptr",
+            "spine_particle_decoder.particle.resolve_pptr",
             side_effect=fake_resolve,
         ), mock.patch(
-            "tools.asset_pipeline.decode.particle.read_typetree",
+            "spine_particle_decoder.particle.read_typetree",
             side_effect=fake_read,
         ):
             built = self._build(raw, warnings=warnings)
@@ -1769,7 +1769,7 @@ class P1ParticleFieldsTest(unittest.TestCase):
         store = mock.Mock()
         store.get.return_value = object()
         with mock.patch(
-            "tools.asset_pipeline.decode.particle.describe_material",
+            "spine_particle_decoder.particle.describe_material",
             side_effect=[main_mat, mat],
         ) as dm:
             built = build_particle_model(

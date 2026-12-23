@@ -15,7 +15,7 @@ from tools.asset_pipeline.adapters.we_projector import (
     PARTICLE_CONFIG_KEYS,
     _clean_particle_model,
 )
-from tools.asset_pipeline.decode.particle import (
+from spine_particle_decoder.particle import (
     _curve,
     _trail_config,
     build_particle_model,
@@ -99,7 +99,7 @@ def _build(raw, **kw):
     store.get.return_value = object()
     warnings = []
     with mock.patch(
-        "tools.asset_pipeline.decode.particle.describe_material",
+        "spine_particle_decoder.particle.describe_material",
         return_value=_MAT,
     ):
         out = build_particle_model(store, raw, [], warnings=warnings, **kw)

@@ -11,8 +11,8 @@ from typing import Any
 
 from ..errors import DependencyError, PipelineError
 from ..sources.asset_map import AssetMapReader
-from .asset_refs import read_typetree
-from .bundle_store import BundleStore
+from spine_particle_decoder.asset_refs import read_typetree
+from spine_particle_decoder.bundle_store import BundleStore
 
 
 def build_audio_map(asset_map_path: Path | str) -> dict[str, str]:

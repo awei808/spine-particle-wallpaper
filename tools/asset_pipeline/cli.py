@@ -40,7 +40,7 @@ else:
     _REPO_ROOT = Path(__file__).resolve().parents[2]
 
 from tools.asset_pipeline import PIPELINE_VERSION, __version__
-from tools.asset_pipeline.decode.ab_reader import unitypy_status
+from spine_particle_decoder.ab_reader import unitypy_status
 from tools.asset_pipeline.decode.asset_index import (
     IndexReport,
     build_index,
@@ -81,8 +81,8 @@ from tools.asset_pipeline.adapters.we_projector import (
     project_scene,
 )
 from tools.asset_pipeline.decode import audio as audio_mod
-from tools.asset_pipeline.decode.bundle_store import BundleStore
-from tools.asset_pipeline.decode.prefab_walk import walk_prefab_scene
+from spine_particle_decoder.bundle_store import BundleStore
+from spine_particle_decoder.prefab_walk import walk_prefab_scene
 from tools.asset_pipeline.extracted import (
     ASSETS_DIRNAME,
     MANIFEST_FILE,

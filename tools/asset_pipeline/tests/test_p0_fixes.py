@@ -13,7 +13,7 @@ from tools.asset_pipeline.adapters.we_projector import (
     _build_meshes,
     _clean_particle_model,
 )
-from tools.asset_pipeline.decode.particle import (
+from spine_particle_decoder.particle import (
     _color_module_cfg,
     _curve,
     _curve_is_zero,
@@ -274,7 +274,7 @@ class GravityAndDelayDecoderTest(unittest.TestCase):
         store = mock.Mock()
         store.get.return_value = object()
         with mock.patch(
-            "tools.asset_pipeline.decode.particle.describe_material",
+            "spine_particle_decoder.particle.describe_material",
             return_value=mat,
         ):
             return build_particle_model(store, raw, [], **kw)

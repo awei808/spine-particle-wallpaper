@@ -12,8 +12,8 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from .bundle_store import BundleStore
-from .material import describe_material
+from spine_particle_decoder.bundle_store import BundleStore
+from spine_particle_decoder.material import describe_material
 
 CLICK_PREFAB = "Assets/03_Prefabs/ART_Prefabs/Effect/FX_UI/FX_UI_CommonUI_Click.prefab"
 FALLBACK_BUNDLES = (
@@ -25,7 +25,7 @@ FALLBACK_BUNDLES = (
 
 
 def _click_prefab_textures(store: BundleStore, candidates: list[str]) -> dict[str, dict[str, Any]]:
-    from .prefab_walk import walk_prefab_scene
+    from spine_particle_decoder.prefab_walk import walk_prefab_scene
 
     out: dict[str, dict[str, Any]] = {}
     try:

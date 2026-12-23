@@ -15,7 +15,7 @@ from unittest import mock
 
 from tools.asset_pipeline.adapters.scene_model import _wire_sub_emitters
 from tools.asset_pipeline.adapters.we_projector import _clean_particle_model
-from tools.asset_pipeline.decode.particle import build_particle_model
+from spine_particle_decoder.particle import build_particle_model
 
 _MAT = {
     "name": "m",
@@ -93,7 +93,7 @@ def _build(raw, **kw):
     store.get.return_value = object()
     warnings: list[str] = []
     with mock.patch(
-        "tools.asset_pipeline.decode.particle.describe_material",
+        "spine_particle_decoder.particle.describe_material",
         return_value=_MAT,
     ):
         out = build_particle_model(store, raw, [], warnings=warnings, **kw)
@@ -262,7 +262,10 @@ class UnityReferenceFixtureTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.path = (
-            Path(__file__).parent
+            Path(__file__).resolve().parents[3]
+            / "packages"
+            / "spine-particle-runtime"
+            / "tests"
             / "fixtures"
             / "unity_particle_reference_2022_3.json"
         )

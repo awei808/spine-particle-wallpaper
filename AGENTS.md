@@ -101,10 +101,16 @@ src/
                     `subscribePause()` replays the current paused state on subscribe.
   idleSequence.ts   Ambient action sequence
   probe.ts / probeHud.ts  Debug probe + HUD (__WB_DIALOGUE__ / __WB_FX__ snapshot APIs)
-  animator/         texture / spine / video / particle layer animators
-  config.type.ts    Config TypeScript types
+  animator/         texture / spine / video layer animators; ParticleAnimator.ts is a thin
+                    compatibility re-export of packages/spine-particle-runtime/src/ParticleAnimator.ts
+  config.type.ts    Config TypeScript types (particle types are owned by the particle submodule
+                    and re-exported here)
 packages/
   threejs-spine-3.8-runtime-es6/   Git SUBMODULE — required for build
+  spine-particle-runtime/          Git SUBMODULE — standalone Unity particle runtime + Python
+                                   typetree decoder (private awei808/spine-particle-runtime);
+                                   imported by src/animator/ParticleAnimator.ts, src/subEmitterConfig.ts,
+                                   tools/asset_pipeline Python wrappers and src/initScene.ts bridge
 public/assets/     Assets + config.json (gitignored except README*.md + config.example.json)
 dist/              Build output (gitignored)
 demo/              Tracked S9 sample WE project (assets + config.json + events.jsonc +
@@ -162,9 +168,10 @@ npm start          # webpack dev server (opens browser)
 npm run build      # emits dist/bundle.js
 ```
 
-**CRITICAL:** `packages/threejs-spine-3.8-runtime-es6` is a **git submodule**. A plain
-`git clone` without `--recurse-submodules` (or `git submodule update --init` afterwards)
-leaves it empty and the build **fails**. Always verify the submodule is present before building.
+**CRITICAL:** `packages/threejs-spine-3.8-runtime-es6` and `packages/spine-particle-runtime` are
+**git submodules**. A plain `git clone` without `--recurse-submodules` (or
+`git submodule update --init --recursive` afterwards) leaves them empty and the build
+**fails**. Always verify both submodules are present before building.
 
 Notes:
 

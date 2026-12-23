@@ -21,7 +21,7 @@ import zipfile
 from pathlib import Path
 
 from tools.asset_pipeline import cli
-from tools.asset_pipeline.decode.ab_reader import (
+from spine_particle_decoder.ab_reader import (
     AbReadError,
     strip_bundle_prefix,
 )

@@ -528,7 +528,16 @@ console.log('\nA. 死代码接线 / 移除 + pagehide dispose 统一入口');
         /this\.posAttr\.updateRange\.count = n \* 3/.test(ptSrc)
     );
 
-    const paSrc = SRC('animator/ParticleAnimator.ts');
+    const paSrc = fs.readFileSync(
+      path.join(
+        ROOT,
+        'packages',
+        'spine-particle-runtime',
+        'src',
+        'ParticleAnimator.ts'
+      ),
+      'utf8'
+    );
     ok(
       'C4 ParticleAnimator 寿命结算原地压缩（不再 new settled 数组）',
       /ps\.length = keep/.test(paSrc) &&

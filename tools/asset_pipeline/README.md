@@ -44,17 +44,14 @@ tools/asset_pipeline/
     asset_map.py               # assetMap.clv TSV 流式读取 + DressSpine prefab 反查
     catalog.py                 # 角色/皮肤/SoulRes/controlId/slug/prefab 依赖目录
   decode/
-    ab_reader.py               # iqigam 6 字节前缀 + UnityFS 校验 + 懒加载 TextAsset 索引
-    bundle_store.py            # P1：LRU(8) BundleEnv + 绕过 preload 表的快速 container 访问；P2 fallback_bundles()；记录实际读取的源 bundle 指纹
-    asset_refs.py              # PPtr 跨 CAB 解析（外链 CAB→bundle 映射，带缓存）
     asset_index.py             # work/asset-cache/index.sqlite
-    prefab_walk.py             # RectTransform/组件/排序/Sprite metadata/PS/Skeleton 节点遍历；P2 flipX/spin/limitEdge
     spine_unit.py              # SDA → skel(atlas/texture) 三件套；PMA ETC2 净化 → 反预乘 → 透明区 RGB 外扩；动画名/后缀候选检查
     etc2_clean.py              # V4.4 Spine PMA ETC2 4x4 边缘去噪（从 soultide-live2d-spine-tools 移植；OpenCV）
-    material.py                # Material/Shader 混合模式/Texture 参数
-    particle.py                # ParticleSystem typetree → ParticleMeshConfig（legacy/extended；action particle）
     pointer_textures.py        # P2 pointerTrail 贴图从源资源解析（scene particle / FX_UI_CommonUI_Click / effect 扫描；无 demo 兜底）
     audio.py                   # AudioClip.samples → WAV → OGG（ffmpeg 经 --ffmpeg / SOULTIDE_FFMPEG）
+    # ab_reader / bundle_store / asset_refs / prefab_walk / material / particle
+    # 已迁入独立子模块 packages/spine-particle-runtime/spine_particle_decoder/
+    # （通过 tools/asset_pipeline/__init__.py 注入 sys.path；errors.py 为兼容 re-export）
   adapters/
     jsonc.py                   # JSONC 解析（供 overrides/事件参考）
     events_builder.py          # controlId → actions → CV/Sound/I18N → events.jsonc；custom 事件合并；P2 婚皮/动作族/phaseAnimations/标签覆盖
@@ -281,7 +278,7 @@ python tools/asset_pipeline/tests/report_golden.py --project build/wallpapers/Fr
 且 state 里的 `error` 是一段被截断的 JSON）。逐项排查后修了下面这些；默认行为对**所有**未校准皮肤生效，
 三个已校准皮肤靠 profile 开关保持与 golden 逐字节一致（见文末表格）。
 
-粒子 / 着色器（`decode/material.py`、`decode/particle.py`、引擎 `ParticleMeshConfig.tint`）
+粒子 / 着色器（子模块 `packages/spine-particle-runtime/spine_particle_decoder/material.py` / `particle.py`、引擎 `ParticleMeshConfig.tint`）
 
 - 颜色乘子按**游戏包里反编译出的片元程序**来（`SHADER_COLOR_SEMANTICS`）：Unity Legacy 的
   `Additive` 与 `Alpha Blended` **都是** `(2 × 顶点色) × _TintColor × 贴图`（缺省 0.5 灰 = 中性）；

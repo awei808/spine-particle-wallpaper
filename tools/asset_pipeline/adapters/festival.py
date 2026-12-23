@@ -38,7 +38,7 @@ from typing import Any, Iterable, Optional
 
 from .. import PIPELINE_VERSION
 from ..decode import audio as audio_mod
-from ..decode.bundle_store import BundleStore
+from spine_particle_decoder.bundle_store import BundleStore
 from ..errors import DependencyError, PipelineError
 from ..sources.csv_source import TablesCsvSource
 from ..sources.lua_source import I18NResolver, LuaTableRepository

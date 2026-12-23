@@ -874,7 +874,13 @@ console.log('\n── C. 热区 / 字幕锚点 / 相机 / designFrame 对齐 ─
     );
     const fs = require('fs') as typeof import('fs');
     const particleSrc = fs.readFileSync(
-      path.join(ROOT, 'src', 'animator', 'ParticleAnimator.ts'),
+      path.join(
+        ROOT,
+        'packages',
+        'spine-particle-runtime',
+        'src',
+        'ParticleAnimator.ts'
+      ),
       'utf-8'
     );
     check(
