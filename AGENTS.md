@@ -108,7 +108,7 @@ src/
 packages/
   threejs-spine-3.8-runtime-es6/   Git SUBMODULE — required for build
   spine-particle-runtime/          Git SUBMODULE — standalone Unity particle runtime + Python
-                                   typetree decoder (private awei808/spine-particle-runtime);
+                                   typetree decoder (public awei808/spine-particle-runtime);
                                    imported by src/animator/ParticleAnimator.ts, src/subEmitterConfig.ts,
                                    tools/asset_pipeline Python wrappers and src/initScene.ts bridge
 public/assets/     Assets + config.json (gitignored except README*.md + config.example.json)
