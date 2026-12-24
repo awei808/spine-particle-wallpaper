@@ -943,6 +943,27 @@ export const createTouchController = (
       return false;
     }
     /**
+     * ★ 叠加模式：动作轨道用 `MixBlend.setup`（2026-12-24，REPORT_Spine叠加播放晚首帧弹跳）。
+     *
+     * 叠加时 track 0 常驻 idle 先写满自己的通道，track 2 的动作默认 `replace`
+     * 在 `time < frames[0]` 时**什么都不写** ⇒ 动作首个关键帧晚于 t=0 的共享通道
+     * 在首帧生效前沿用 idle 当时的值，首帧一生效就瞬间跳到动作值（可见弹跳）：
+     *   - Freesia_S5：`bone103:Translate` 首帧 1.633s → 手掌 BU4 跳 79.7 单位；
+     *   - Asuna_S9：`bone99/bone101:Translate` 首帧 0.167s → 眼睑/脸部在眨眼
+     *     窗口内被 idle 带向闭眼，随后瞬间弹回（峰值约 44 单位）。
+     * `MixBlend.setup` 在 `time < frames[0]` 时把通道写回 setup 值（与动作单独
+     * 在 track 0 播放时的语义一致），alpha=1 且 `time >= frames[0]` 时数值与
+     * `replace` 相同；动作没有时间轴的通道不受影响，仍由 track 0 idle 驱动。
+     *
+     * ⚠️ 收尾/接力前必须把该 entry 的 `mixBlend` 复位回 `replace`（见 complete
+     * 监听里的复位）：`applyMixingFrom` 在混出时用 `from.mixBlend`，若是 setup，
+     * 0.25s 混出会淡向 setup pose 而不是 track 0 的 idle，收尾反而出现新跳变
+     * （实测 Asuna_S9 `endJump` 6.69 → 80.44，Freesia_S5 13.87 → 106.9）。
+     */
+    if (queueTrack === null) {
+      trackEntry.mixBlend = threejsSpine.MixBlend.setup;
+    }
+    /**
      * ★ 排队模式必须**显式**设 mixDuration。
      *
      * `AnimationState.ts:731` 只在 `last == null` 时才把它归 0，这里 last 非空
@@ -1051,6 +1072,14 @@ export const createTouchController = (
       },
       complete: () => {
         attachedEntries.delete(trackEntry);
+        /**
+         * ★ 收尾/接力前必须把叠加轨道的 `MixBlend.setup` 复位回 `replace`
+         * （2026-12-24）。`setEmptyAnimation(2, TOUCH_MIX_OUT)` 的混出与
+         * pendingQueue 里"下一条接在前一条后面"都会走 `applyMixingFrom`，
+         * 它取的是 `from.mixBlend`；保持 setup 会让混出淡向 setup pose 而非
+         * track 0 的 idle（收尾跳变 6.69 → 80.44）。复位后与旧行为一致。
+         */
+        trackEntry.mixBlend = threejsSpine.MixBlend.replace;
         if (activeEntry !== trackEntry) {
           return;
         }
