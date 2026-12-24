@@ -32,6 +32,9 @@
   Akaset_S4 水流排查、批量管线审查、全面代码审查、CPU 归因等。代码注释会引用这里的取证结论。
   `Lilyiro_S5` 蝴蝶粒子修复与拖尾问题（已定位并修复：Trail `lifetime` 倍率 / 采样 / UV）见
   [`reports/REPORT_Lilyiro_S5蝴蝶粒子修复与拖尾待查_2026-12-23.md`](./reports/REPORT_Lilyiro_S5蝴蝶粒子修复与拖尾待查_2026-12-23.md)。
+  Spine 叠加播放（track 2 动作 + track 0 idle）下晚首帧通道沿用 idle 值导致弹跳的排查、
+  Freesia_S5 / Asuna_S9 等影响面与候选修复方案见
+  [`reports/REPORT_Spine叠加播放晚首帧弹跳_2026-12-24.md`](./reports/REPORT_Spine叠加播放晚首帧弹跳_2026-12-24.md)。
 - **`research/`**：TTS 合成通道三条调研（2026-10 / 2026-12），结论是「TTS 放在离线工具链，
   不做运行时模块」；未落地的方案若重新考虑，先读这里。
 
