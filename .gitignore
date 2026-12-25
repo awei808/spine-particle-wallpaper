@@ -1,4 +1,5 @@
 dist
+dist-zoffset-probe
 node_modules
 _probe_build/
 _bundle备份/
