@@ -35,6 +35,16 @@
   Spine 叠加播放（track 2 动作 + track 0 idle）下晚首帧通道沿用 idle 值导致弹跳的排查、
   Freesia_S5 / Asuna_S9 等影响面与候选修复方案见
   [`reports/REPORT_Spine叠加播放晚首帧弹跳_2026-12-24.md`](./reports/REPORT_Spine叠加播放晚首帧弹跳_2026-12-24.md)。
+  Freesia_S5 `greet` / `chat` 手腕错位的根因（**2026-12-25 已修复**）：
+  `SkeletonMesh` 默认每附件递增局部 `zOffset=0.1`，手掌 `BU4`(z=12.4) 与袖口
+  `BU8`(z=2.3) 在透视相机下被投到不同屏幕位置（横向差约 5.8 px）；同平面后 590 帧
+  接缝与 Spine PRO 一致，原截图 `u3` 独立配准到 `greet` t=3.7133s（见
+  [`reports/REPORT_Freesia_S5骨架插槽深度错位_2026-12-25.md`](./reports/REPORT_Freesia_S5骨架插槽深度错位_2026-12-25.md)）。
+  此前的
+  [`reports/REPORT_Freesia_S5手部错位独立复核_2026-12-24.md`](./reports/REPORT_Freesia_S5手部错位独立复核_2026-12-24.md)
+  与
+  [`reports/REPORT_Freesia_S5手部连接排查_2026-12-24.md`](./reports/REPORT_Freesia_S5手部连接排查_2026-12-24.md)
+  的「无引擎 bug / 原骨架折角主导」口径已被推翻，仅保留过程记录。
 - **`research/`**：TTS 合成通道三条调研（2026-10 / 2026-12），结论是「TTS 放在离线工具链，
   不做运行时模块」；未落地的方案若重新考虑，先读这里。
 

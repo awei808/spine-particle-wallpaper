@@ -1,6 +1,6 @@
 # TODO
 
-> 最后更新：2026-12-24
+> 最后更新：2026-12-25
 > 本文件只保留**尚未完成 / 未优先处理**的事项；已完成的审查修复与落地记录已从本文件移除
 > （历史见 git；自定义事件系统、事件文件化等旧记录归档在
 > `docs/archive/2026-10/TODO_落地记录_2026-10-21.md`）。
@@ -73,13 +73,29 @@
 > `shape_randomDirectionAmount`；`emission_rateOverDistance`；`uv_singleRow` 修复 rowIndex/timeMode 解码并补回归）。
 > 详见 `docs/reports/REPORT_粒子系统剩余项_2026-12-21.md`。当前扫描无待办项。
 
-### 1.6 Spine 角色动作（待排查）
+### 1.6 Spine 角色动作（已修复，2026-12-25）
 
-- **Freesia_S5（芙丽希娅 · 孤寂天鹅）手部错位遗留问题**：2026-12-24 已修复叠加模式晚首帧弹跳
-  （`src/touch.ts` `MixBlend.setup` + 收尾复位；见
-  `docs/reports/REPORT_Spine叠加播放晚首帧弹跳_2026-12-24.md` §8），但对比视频中可见
-  **屏幕靠右的手与手臂连接处仍不合理**，疑似还存在另一个导致手部错位的 bug；需日后排查
-  （方向：骨架/动作关键帧、网格权重或叠加混合）。
+- **Freesia_S5（芙丽希娅 · 孤寂天鹅）`greet` / `chat` 手腕错位根因（2026-12-25）**：
+  不是叠加/权重/UV/解码/3.8.75↔3.8.79 导入问题，而是 `threejs-spine` 的
+  `SkeletonMesh` 默认 `zOffset = 0.1`：每绘制一个附件局部 z 递增 0.1，Freesia_S5 手掌
+  `BU4` 在 z=12.4、袖口 `BU8` 在 z=2.3（Δz=10.1）；壁纸用透视相机，同一骨架内不同 z
+  被投到不同屏幕位置，第 105/111 帧手掌相对袖口横向偏 5.83/5.82 渲染像素；Spine PRO
+  全部插槽共面所以没有错位。
+- **验证结果**：仅把插槽放回同平面（`zOffset: 0.1 → 0`，骨骼、动作时刻、相机、贴图、
+  平面坐标全不变），`greet`/`chat` 各 295 个掌袖完全不透明帧与 Spine PRO 工程导出的接缝
+  NCC 中位数从 0.348/0.363 提升到 0.987/0.988（295/295 帧全部改善）；用户原截图 `u3`
+  独立整幅配准到 `greet` t=3.7133s（f111.4，NCC 0.9987、MAE 2.77），该帧默认深度腕部
+  对 `u3` NCC 0.9953、同平面仅 0.6804。
+- **修复（2026-12-25）**：`src/animator/SpineAnimator.ts` 构造 `SkeletonMesh` 后设
+  `this.skeletonMesh.zOffset = 0`（全槽位共面；材质 `depthWrite=false`，叠层仍由合批索引
+  顺序决定）；新增 `_regress/138_回归_骨架插槽共面.ts` 与探针引擎入口
+  `src/zOffsetProbe.ts` + `webpack.zoffset-probe.js`（洋红叠加新旧像素差）；
+  `npm run build`、`npm run typecheck`、全量离线回归（含 138）通过。
+- 详细证据、对照数字与工件路径见
+  `docs/reports/REPORT_Freesia_S5骨架插槽深度错位_2026-12-25.md`。
+- 旧结论存档：`docs/reports/REPORT_Freesia_S5手部连接排查_2026-12-24.md`、
+  `docs/reports/REPORT_Freesia_S5手部错位独立复核_2026-12-24.md`
+  （「无引擎 bug / 描边与晚首帧折角主导」口径已被新报告推翻，仅保留过程记录）。
 
 ### 1.7 环境
 
