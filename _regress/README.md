@@ -83,6 +83,7 @@ npx ts-node --transpile-only _regress/<脚本名>.ts [参数...]
 | `135_回归_蝴蝶粒子效果.ts` | **无**（Lilyiro_S5 蝴蝶粒子：① `velocity.speedModifierCurve` 逐帧乘速度/轨道/径向，平台期悬停、恢复后复飞，旧标量仍按出生速度乘子；② Mesh + `RenderAlignment=Velocity` 按 `LookRotation(v, up)·Ry·Rx·Rz` 定向且与 Trail 同时绘制，Trail 独立材质槽/贴图/mask/ST/drift 用 material group 分离；③ 子发射器实例跟随父粒子位置，World 子粒子沿父轨迹散布） | — | — |
 | `136_回归_三皮肤引擎修复.ts` | **无**（2026-12-23 引擎修复：TwoCurves 共用 `scalar`（`b` 残留无效）；`textureWrap`/`maskWrap` 按槽独立并回退 `uv.wrap`；`TextureAnimator` 的 `clipRect` 片元裁剪 + `motion` Loop/PingPong/Once 位移；`startRotation3D` + `nodeQuat` + Local 的节点本地 3D 投影，对照 Unity 2022.3 BakeMesh） | — | — |
 | `137_回归_叠加晚首帧弹跳.ts` | `argv[2]` = `.skel` 路径（可选；含晚首帧共享通道的骨架，如 S9/Freesia_S5） | `WK_SKEL` | `assets/character.skel` |
+| `138_回归_骨架插槽共面.ts` | **无**（SkeletonMesh 默认 `zOffset=0.1` → 透视相机插槽相对投影位移；SpineAnimator 置 0 后同骨架所有顶点 z 严格为 0、顶点/索引数不变） | — | — |
 
 > ⚠️ **编号先看现状再取号**：`docs/design/PLAN_自定义事件系统_2026-10-18.md` §10 把自定义事件的
 > S1~S9 排在 **83~88**（77 = 触摸热区、82 = 多格式语音均已落地；78~81 留给并行工作线）。
@@ -96,6 +97,7 @@ npx ts-node --transpile-only _regress/<脚本名>.ts [参数...]
 > **118~127 已用**（自由取景 / 颜色门控 / raodong / 九宫格 / 粒子 P0~P3 回归）。
 > **128 / 130 / 131 / 132 / 133 / 134 已于 2026-12-22 落地**（128 骨架共享指针分发 / 130 列表覆盖版本迁移 / 131 Stretched 随速度模块朝向 / 132 离屏剔除可见包围盒 / 133 无形状按 nodeQuat 完整旋转发射 / 134 Unity 曲线端点模式与蝴蝶扇翅；`geometryDirty` 段并入 `94`）。
 > **135 已于 2026-12-23 落地**（Lilyiro_S5 蝴蝶 `speedModifier` 悬停曲线 / Mesh+Trail 独立材质 / 子发射器跟随父粒子）；配套 Python 单测覆盖 `speedModifierCurve` 与 Trail 第二材质槽解码。
+> **136 / 137 / 138 已于 2026-12-24~25 落地**（136 三皮肤引擎修复 / 137 叠加晚首帧弹跳 / 138 骨架插槽共面 `zOffset=0`）。
 > 新脚本落地前先 `ls _regress` 确认下一个可用号（**129** 起）。
 
 例：

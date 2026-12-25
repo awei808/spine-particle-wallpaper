@@ -148,6 +148,29 @@ export class SpineAnimator {
       }
     );
 
+    /**
+     * ★ 同一骨架的所有插槽必须共面（`zOffset = 0`）（2026-12-25，TODO §1.6）。
+     *
+     * `SkeletonMesh` 默认每绘制一个附件就递增局部 z（`zOffset = 0.1`）：第 k 个
+     * 附件 z = k * 0.1。Freesia_S5 `greet` 里手掌 `BU4` 在 z=12.4、袖口 `BU8`
+     * 在 z=2.3。壁纸用**透视相机**，同一骨架内不同 z 的放大率 ∝ 1/(d - z)，
+     * 于是插槽被投到不同屏幕位置：第 105 帧手掌相对袖口横向偏 5.83 渲染像素，
+     * 看起来像手腕接缝错开（整幅角色也会按插槽序号轻微扇形畸变）。Spine PRO
+     * 把所有插槽画在同一平面，所以没有这个现象。
+     *
+     * 置 0 后所有附件 z 相同，叠层仍由合批索引顺序（drawOrder）决定：材质
+     * `depthWrite = false`，`depthTest = true` 只与场景里真正的遮挡物比较。
+     * 单变量对照（骨骼、动画时间、相机、贴图、平面坐标全不变）：
+     * `greet`/`chat` 各 295 帧（手掌+袖口完全不透明）的掌袖交界带与 Spine PRO
+     * 工程导出 NCC 中位数从 0.348/0.363 提升到 0.987/0.988，295/295 帧全部改善；
+     * 用户原截图（`greet` t≈3.713s）的错缝在默认深度下以 NCC 0.9987 复现，
+     * 同平面后与工程导出同帧一致。
+     *
+     * ⚠️ 不要用"把相机改成正交"之类的方式绕过——背景/粒子层依赖透视景深。
+     * 追查与对照：`docs/reports/REPORT_Freesia_S5骨架插槽深度错位_2026-12-25.md`。
+     */
+    this.skeletonMesh.zOffset = 0;
+
     // set default animation on track 0
     this.idleAnimationName = meshConfig.animationName;
     this.skeletonMesh.state.setAnimation(0, meshConfig.animationName, true);
