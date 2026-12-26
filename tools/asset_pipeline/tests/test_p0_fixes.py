@@ -292,6 +292,10 @@ class GravityAndDelayDecoderTest(unittest.TestCase):
         self.assertEqual(model["gravityModifierCurve"]["b"], 0.1)
         # old fallback remains for older consumers
         self.assertAlmostEqual(model["gravityModifier"], 0.15, places=6)
+        # UI Canvas inverse scale (default 30 design px per Unity world unit)
+        self.assertEqual(model["gravityUnitScale"], 30.0)
+        model24 = self._build(raw, extended=False, ui_canvas_inverse_scale=24)["model"]
+        self.assertEqual(model24["gravityUnitScale"], 24.0)
 
         raw2 = self._raw()
         raw2["ps"]["InitialModule"]["gravityModifier"] = {
@@ -477,6 +481,7 @@ class GravityAndDelayDecoderTest(unittest.TestCase):
         model = self._build(raw, extended=True)["model"]
         self.assertEqual(model["gravityModifier"], 0.0)
         self.assertNotIn("gravityModifierCurve", model)
+        self.assertNotIn("gravityUnitScale", model)
 
     def test_start_delay_mode0_residue_vs_mode3_random(self):
         raw = self._raw(startDelay={"minMaxState": 0, "scalar": 0.9, "minScalar": 0.0})
@@ -496,6 +501,7 @@ class GravityAndDelayDecoderTest(unittest.TestCase):
             "type": "particle",
             "startDelayCurve": {"mode": 3, "a": 1.5, "b": 1.0},
             "gravityModifierCurve": {"mode": 3, "a": 0.2, "b": 0.1},
+            "gravityUnitScale": 30.0,
             "colorModule": {
                 "enabled": True,
                 "mode": 4,
@@ -507,6 +513,7 @@ class GravityAndDelayDecoderTest(unittest.TestCase):
         cleaned = _clean_particle_model(model)
         self.assertIn("startDelayCurve", cleaned)
         self.assertIn("gravityModifierCurve", cleaned)
+        self.assertEqual(cleaned.get("gravityUnitScale"), 30.0)
         # Integration through _build_meshes keeps nested colorModule fields too
         meshes = _build_meshes({"textures": [], "spines": [], "particles": [{"model": model}]}, {})
         self.assertEqual(len(meshes), 1)

@@ -64,6 +64,7 @@ PARTICLE_CONFIG_KEYS = [
     "startRotationZ",
     "gravityModifier",
     "gravityModifierCurve",
+    "gravityUnitScale",
     "rotationEnabled",
     "rotationCurve",
     "rotationSeparateAxes",
