@@ -1,18 +1,17 @@
 /**
- * 132 · 回归：离屏剔除的可见包围盒（Akaset_S4 鱼群/水面波纹消失）
+ * 132 · 回归：离屏剔除已移除（所有粒子系统始终模拟）
  *
- * 旧的 `isVisible()` 只用发射器原点 + 形状范围（shape 关闭时就是 0）判断；
- * 大尺寸贴图 / Mesh / 旋转后的 Box 发射器原点在视口外时会**首次发射前就被 Pause**，
- * 之后永远不发射：
- *   · Akaset_S4 `glow02`（y=853，视口上缘 ~791）粒子尺寸 1686 覆盖屏幕；
- *   · `glow01` FX_gra_trail（3D 旋转 Box 1000×0）；
- *   · 16:9 下 `yu02`（x=-1525 略出左缘，Mesh 延伸进视口）。
+ * 2026-12-25：`ParticleAnimator` 的离屏剔除（`isVisible()` / `cullingMode` 分支 /
+ * `PauseAndCatchup` 历史重放）已整体移除。旧实现会在发射器/包围盒离开当前视口时
+ * 暂停系统，曾导致 Benten_S2 `star`/`qiqiu`（从视口下方以 VelocityModule 上升）
+ * 首次发射前被永久冻结。
  *
  * 本脚本钉住：
- *   1. 大 startSize 的贴图粒子即使发射器原点在视口外也不被误剔除；
- *   2. nodeQuat / nodeRotZ 旋转后的发射形状参与包围盒（Box 横向伸入视口）；
- *   3. renderMode=4 Mesh 顶点范围参与包围盒；
- *   4. 真正远离视口的小粒子仍按 Pause 暂停（保持 126/127 的剔除语义）。
+ *   1. cullingMode 0/1/2/3 在明确离屏（visibleRect 远离发射器）下都连续模拟；
+ *   2. looping=true/false 都不再因离屏而暂停；
+ *   3. snapshot 兼容字段 `cullingPaused=false` / `catchupSec=0`，`cullingMode` 仍回显配置；
+ *   4. 原型上不再存在 `isVisible` / `effectiveCullingMode`；
+ *   5. Benten_S2 `star`/`qiqiu` 型运动从视口下方上升时正常发射并推进。
  *
  * 用法：npx ts-node --transpile-only _regress/132_回归_离屏剔除可见包围盒.ts
  */
@@ -141,7 +140,7 @@ function sim(a: any, frames = 10) {
 
 function main() {
   console.log('='.repeat(78));
-  console.log('132 · 离屏剔除可见包围盒（粒子尺寸 / Mesh 范围 / 旋转形状）');
+  console.log('132 · 离屏剔除已移除（cullingMode 仅兼容快照，所有系统始终模拟）');
   console.log('='.repeat(78));
 
   const origVisible = SceneMod.designFrame.visibleRectAtZ;
@@ -156,105 +155,123 @@ function main() {
   try {
     setRect(-50, 50, -50, 50);
 
-    // ① 大尺寸贴图：原点在视口外，但粒子半径覆盖视口 → 不能剔除
+    // ① cullingMode 0/1/2/3：离屏 x=1000 仍然连续模拟
     {
-      const a = new ParticleAnimator(
-        makeBase({
-          position: { x: 100, y: 0, z: -1000 },
-          shape: { enabled: false },
-          startSize: K(200),
-          startSizeY: K(200),
-        }),
-        new THREE.Texture()
-      );
-      const s = sim(a, 10);
-      chk(
-        '大 startSize 粒子（原点 x=100 在视口外，半尺寸 100 覆盖 x=0..50）不被误剔除',
-        s.cullingPaused === false && s.count === 1 && s.systemTime > 0.1,
-        `cull=${s.cullingPaused} n=${s.count} t=${s.systemTime.toFixed(3)}`
-      );
+      for (const cm of [0, 1, 2, 3]) {
+        const a = new ParticleAnimator(
+          makeBase({
+            cullingMode: cm,
+            looping: true,
+            position: { x: 1000, y: 0, z: -1000 },
+            shape: { enabled: false },
+            startLifetime: K(10),
+            emission: { rateOverTime: K(0), bursts: [{ time: 0, count: K(1) }] },
+          }),
+          new THREE.Texture()
+        );
+        const s = sim(a, 30);
+        chk(
+          `cullingMode=${cm}：离屏系统仍连续模拟（时间≈0.5、已发射、无暂停/欠账）`,
+          Math.abs(s.systemTime - 0.5) < 1e-6 &&
+            s.count === 1 &&
+            s.cullingPaused === false &&
+            s.catchupSec === 0 &&
+            s.cullingMode === cm,
+          `t=${s.systemTime.toFixed(3)} n=${s.count} paused=${s.cullingPaused} backlog=${s.catchupSec} cm=${s.cullingMode}`
+        );
+      }
     }
 
-    // ② 旋转后的 Box 形状（模拟 glow01：boxX=200 经 3D nodeQuat 旋转后竖向伸入视口）
-    {
-      const s45 = Math.SQRT1_2;
-      const a = new ParticleAnimator(
-        makeBase({
-          position: { x: 0, y: 100, z: -1000 },
-          startSize: K(2),
-          nodeQuat: [0, 0, s45, s45],
-          nodeRotZ: 90,
-          shape: {
-            enabled: true,
-            type: 5,
-            boxX: 200,
-            boxY: 0,
-            radius: 1,
-            length: 5,
-            radiusThickness: 1,
-            arc: 360,
-            arcMode: 0,
-            offsetX: 0,
-            offsetY: 0,
-            rotZ: 0,
-          },
-        }),
-        new THREE.Texture()
-      );
-      const s = sim(a, 10);
-      chk(
-        'nodeQuat/nodeRotZ 旋转后的 Box(200×0) 竖向伸入视口（y=100±100）不被误剔除',
-        s.cullingPaused === false && s.count === 1 && s.systemTime > 0.1,
-        `cull=${s.cullingPaused} n=${s.count} t=${s.systemTime.toFixed(3)}`
-      );
-    }
-
-    // ③ Mesh 渲染模式：顶点 ±2 × size20 = ±40，原点 x=80 时延伸至 x=40 进入视口
+    // ② looping=false 也不再被视口判定影响
     {
       const a = new ParticleAnimator(
         makeBase({
-          position: { x: 80, y: 0, z: -1000 },
-          startSize: K(20),
-          startSizeY: K(20),
-          renderer: {
-            renderMode: 4,
-            alignment: 2,
-            pivot: [0, 0, 0],
-            velocityScale: 0,
-            lengthScale: 0,
-            mesh: {
-              positions: [2, 0, -2, 0, 0, 2],
-              uv0: [0, 0, 1, 0, 0.5, 1],
-              indices: [0, 1, 2],
-              scale: 1,
-            },
-          },
-        }),
-        new THREE.Texture()
-      );
-      const s = sim(a, 10);
-      chk(
-        'renderMode=4 Mesh 顶点范围（±40）进入视口不被误剔除',
-        s.cullingPaused === false && s.count === 1 && s.systemTime > 0.1,
-        `cull=${s.cullingPaused} n=${s.count} t=${s.systemTime.toFixed(3)}`
-      );
-    }
-
-    // ④ 真正远离视口的普通系统仍应暂停（不回退 126/127 的剔除语义）
-    {
-      const a = new ParticleAnimator(
-        makeBase({
+          cullingMode: 0,
+          looping: false,
           position: { x: 1000, y: 0, z: -1000 },
           shape: { enabled: false },
-          startSize: K(10),
+          startLifetime: K(10),
+          emission: { rateOverTime: K(0), bursts: [{ time: 0, count: K(1) }] },
+        }),
+        new THREE.Texture()
+      );
+      const s = sim(a, 30);
+      chk(
+        'looping=false 的离屏 one-shot 系统同样连续模拟',
+        Math.abs(s.systemTime - 0.5) < 1e-6 && s.count === 1 && s.cullingPaused === false,
+        `t=${s.systemTime.toFixed(3)} n=${s.count} paused=${s.cullingPaused}`
+      );
+    }
+
+    // ③ 原型上不再残留剔除入口
+    {
+      const proto: any = ParticleAnimator.prototype;
+      chk(
+        'ParticleAnimator 原型不再暴露 isVisible / effectiveCullingMode',
+        typeof proto.isVisible === 'undefined' &&
+          typeof proto.effectiveCullingMode === 'undefined'
+      );
+    }
+
+    // ④ snapshot 兼容字段：cullingMode 回显、cullingPaused/catchupSec 恒为默认值
+    {
+      const a = new ParticleAnimator(
+        makeBase({
+          cullingMode: 2,
+          position: { x: 0, y: 0, z: -1000 },
+          shape: { enabled: false },
+        }),
+        new THREE.Texture()
+      );
+      const s = sim(a, 5);
+      chk(
+        'snapshot 保留 cullingMode 配置值，同时 cullingPaused=false / catchupSec=0',
+        s.cullingMode === 2 && s.cullingPaused === false && s.catchupSec === 0,
+        `cm=${s.cullingMode} paused=${s.cullingPaused} catchup=${s.catchupSec}`
+      );
+    }
+
+    // ⑤ Benten_S2 star/qiqiu 型：视口下方以 VelocityModule 上升，首帧即模拟
+    {
+      const a = new ParticleAnimator(
+        makeBase({
+          cullingMode: 2,
+          position: { x: 0, y: -80, z: -1500 },
+          shape: { enabled: false },
+          startLifetime: K(5),
+          velocity: { enabled: true, x: K(0), y: K(12), speedModifier: 1 },
+          startSize: K(2),
+        }),
+        new THREE.Texture()
+      );
+      const s = sim(a, 30);
+      chk(
+        'Benten_S2 型 VelocityModule 上升：视口下方 y=-80 发射器正常发射并上升',
+        s.cullingPaused === false &&
+          s.count === 1 &&
+          Math.abs(s.systemTime - 0.5) < 1e-6 &&
+          s.particles[0].y > 0,
+        `paused=${s.cullingPaused} n=${s.count} t=${s.systemTime.toFixed(3)} y=${s.particles[0]?.y?.toFixed(2)}`
+      );
+    }
+
+    // ⑥ 真正远离视口的系统也不再暂停（旧 ④ 的语义已反转）
+    {
+      const a = new ParticleAnimator(
+        makeBase({
+          cullingMode: 2,
+          position: { x: 1000, y: 0, z: -1000 },
+          shape: { enabled: false },
+          startLifetime: K(10),
+          emission: { rateOverTime: K(0), bursts: [{ time: 0, count: K(1) }] },
         }),
         new THREE.Texture()
       );
       const s = sim(a, 10);
       chk(
-        '远离视口的小粒子系统（x=1000±5）仍 Pause 暂停（systemTime=0、未发射）',
-        s.cullingPaused === true && s.count === 0 && s.systemTime === 0,
-        `cull=${s.cullingPaused} n=${s.count} t=${s.systemTime}`
+        '远离视口的小粒子系统（x=1000）不再 Pause：systemTime>0、已发射',
+        s.cullingPaused === false && s.systemTime > 0.1 && s.count === 1,
+        `paused=${s.cullingPaused} n=${s.count} t=${s.systemTime.toFixed(3)}`
       );
     }
   } finally {

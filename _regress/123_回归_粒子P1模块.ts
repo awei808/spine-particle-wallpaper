@@ -6,8 +6,7 @@
  *   ② `rotationSeparateAxes`（`rotationCurve` 仍为 Z；X/Y 3D 投影）
  *   ③ `rotation3D` 初始旋转（`startRotationX/Y/Z`；2D 正交投影近似）
  *   ④ `ringBufferMode` 1=PauseUntilReplaced / 2=LoopUntilReplaced + `ringBufferLoopRange`
- *   ⑤ `cullingMode`（无 viewport 信息的无头回归按可见处理 ⇒ 0/1/2/3 连续模拟；
- *      offscreen 暂停/补算术在 `_regress/126`，2026-12-21 P2）
+ *   ⑤ `cullingMode`（离屏剔除已于 2026-12-25 移除 ⇒ 0/1/2/3 均连续模拟）
  *   ⑥ `simulationSpace: 'world'`（静止发射器轨迹等价 + 解除 InheritVelocity Local 守卫）
  *   ⑦ `customData.vectors`（keyed object；stream0 c0/c1 落到 UV 平移，其余 metadata-only）
  *
@@ -627,7 +626,7 @@ console.log('='.repeat(78));
 
 /* ── ⑤ cullingMode ── */
 {
-  console.log('\n[5] cullingMode（无离屏剔除 ⇒ 0/1/2/3 均连续模拟）');
+  console.log('\n[5] cullingMode（离屏剔除已移除 ⇒ 0/1/2/3 均连续模拟）');
   const runs: any[] = [];
   for (const cm of [0, 1, 2, 3]) {
     const a = run(
@@ -646,7 +645,7 @@ console.log('='.repeat(78));
   const eq2 = JSON.stringify(runs[2].particles) === base0;
   const eq3 = JSON.stringify(runs[3].particles) === base0;
   chk(
-    '无 viewport 信息时 cullingMode 1/2/3 与 0 产生相同轨迹（离屏剔除见 126）',
+    '离屏剔除已移除：cullingMode 1/2/3 与 0 产生相同轨迹',
     eq1 && eq2 && eq3 && near(runs[0].particles[0].x, 10, 1e-3),
     `eq=${eq1}/${eq2}/${eq3} x=${runs[0].particles[0].x.toFixed(4)}`
   );

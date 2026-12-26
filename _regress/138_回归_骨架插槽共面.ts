@@ -73,9 +73,11 @@ const walk = (dir: string): string[] =>
   });
 const otherZOffset = walk(srcDir)
   .filter((p) => !p.endsWith('SpineAnimator.ts'))
+  // 独立探针引擎入口：刻意在 A/B 间切换 zOffset=0/0.1，不属于运行时引擎
+  .filter((p) => path.basename(p) !== 'zOffsetProbe.ts')
   .filter((p) => /\bzOffset\s*=/.test(fs.readFileSync(p, 'utf8')));
 ok(
-  'A3 src/ 其他文件没有覆盖 zOffset 的赋值',
+  'A3 src/ 其他运行时文件没有覆盖 zOffset 的赋值（探针入口除外）',
   otherZOffset.length === 0,
   otherZOffset.join(', ')
 );

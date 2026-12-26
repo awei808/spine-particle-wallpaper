@@ -49,6 +49,12 @@
     },
     "textureAliases": {
       "FX_Home_lizi01": "FX_cf_star1"
+    },
+    "particleOverrides": {
+      "_note": "yun (Mesh renderMode=4) is the only particle that needs the original game design-frame clip: its cloud layer sits above the design frame and the 16:9 wallpaper would otherwise reveal it outside the original game's visible area. The decoder no longer sets clipToDesignFrame on all Mesh particles.",
+      "yun": {
+        "clipToDesignFrame": true
+      }
     }
   },
   "config": {

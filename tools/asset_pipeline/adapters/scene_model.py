@@ -1348,7 +1348,11 @@ def build_scene_model(
         if omit_null_scene_mask and model.get("maskFileName") is None:
             model.pop("maskFileName", None)
         tex_aliases = calib.get("textureAliases") or {}
-        for key, fkey in (("main_texture", "textureFileName"), ("mask_texture", "maskFileName")):
+        for key, fkey in (
+            ("main_texture", "textureFileName"),
+            ("mask_texture", "maskFileName"),
+            ("mask02_texture", "mask02FileName"),
+        ):
             tex = meta.get(key)
             if isinstance(tex, dict):
                 tname = str(tex.get("name") or "")
@@ -1515,7 +1519,13 @@ def build_scene_model(
     existing_textures: dict[str, dict[str, Any]] = {}
     for pt in particle_models:
         meta = pt.get("meta") or {}
-        for key in ("main_texture", "mask_texture", "trail_texture", "trail_mask_texture"):
+        for key in (
+            "main_texture",
+            "mask_texture",
+            "mask02_texture",
+            "trail_texture",
+            "trail_mask_texture",
+        ):
             tex = meta.get(key)
             if isinstance(tex, dict) and tex.get("name"):
                 existing_textures[str(tex["name"]).lower()] = dict(tex)
@@ -1537,6 +1547,10 @@ def build_scene_model(
             name = f"{base}_{idx}"
             model["name"] = name
         _used_particle_names.add(name)
+        # Duplicate node names only get their `_2/_3` suffix here, after
+        # `_finalize_particle`; re-apply overrides by the final unique name so
+        # profiles can target the deduplicated entry (Asuna_S6 `particle2_2`).
+        _apply_particle_overrides(model, name)
     _wire_sub_emitters(particle_models, warnings)
 
     scene = {

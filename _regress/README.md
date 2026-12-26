@@ -77,13 +77,14 @@ npx ts-node --transpile-only _regress/<脚本名>.ts [参数...]
 | `128_回归_骨架共享指针分发.ts` | **无**（骨架共享指针分发器：多订阅者共享 1 份 document mousedown/mouseup + window blur；按下期间挂 mousemove 以 `buttons===0` 收尾丢失的 mouseup；退订清理与幂等） | — | — |
 | `130_回归_列表覆盖迁移.ts` | **无**（DOM 桩 + localStorage：settingsStore v1→v2 列表覆盖迁移——`touchPhases`→`phases`、待机旧布尔→`standbyKinds`、列表归一、旧键删除、schema 版本、新族补勾与幂等） | — | — |
 | `131_回归_拉伸板随速度模块朝向.ts` | **无**（Stretched Billboard 按实际运动速度对齐：线性 VelocityModule / radial / orbital 在 startSpeed=0 时也进入 U 轴与拉伸长度；纯 Z nodeQuat 旋转世界方向；零速度保留兜底；Colcher_S3 `fx_touch1_hudie` 动作蝴蝶） | — | — |
-| `132_回归_离屏剔除可见包围盒.ts` | **无**（离屏剔除可见包围盒：大 startSize 贴图 / Mesh 顶点范围 / nodeQuat 旋转后的发射形状都计入；真正远离视口的小系统仍 Pause；Akaset_S4 鱼群/水面波纹消失） | — | — |
+| `132_回归_离屏剔除可见包围盒.ts` | **无**（离屏剔除已于 2026-12-25 整体移除：cullingMode 0/1/2/3 在离屏时均始终模拟，snapshot `cullingPaused=false`/`catchupSec=0`、`cullingMode` 仍回显配置；原型不再有 `isVisible`/`effectiveCullingMode`；Benten_S2 型上升粒子正常发射） | — | — |
 | `133_回归_无形状按四元数发射方向.ts` | **无**（无形状粒子沿本地 +Z 经完整 nodeQuat 旋转发射：Lilyiro_S5 `hudie` 蝴蝶朝右略下横穿画面，而非旧 2D 角度朝右上飞出画外；无 nodeQuat 走 emitDir、纯 Z 四元数保持原样） | — | — |
 | `134_回归_曲线端点模式与蝴蝶扇翅.ts` | **无**（Unity serialized 曲线端点模式映射 `0=PingPong/1=Loop/2=Clamp/3=Default`：Lilyiro_S5 `hudie` `RotationModule.x` raw `post=1` 在整段寿命内持续扇翅；缺省 pre/post 按 Clamp 兼容旧 config；PingPong 折返） | — | — |
 | `135_回归_蝴蝶粒子效果.ts` | **无**（Lilyiro_S5 蝴蝶粒子：① `velocity.speedModifierCurve` 逐帧乘速度/轨道/径向，平台期悬停、恢复后复飞，旧标量仍按出生速度乘子；② Mesh + `RenderAlignment=Velocity` 按 `LookRotation(v, up)·Ry·Rx·Rz` 定向且与 Trail 同时绘制，Trail 独立材质槽/贴图/mask/ST/drift 用 material group 分离；③ 子发射器实例跟随父粒子位置，World 子粒子沿父轨迹散布） | — | — |
 | `136_回归_三皮肤引擎修复.ts` | **无**（2026-12-23 引擎修复：TwoCurves 共用 `scalar`（`b` 残留无效）；`textureWrap`/`maskWrap` 按槽独立并回退 `uv.wrap`；`TextureAnimator` 的 `clipRect` 片元裁剪 + `motion` Loop/PingPong/Once 位移；`startRotation3D` + `nodeQuat` + Local 的节点本地 3D 投影，对照 Unity 2022.3 BakeMesh） | — | — |
 | `137_回归_叠加晚首帧弹跳.ts` | `argv[2]` = `.skel` 路径（可选；含晚首帧共享通道的骨架，如 S9/Freesia_S5） | `WK_SKEL` | `assets/character.skel` |
 | `138_回归_骨架插槽共面.ts` | **无**（SkeletonMesh 默认 `zOffset=0.1` → 透视相机插槽相对投影位移；SpineAnimator 置 0 后同骨架所有顶点 z 严格为 0、顶点/索引数不变） | — | — |
+| `139_回归_mask02第二遮罩.ts` | **无**（`_mask02` 第二遮罩槽：UV 漂移/ST/wrap、Blended02 只乘 alpha、UVliudong 乘预乘 rgb、空槽回退旧路径；`meshExtendU` 沿规则 Mesh UV 网格 U 向外推与不规则网格回退） | — | — |
 
 > ⚠️ **编号先看现状再取号**：`docs/design/PLAN_自定义事件系统_2026-10-18.md` §10 把自定义事件的
 > S1~S9 排在 **83~88**（77 = 触摸热区、82 = 多格式语音均已落地；78~81 留给并行工作线）。
@@ -98,6 +99,7 @@ npx ts-node --transpile-only _regress/<脚本名>.ts [参数...]
 > **128 / 130 / 131 / 132 / 133 / 134 已于 2026-12-22 落地**（128 骨架共享指针分发 / 130 列表覆盖版本迁移 / 131 Stretched 随速度模块朝向 / 132 离屏剔除可见包围盒 / 133 无形状按 nodeQuat 完整旋转发射 / 134 Unity 曲线端点模式与蝴蝶扇翅；`geometryDirty` 段并入 `94`）。
 > **135 已于 2026-12-23 落地**（Lilyiro_S5 蝴蝶 `speedModifier` 悬停曲线 / Mesh+Trail 独立材质 / 子发射器跟随父粒子）；配套 Python 单测覆盖 `speedModifierCurve` 与 Trail 第二材质槽解码。
 > **136 / 137 / 138 已于 2026-12-24~25 落地**（136 三皮肤引擎修复 / 137 叠加晚首帧弹跳 / 138 骨架插槽共面 `zOffset=0`）。
+> **139 已于 2026-12-26 落地**（`_mask02` 第二遮罩槽 + Asuna_S6 烟雾 Mesh U 延展 `meshExtendU`）。
 > 新脚本落地前先 `ls _regress` 确认下一个可用号（**129** 起）。
 
 例：

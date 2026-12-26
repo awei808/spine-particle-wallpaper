@@ -649,7 +649,12 @@ class P2ProjectionScheduleTest(unittest.TestCase):
                 },
                 "particleOverrides": {
                     "_note": "ignored",
-                    "p1": {"_note": "manual", "localScale": 0.5, "position": {"x": 9.0, "y": 8.0, "z": -1437.0}},
+                    "p1": {
+                        "_note": "manual",
+                        "localScale": 0.5,
+                        "position": {"x": 9.0, "y": 8.0, "z": -1437.0},
+                        "clipToDesignFrame": True,
+                    },
                 },
             },
             "template": {},
@@ -678,7 +683,55 @@ class P2ProjectionScheduleTest(unittest.TestCase):
         p = scene["particles"][0]["model"]
         self.assertEqual(p["localScale"], 0.5)
         self.assertEqual(p["position"], {"x": 9.0, "y": 8.0, "z": -1437.0})
+        self.assertIs(p.get("clipToDesignFrame"), True)
         self.assertNotIn("_note", p)
+
+    def test_particle_override_targets_deduplicated_suffix_name(self):
+        from unittest import mock
+
+        raw = {
+            "images": [],
+            "spines": [],
+            "particles": [
+                {"node_name": "glow", "path": "Root/A/glow", "order": 1, "dfs": 1, "ui_x": 0.0, "ui_y": 0.0},
+                {"node_name": "glow", "path": "Root/B/glow", "order": 1, "dfs": 2, "ui_x": 0.0, "ui_y": 0.0},
+            ],
+            "animations": [],
+            "warnings": [],
+        }
+        profile = {
+            "canvas": {"width": 1700, "height": 750, "fov": 59.255924, "cameraX": 0.0},
+            "calibration": {
+                "particleOverrides": {
+                    "glow_2": {"meshExtendU": 0.5},
+                }
+            },
+            "template": {},
+        }
+
+        def fake_build(_store, _raw, *_args, **_kw):
+            return {
+                "model": {"type": "particle", "name": "glow", "renderer": {"renderMode": 4}},
+                "meta": {},
+            }
+
+        with mock.patch(
+            "tools.asset_pipeline.adapters.scene_model.build_particle_model",
+            side_effect=fake_build,
+        ):
+            scene = build_scene_model(
+                store=None,  # type: ignore[arg-type]
+                raw_prefab=raw,
+                selected={"skin_key": "T", "slug": "T", "runtime": "spine", "control_id": None},
+                catalog={},
+                repo=_Repo(),
+                profile=profile,
+                base_dir=Path("."),
+            )
+        ms = [p["model"] for p in scene["particles"]]
+        self.assertEqual([m["name"] for m in ms], ["glow", "glow_2"])
+        self.assertNotIn("meshExtendU", ms[0])
+        self.assertEqual(ms[1].get("meshExtendU"), 0.5)
 
     def test_uncalibrated_defaults_to_draw_schedule(self):
         from unittest import mock

@@ -10,7 +10,7 @@
  *   ⑥ Trail textureMode 3 RepeatPerSegment / 4 Static 与 RGB / TwoGradients 颜色
  *   ⑦ Per-key curve tangents Hermite（S8 trail01.velocity 模型）
  *   ⑧ renderer.sortMode 七档绘制顺序
- *   ⑨ cullingMode 离屏暂停 / PauseAndCatchup / Automatic 语义
+ *   ⑨ cullingMode 离屏剔除已移除（0/1/2/3 均始终模拟，仅快照回显配置）
  *   ⑩ Cone nodeQuat su=0 守卫
  *
  * 用法：`npx ts-node --transpile-only _regress/126_回归_粒子P2模块.ts`
@@ -1052,9 +1052,9 @@ console.log('='.repeat(78));
   );
 }
 
-/* ── ⑨ cullingMode ── */
+/* ── ⑨ cullingMode（离屏剔除已移除） ── */
 {
-  console.log('\n[9] cullingMode 离屏暂停 / PauseAndCatchup / Automatic');
+  console.log('\n[9] cullingMode（离屏剔除已移除：0/1/2/3 均始终模拟）');
   const origVisible = SceneMod.designFrame.visibleRectAtZ;
   const setRect = (l: number, r: number, b: number, t: number) => {
     SceneMod.designFrame.visibleRectAtZ = (_z: number) => ({
@@ -1077,81 +1077,31 @@ console.log('='.repeat(78));
           shape: { enabled: false },
         })
       );
-    setRect(-50, 50, -50, 50); // 系统 x=1000 在视口外
-    const aAlways = mk(3);
-    sim(aAlways, 30, 1 / 60);
-    const sAlways = aAlways.getSnapshot();
+    setRect(-50, 50, -50, 50); // 系统 x=1000 明确定义在视口外
+    for (const cm of [0, 1, 2, 3]) {
+      const a = mk(cm, true);
+      sim(a, 30, 1 / 60);
+      const s = a.getSnapshot();
+      chk(
+        `cullingMode=${cm}：离屏仍连续模拟（systemTime≈0.5、已 burst、无暂停/欠账）`,
+        near(s.systemTime, 0.5, 1e-6) &&
+          s.count === 1 &&
+          s.cullingPaused === false &&
+          s.catchupSec === 0 &&
+          s.cullingMode === cm,
+        `t=${s.systemTime} n=${s.count} paused=${s.cullingPaused} backlog=${s.catchupSec} cm=${s.cullingMode}`
+      );
+    }
+    const aShot = mk(0, false);
+    sim(aShot, 30, 1 / 60);
+    const sShot = aShot.getSnapshot();
     chk(
-      'AlwaysSimulate(3)：离屏仍连续模拟（systemTime≈0.5、已 burst）',
-      near(sAlways.systemTime, 0.5, 1e-6) &&
-        sAlways.count === 1 &&
-        sAlways.cullingPaused === false,
-      `t=${sAlways.systemTime} n=${sAlways.count}`
+      'looping=false（one-shot）离屏同样连续模拟',
+      near(sShot.systemTime, 0.5, 1e-6) && sShot.count === 1 && sShot.cullingPaused === false,
+      `t=${sShot.systemTime} n=${sShot.count}`
     );
-    const aPause = mk(2);
-    sim(aPause, 30, 1 / 60);
-    const sPause = aPause.getSnapshot();
-    chk(
-      'Pause(2)：离屏暂停（systemTime=0、不发粒子、cullingPaused）',
-      sPause.systemTime === 0 &&
-        sPause.count === 0 &&
-        sPause.cullingPaused === true &&
-        sPause.catchupSec === 0
-    );
-    const aCatch = mk(1);
-    sim(aCatch, 30, 1 / 60);
-    const sCatch = aCatch.getSnapshot();
-    chk(
-      'PauseAndCatchup(1)：离屏累计 0.5s 欠账且暂停',
-      sCatch.systemTime === 0 &&
-        sCatch.catchupSec > 0.49 &&
-        sCatch.catchupSec < 0.51
-    );
-    setRect(900, 1100, -50, 50); // 现在可见
-    aCatch.update(1 / 60);
-    const sCatch2 = aCatch.getSnapshot();
-    chk(
-      'PauseAndCatchup：重新可见时补算欠账 + 当前帧（systemTime≈0.5167、粒子已生成）',
-      sCatch2.systemTime > 0.51 &&
-        sCatch2.systemTime < 0.52 &&
-        sCatch2.count === 1 &&
-        sCatch2.cullingPaused === false &&
-        sCatch2.catchupSec === 0,
-      `t=${sCatch2.systemTime} n=${sCatch2.count}`
-    );
-    setRect(-50, 50, -50, 50);
-    // Pause resumes from frozen state without catch-up
-    aPause.getMesh(); // no-op
-    setRect(900, 1100, -50, 50);
-    aPause.update(1 / 60);
-    const sPause2 = aPause.getSnapshot();
-    chk(
-      'Pause：重新可见只推进当前帧（systemTime≈0.0167，不补 0.5s）',
-      near(sPause2.systemTime, 1 / 60, 1e-6) && sPause2.count === 1,
-      `t=${sPause2.systemTime}`
-    );
-    setRect(-50, 50, -50, 50);
-    // Automatic: looping → paused offscreen; one-shot → continues
-    const aAutoLoop = mk(0, true);
-    const aAutoShot = mk(0, false);
-    sim(aAutoLoop, 30, 1 / 60);
-    sim(aAutoShot, 30, 1 / 60);
-    chk(
-      'Automatic(0)：looping 离屏暂停、one-shot 离屏继续',
-      aAutoLoop.getSnapshot().systemTime === 0 &&
-        aAutoLoop.getSnapshot().cullingPaused === true &&
-        near(aAutoShot.getSnapshot().systemTime, 0.5, 1e-6) &&
-        aAutoShot.getSnapshot().count === 1
-    );
-    // 视口内正常模拟
-    const aVisible = makeAnim(
-      makeBase({
-        cullingMode: 2,
-        position: { x: 0, y: 0, z: -1000 },
-        emission: { rateOverTime: K(0), bursts: [{ time: 0, count: K(1) }] },
-        shape: { enabled: false },
-      })
-    );
+    // 视口内照常模拟（保持原行为）
+    const aVisible = mk(2, true, 0);
     sim(aVisible, 30, 1 / 60);
     chk(
       '视口内 cullingMode=2 照常模拟',

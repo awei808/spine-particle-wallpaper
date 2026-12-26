@@ -471,6 +471,41 @@ class UvWrapDecodeTest(unittest.TestCase):
         self.assertEqual(model["uv"]["wrap"], "repeat")
         self.assertEqual(model["textureWrap"], "clamp")
 
+    def test_mask02_fields_and_meta_decoded(self):
+        mat = dict(_MAT)
+        mat["main_tex"] = {"name": "Noise004", "wrap": "repeat"}
+        mat["mask_tex"] = {"name": "mask04", "wrap": "clamp"}
+        mat["mask02_tex"] = {
+            "name": "Noise01",
+            "wrap": "repeat",
+            "scale": [0.5, 3.0],
+            "offset": [0.25, -0.5],
+        }
+        mat["mask02_drift_x"] = -1.0
+        mat["mask02_drift_y"] = 0.0
+        built = self._build_with(mat)
+        model = built["model"]
+        self.assertEqual(model["mask02FileName"], "Noise01.png")
+        self.assertEqual(model["mask02UvScale"], [0.5, 3.0])
+        self.assertEqual(model["mask02UvOffset"], [0.25, -0.5])
+        self.assertEqual(model["mask02DriftX"], -1.0)
+        self.assertNotIn("mask02DriftY", model)
+        # uv.wrap=repeat (main wrap) and mask02 wrap=repeat => no override needed
+        self.assertNotIn("mask02Wrap", model)
+        self.assertEqual(built["meta"]["mask02_texture"]["name"], "Noise01")
+
+    def test_mask02_omitted_without_material_slot(self):
+        model = self._build_with(dict(_MAT))["model"]
+        for key in (
+            "mask02FileName",
+            "mask02UvScale",
+            "mask02UvOffset",
+            "mask02Wrap",
+            "mask02DriftX",
+            "mask02DriftY",
+        ):
+            self.assertNotIn(key, model)
+
 
 class ProjectorP2WhitelistTest(unittest.TestCase):
     def test_renderer_sort_mode_decoded_only_nonzero(self):
@@ -483,12 +518,29 @@ class ProjectorP2WhitelistTest(unittest.TestCase):
         self.assertIn("emitterVelocity", PARTICLE_CONFIG_KEYS)
         self.assertIn("textureWrap", PARTICLE_CONFIG_KEYS)
         self.assertIn("maskWrap", PARTICLE_CONFIG_KEYS)
+        for k in (
+            "mask02FileName",
+            "mask02UvScale",
+            "mask02UvOffset",
+            "mask02Wrap",
+            "mask02DriftX",
+            "mask02DriftY",
+            "meshExtendU",
+        ):
+            self.assertIn(k, PARTICLE_CONFIG_KEYS)
         model = {
             "type": "particle",
             "name": "p",
             "emitterVelocity": [3.0, -1.0],
             "textureWrap": "repeat",
             "maskWrap": "clamp",
+            "mask02FileName": "Noise01.png",
+            "mask02UvScale": [0.5, 3.0],
+            "mask02UvOffset": [0.25, -0.5],
+            "mask02Wrap": "repeat",
+            "mask02DriftX": -1.0,
+            "mask02DriftY": 0.25,
+            "meshExtendU": 0.5,
             "shape": {
                 "type": 17,
                 "donutRadius": 0.2,
@@ -507,6 +559,13 @@ class ProjectorP2WhitelistTest(unittest.TestCase):
         self.assertEqual(out["emitterVelocity"], [3.0, -1.0])
         self.assertEqual(out["textureWrap"], "repeat")
         self.assertEqual(out["maskWrap"], "clamp")
+        self.assertEqual(out["mask02FileName"], "Noise01.png")
+        self.assertEqual(out["mask02UvScale"], [0.5, 3.0])
+        self.assertEqual(out["mask02UvOffset"], [0.25, -0.5])
+        self.assertEqual(out["mask02Wrap"], "repeat")
+        self.assertEqual(out["mask02DriftX"], -1.0)
+        self.assertEqual(out["mask02DriftY"], 0.25)
+        self.assertEqual(out["meshExtendU"], 0.5)
         self.assertEqual(out["shape"]["donutRadius"], 0.2)
         self.assertEqual(out["shape"]["boxThickness"], [0.1, 0.2, 0.3])
         self.assertEqual(out["shape"]["randomDirectionAmount"], 0.5)

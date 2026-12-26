@@ -2136,6 +2136,14 @@ const main = async () => {
         if (meshConfig.type === 'particle' && meshConfig.maskFileName) {
           texNames.push(meshConfig.maskFileName);
         }
+        // `_mask02` 第二遮罩槽（UVliudong / UVliudong_Blended02），与 `_mask` 独立加载。
+        if (
+          meshConfig.type === 'particle' &&
+          typeof meshConfig.mask02FileName === 'string' &&
+          meshConfig.mask02FileName
+        ) {
+          texNames.push(meshConfig.mask02FileName);
+        }
         // `FX_qqc/raodong_add` 的独立噪声贴图（`_Raodong_tex`）；与主贴图同一张时
         // 管线省略 `raodong.textureFileName`，这里不重复加载。
         if (
@@ -2262,6 +2270,10 @@ const main = async () => {
             ? (threeAssetList[
                 cfg.trail.maskFileName
               ] as THREE.Texture | null)
+            : null,
+          // `_mask02` 第二遮罩槽（UVliudong / UVliudong_Blended02）；空槽保持旧行为
+          cfg.mask02FileName
+            ? (threeAssetList[cfg.mask02FileName] as THREE.Texture | null)
             : null
         );
       /** 被 actionEffects / 事件级 particles 引用的粒子组名（用于 subOnly 模板的动作特判） */

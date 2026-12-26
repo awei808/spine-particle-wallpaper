@@ -40,6 +40,7 @@ from tools.asset_pipeline.extracted import (
 )
 from tools.asset_pipeline.profiles import (
     candidate_profile_bytes,
+    candidate_profile_document,
     load_profile,
     profile_fingerprint,
 )
@@ -1147,6 +1148,14 @@ class ReviewFollowupTest(unittest.TestCase):
         self.assertIn("synthesizedFamily", scene["events"])
         ev = next(e for e in scene["events"]["events"] if e["id"] == "game:1")
         self.assertEqual(ev.get("phaseAnimations"), {"postMarry": "touch_final"})
+
+
+class GeneratedCandidateParticleOverrideTest(unittest.TestCase):
+    def test_asuna_s6_candidate_extends_smoke_mesh_u(self):
+        doc = candidate_profile_document("Asuna_S6")
+        po = doc["calibration"].get("particleOverrides") or {}
+        self.assertEqual(po["particle2_2"]["meshExtendU"], 0.5)
+        self.assertNotIn("particleOverrides", candidate_profile_document("T_S1")["calibration"])
 
 
 if __name__ == "__main__":

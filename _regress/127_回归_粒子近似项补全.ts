@@ -7,7 +7,7 @@
  *   ③ Noise.quality Low(1D)/Medium(2D)/High(3D) 与 remapEnabled/remap 曲线
  *   ④ Noise nodeQuat 本地 3D 采样与投影
  *   ⑤ simulationSpace=world 完整 mesh TRS（position/rotation/scale）补偿
- *   ⑥ cullingMode PauseAndCatchup 发射器运动历史重放 + 30s 上限
+ *   ⑥ cullingMode 离屏剔除已移除（始终模拟；原 PauseAndCatchup 回放逻辑已删除）
  *   ⑦ SubEmitter manual 公开 API / prewarm 触发 / inherit.duration 实测口径
  *   ⑧ Unity reference fixture（曲线 Hermite / Donut / BoxShell / trail / rateOverDistance / ring buffer）
  *
@@ -818,9 +818,9 @@ console.log('='.repeat(78));
   }
 }
 
-/* ── ⑥ PauseAndCatchup 运动历史重放 ── */
+/* ── ⑥ 离屏剔除已移除：world 发射器持续模拟 ── */
 {
-  console.log('\n[6] PauseAndCatchup：离屏运动历史重放 + 30s 上限');
+  console.log('\n[6] cullingMode=1 离屏不剔除：world 模拟持续运行（原 PauseAndCatchup 已移除）');
   const origVisible = SceneMod.designFrame.visibleRectAtZ;
   const setRect = (l: number, r: number, b: number, t: number) => {
     SceneMod.designFrame.visibleRectAtZ = (_z: number) => ({
@@ -850,53 +850,20 @@ console.log('='.repeat(78));
       mesh.position.x += 1; // 1000 -> 1010（离屏 1.0s）
       a.update(0.1);
     }
-    const paused = a.getSnapshot();
+    const s = a.getSnapshot();
     chk(
-      '离屏 10×0.1s：暂停且欠账≈1.0s（未实时模拟）',
-      paused.systemTime === 0 &&
-        paused.cullingPaused === true &&
-        paused.catchupSec > 0.99 &&
-        paused.catchupSec < 1.01,
-      `t=${paused.systemTime} backlog=${paused.catchupSec}`
+      '离屏 1.0s 期间持续模拟：无暂停/欠账、已按发射率产生粒子',
+      near(s.systemTime, 1.0, 0.02) &&
+        s.count > 0 &&
+        s.cullingPaused === false &&
+        s.catchupSec === 0,
+      `t=${s.systemTime.toFixed(3)} n=${s.count} paused=${s.cullingPaused} backlog=${s.catchupSec}`
     );
-    setRect(900, 1100, -50, 50);
-    a.update(0);
-    const res = a.getSnapshot();
-    const ps = res.particles;
-    const wx = ps.map((p: any) => mesh.position.x + p.x);
-    const minX = Math.min(...wx);
-    const maxX = Math.max(...wx);
+    const xs = s.particles.map((p: any) => mesh.position.x + p.x);
     chk(
-      '重新可见：补算按历史路径发射（world x 沿 1000→1010 分布）',
-      ps.length >= 8 && minX >= 999.5 && maxX <= 1010.5 && maxX - minX > 5,
-      `n=${ps.length} wx=[${minX.toFixed(2)},${maxX.toFixed(2)}]`
-    );
-    chk(
-      '历史重放不是“全部落在当前发射器位置”的旧近似',
-      wx.some((x: number) => x < 1005) && wx.some((x: number) => x > 1007),
-      `samples=${wx.slice(0, 10).map((v: number) => v.toFixed(1))}`
-    );
-    // 30s 上限
-    setRect(-50, 50, -50, 50);
-    const c2 = makeBase({
-      cullingMode: 1,
-      looping: true,
-      cycleSec: 100,
-      startLifetime: K(100),
-      maxNumParticles: 1,
-      emission: { rateOverTime: K(0), bursts: [] },
-      shape: { enabled: false },
-      position: { x: 1000, y: 0, z: -1000 },
-    });
-    const a2 = makeAnim(c2);
-    a2.update(40);
-    setRect(900, 1100, -50, 50);
-    a2.update(0);
-    const res2 = a2.getSnapshot();
-    chk(
-      'PauseAndCatchup 补算上限 30s（离屏 40s 只补 30s）',
-      near(res2.systemTime, 30, 0.02) && res2.catchupSec === 0,
-      `systemTime=${res2.systemTime}`
+      'world 模拟粒子按发射时刻留在各自世界坐标（沿 1000→1010 路径）',
+      xs.length > 0 && Math.min(...xs) >= 999 && Math.max(...xs) <= 1010.5,
+      `n=${xs.length} x=[${Math.min(...xs).toFixed(2)},${Math.max(...xs).toFixed(2)}]`
     );
   } finally {
     SceneMod.designFrame.visibleRectAtZ = origVisible;

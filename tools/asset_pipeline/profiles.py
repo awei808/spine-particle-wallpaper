@@ -99,6 +99,20 @@ def generated_profile_path(
     return root / "overrides" / f"{slug}.json"
 
 
+# Per-skin deterministic particle overrides for generated candidate profiles.
+# Asuna_S6 `particle2_2` (`FX_Model_smoke09`) binds a scrolling U-repeat texture whose
+# source mesh stops hard at U=1, leaving a diagonal cut on screen right; extending the
+# mesh U by half a tile continues the scrolling smoke into the off-screen margin.
+GENERATED_CANDIDATE_PARTICLE_OVERRIDES: dict[str, dict[str, dict[str, Any]]] = {
+    "Asuna_S6": {
+        "particle2_2": {
+            "meshExtendU": 0.5,
+            "_note": "FX_Model_smoke09 finite mesh ends at U=1; extend the scrolling smoke sheet by 0.5 U to remove the hard diagonal cut.",
+        }
+    }
+}
+
+
 def candidate_profile_document(slug: str) -> dict[str, Any]:
     """Deterministic uncalibrated defaults for skins without a manual profile.
 
@@ -110,6 +124,9 @@ def candidate_profile_document(slug: str) -> dict[str, Any]:
     framing is opt-in via the settings panel or a manual profile.
     """
     calibration = json.loads(json.dumps(DEFAULT_PROFILE["calibration"]))
+    ov = GENERATED_CANDIDATE_PARTICLE_OVERRIDES.get(slug)
+    if ov:
+        calibration["particleOverrides"] = json.loads(json.dumps(ov))
     return {
         "skin": slug,
         "canvas": {

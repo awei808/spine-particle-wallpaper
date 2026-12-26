@@ -45,6 +45,13 @@
   与
   [`reports/REPORT_Freesia_S5手部连接排查_2026-12-24.md`](./reports/REPORT_Freesia_S5手部连接排查_2026-12-24.md)
   的「无引擎 bug / 原骨架折角主导」口径已被推翻，仅保留过程记录。
+  Mesh 粒子被无条件套 `clipToDesignFrame` 导致 Asuna_S6 烟雾/流线出现直线切边，以及
+  Benten_S2 `star`/`qiqiu` 因离屏剔除包围盒未计速度位移而永久冻结的修复（**2026-12-25**）；
+  随后按用户决策**整体删除离屏剔除**（所有粒子系统始终模拟，`cullingMode` 仅保留兼容快照）见
+  [`reports/REPORT_Mesh粒子裁剪与离屏运动剔除_2026-12-25.md`](./reports/REPORT_Mesh粒子裁剪与离屏运动剔除_2026-12-25.md)。
+  该报告 §6 追加 2026-12-26 的 Asuna_S6 烟雾后续：补齐 `_mask02` 第二遮罩槽解码/着色，
+  并以 `meshExtendU` 沿 U 延展有限 Mesh 网格消除右侧直切边界（同时覆盖 Akaset_S4 /
+  AmaneInori_S2 的 `_mask02`）。
 - **`research/`**：TTS 合成通道三条调研（2026-10 / 2026-12），结论是「TTS 放在离线工具链，
   不做运行时模块」；未落地的方案若重新考虑，先读这里。
 

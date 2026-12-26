@@ -529,7 +529,15 @@ S9 产物：`build/wallpapers/Asuna_S9/`（含 `assets/`、`project_manifest.jso
   不再只看 `_UV_t` 漂移；主/遮罩槽 wrap 不同时分别写 `textureWrap`/`maskWrap` 覆盖（旧 config
   缺省仍回退 `uv.wrap` 逐位兼容）—— Freesia_S5 `shui_ring`（repeat + `_Dffuse_ST` scale [4,-1]）
   与 `guang`（负 ST）不会被 clamp 采样到透明边缘（2026-12-23）。
-  `renderMode=4` 的 mesh 原样带 positions/uv0/indices；`renderMode=1` (Stretched) 额外输出
+  `renderMode=4` 的 mesh 原样带 positions/uv0/indices；**不再自动写 `clipToDesignFrame`**
+  （2026-12-25 起：Mesh 粒子不再被无条件裁到设计画幅，避免 Asuna_S6 烟雾/流线等出现直线切边；只有
+  Asuna_S9 `yun` 云层在 `profiles/overrides/Asuna_S9.json` 的 `calibration.particleOverrides` 中显式开启）；
+  2026-12-26 起材质解码补上 `_mask02` 第二遮罩槽（`UVliudong` / `UVliudong_Blended02`）：输出
+  `mask02FileName` / `mask02UvScale` / `mask02UvOffset` / `mask02Wrap` / `mask02DriftX/Y`，meta 带
+  `mask02_texture` 供 projector 导出 PNG；生成候选 profile 可为指定粒子写 `calibration.particleOverrides`
+  （如 Asuna_S6 `particle2_2.meshExtendU=0.5`，在引擎端沿规则 UV 网格 U 方向外推可 repeat 滚动烟雾，
+  消除源网格 U=1 的直切边；去重后缀 `_2` 之后会再次应用 override）；
+  `renderMode=1` (Stretched) 额外输出
   `velocityScale`/`lengthScale`（缺省会让粒子长度为 0 不可见；仅 Stretched 输出，保持 S6/S8/S9 golden 逐字节兼容）；
   `_UV_t` 漂移仅在 Shader `m_PropInfo.m_Props` 声明 `_UV_t` 时启用；legacy Animation 旋转曲线→`groupRotation`
   （`alignment==2` 追加 `rotateSelf`）；`unsupported/warnings` 写入 scene_model。

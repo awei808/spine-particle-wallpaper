@@ -101,7 +101,7 @@ def validate_project(project_dir: Path | str, *, audio_resolved: bool | None = N
         elif t == "particle":
             if isinstance(m.get("name"), str) and m["name"]:
                 particle_names.add(m["name"])
-            for key in ("textureFileName", "maskFileName"):
+            for key in ("textureFileName", "maskFileName", "mask02FileName"):
                 fname = m.get(key)
                 if fname:
                     textures.add(fname)
