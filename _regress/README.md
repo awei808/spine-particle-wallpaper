@@ -144,5 +144,6 @@ npx ts-node --transpile-only _regress/64_回归_触摸通道并池.ts
 | `140`       | **倾斜节点 Sphere / Hemisphere 三维采样（2026-12-26）** —— Aurora_S3 `star`（Hemisphere + 倾斜 `nodeQuat`）被旧 2D 圆盘采样投影成水平线的根因：① 倾斜节点 Hemisphere 落在本地 +Z 半球（屏幕展开、三维径向同向、体积均匀、速度保幅值）；② Sphere 覆盖全球；③ Circle 仍保持本地 XY 平面；④ 平面节点 Sphere/Hemisphere/Circle 逐位相同（旧路径零回归）；⑤ Lilyiro_S3 型斜四元数 Sphere 投影铺满圆盘；⑥ 一般倾斜方向半球沿本地 `nbz`（非屏幕 +Y）；⑦ 厚度 0 / `arcMode=3` ρ≡R / 近平面阈值（<1e-6 仍走旧 2D） |
 | `141`       | **gravityUnitScale（UI Canvas 逆缩放 ×30）重力换算（2026-12-26）** —— 缺省/显式 1 与旧公式逐位一致；`gravityUnitScale=30` 位移 ×30；不乘节点 `localScale`；`unitScale` 再乘；非法值回退 1；`gravityModifierCurve` 路径同乘 |
 | `142`       | **附件切换清空 slot.deform（2026-12-26）** —— Asuna_S7 `greet` 手掌消失根因：`AnimationState.applyAttachmentTimeline` / `setAttachment` 直接写 `slot.attachment` 绕过 `Slot.setAttachment()`，切到更多顶点的附件后残留旧 deform 数组导致 `computeWorldVertices` 产生 NaN；合成骨架验证切换后 `deform` 清空、顶点全部有限、`setToSetupPose` 清空 deform，并静态钉住运行时不再直接赋值 `slot.attachment` |
+| `143`       | **Spine Multiply 混合模式（2026-12-26）** —— Satya_S2 `touch2` 腮红 `siwhong` 面部异常根因：Spine Multiply 被映射成 `THREE.MultiplyBlending`（忽略源 alpha），透明底图 RGB 整块乘到脸上；改为 `CustomBlending` + shader `USE_SPINE_MULTIPLY` 预乘 RGB×alpha + `DstColor/OneMinusSrcAlpha`，并验证 Normal/Screen 材质分组独立、同 blendMode 复用 |
 
 退出码 `0` = 全通过，非 `0` = 有失败项。
