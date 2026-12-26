@@ -181,7 +181,8 @@ const DEFAULT_CHAR_ANCHOR = { u: 0.7753, v: 0.176 };
  *
  * ## 自由取景下的降级（2026-12-21）
  *
- * `fit.viewRect` 存在（关闭自适应、按最大画幅自由取景）时，`game` 预设**无法应用**：
+ * `fit.freeFrame === true`（关闭自适应、按最大画幅自由取景；旧调用只带 `viewRect`
+ * 也按自由取景兼容）时，`game` 预设**无法应用**：
  * 游戏位置绑定的是设计画布里的角色锚点，自由取景平移/缩放后投影不可靠
  * （且和底部字幕条 / 自由定位的屏幕百分比语义不同）。这里直接**降级回退为底部
  * 字幕条**（`u=0.5, v=1-bottomMargin`），并在设置面板标注，避免气泡跑到错误位置。
@@ -199,14 +200,19 @@ export const resolveAnchor = (
     charAnchor: { u: number; v: number };
   },
   /**
-   * 取景信息（可选）。缺省 / 自适应模式没有 `viewRect` ⇒ 逐位保持旧口径。
-   * 自由取景（关闭自适应）时 `index.ts` 传入带 `viewRect` 的 `DesignFit`；
-   * 此时 `game` 预设降级为底部字幕条（见上方说明）。
+   * 取景信息（可选）。缺省 ⇒ 逐位保持旧口径。
+   * 自适应与自由取景现在都会带 `viewRect`（用于热区 exact 投影），
+   * 因此自由取景必须看独立布尔 `freeFrame`，不能用 `viewRect` 存在性判断；
+   * 兼容旧调用：只带 `viewRect` 而没有 `freeFrame` 时仍按自由取景降级。
    */
   fit?: DesignFit
 ): { u: number; v: number } => {
   if (style.position === 'game') {
-    if (fit && fit.viewRect) {
+    const isFreeFrame =
+      !!fit &&
+      (fit.freeFrame === true ||
+        (fit.freeFrame === undefined && !!fit.viewRect));
+    if (isFreeFrame) {
       // 自由取景：游戏位置无法应用 ⇒ 降级回退为底部字幕条
       return { u: 0.5, v: 1 - style.bottomMargin };
     }
@@ -322,8 +328,8 @@ const resolveStyle = (cfg?: SubtitleConfig) => ({
 export const createVoiceBubble = (
   cfg?: SubtitleConfig,
   /**
-   * 可选取景提供者：自由取景（关闭自适应）时返回带 `viewRect` 的 `DesignFit`，
-   * `position:'game'` 在自由取景下会降级为底部字幕条（见 `resolveAnchor`）。
+   * 可选取景提供者：返回带 `viewRect` 与 `freeFrame` 的 `DesignFit`；
+   * `position:'game'` 在自由取景（`freeFrame=true`）下会降级为底部字幕条（见 `resolveAnchor`）。
    * 缺省/返回 undefined ⇒ 保持旧行为（固定视口百分比）。
    */
   opts?: { getAnchorFit?: () => DesignFit | undefined }
@@ -697,10 +703,12 @@ export const createVoiceBubble = (
      * 自由取景下 `game` 降级为底部字幕条 ⇒ 对齐/宽度上限也按 `bottom` 处理，
      * 否则会出现"位置回了底部、文本仍靠左 + 用 game 的窄折行阈值"的半降级外观。
      */
+    const isFreeAnchorFit =
+      !!anchorFit &&
+      (anchorFit.freeFrame === true ||
+        (anchorFit.freeFrame === undefined && !!anchorFit.viewRect));
     const effectivePosition =
-      style.position === 'game' && anchorFit && anchorFit.viewRect
-        ? 'bottom'
-        : style.position;
+      style.position === 'game' && isFreeAnchorFit ? 'bottom' : style.position;
     frame.style.left = anchor.u * 100 + '%';
     frame.style.bottom = (1 - anchor.v) * 100 + '%';
     frame.style.transform = 'translateX(-50%)';

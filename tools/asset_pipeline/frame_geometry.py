@@ -36,8 +36,10 @@ def _truthy_or(value: Any, default: float) -> float:
 def frame_bounds(cfg: dict[str, Any]) -> tuple[float, float, float, float]:
     """Return ``(x, y, w, h)`` of the max frame in design-canvas pixels.
 
-    The max frame is the full screen coverage of the bottom-most ``texture``
-    mesh (smallest z), matching ``frameGeometry.maxFrameRectOf``.  With no
+    The max frame is the union of the bottom-most ``texture`` mesh (smallest z)
+    coverage and the whole design canvas, matching ``frameGeometry.maxFrameRectOf``.
+    The design canvas is vertically centered on the prefab root (world y=0);
+    it is never anchored to the bottom edge of the bottom-most texture.  With no
     texture layer it falls back to the whole design canvas.
     """
     W = _positive_or(cfg.get("width"), 1700.0)
@@ -64,26 +66,33 @@ def frame_bounds(cfg: dict[str, Any]) -> tuple[float, float, float, float]:
     b = min(valid_layers, key=_z)
     w = _truthy_or(b.get("width"), 1.0) * _truthy_or(b.get("scale"), 1.0)
     h = _truthy_or(b.get("height"), 1.0) * _truthy_or(b.get("scale"), 1.0)
+    if not (math.isfinite(w) and math.isfinite(h) and w > 0 and h > 0):
+        return (0.0, 0.0, W, H)
     z = abs(_z(b))
     bx0 = _finite(b["position"].get("x"))
     by0 = _finite(b["position"].get("y"))
     bx0 = bx0 if bx0 is not None else 0.0
     by0 = by0 if by0 is not None else 0.0
     half_h = z * tan_half
-    bottom = by0 - h / 2
-    cam_y = half_h + bottom if half_h + bottom > 0 else 0.0
+    # Design-canvas vertical center = prefab root / world y=0 (designCamY=0).
     px_world = (2 * half_h) / H if half_h > 0 else 0.0
     if not (px_world > 0 and math.isfinite(px_world)):
         return (0.0, 0.0, W, H)
     x0 = W / 2 + (bx0 - w / 2 - cam_x) / px_world
     x1 = W / 2 + (bx0 + w / 2 - cam_x) / px_world
-    y0 = H / 2 - (by0 + h / 2 - cam_y) / px_world
-    y1 = H / 2 - (by0 - h / 2 - cam_y) / px_world
+    y0 = H / 2 - (by0 + h / 2) / px_world
+    y1 = H / 2 - (by0 - h / 2) / px_world
     bx, by = min(x0, x1), min(y0, y1)
     bw, bh = abs(x1 - x0), abs(y1 - y0)
     if not (math.isfinite(bx) and math.isfinite(by) and bw > 1e-9 and bh > 1e-9):
         return (0.0, 0.0, W, H)
-    return (bx, by, bw, bh)
+    # Max frame always includes the design canvas (bottom texture may be a
+    # top-only partial background layer such as Aurora_S3 Background_02).
+    ux = min(bx, 0.0)
+    uy = min(by, 0.0)
+    ux1 = max(bx + bw, W)
+    uy1 = max(by + bh, H)
+    return (ux, uy, ux1 - ux, uy1 - uy)
 
 
 def frame_bounds_rect(cfg: dict[str, Any]) -> dict[str, float]:

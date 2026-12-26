@@ -68,6 +68,39 @@ class FrameGeometryTest(unittest.TestCase):
         self.assertEqual(vw, 850)
         self.assertAlmostEqual(vh, round(850 * h / w), delta=1)
 
+    def test_design_canvas_centered_and_union_with_partial_bottom_layer(self):
+        """Aurora_S3: bottom-most texture is a top-only strip; frame must stay
+        centered on the design canvas and include the full design canvas."""
+        cfg = {
+            "width": 1700,
+            "height": 750,
+            "fov": 59.255924,
+            "cameraX": 0.0,
+            "meshes": [
+                {
+                    "type": "texture",
+                    "width": 3918.89,
+                    "height": 1574.47,
+                    "scale": 1,
+                    "position": {"x": 0.0, "y": 746.89, "z": -1520},
+                },
+                {
+                    "type": "texture",
+                    "width": 3893.11,
+                    "height": 2590.06,
+                    "scale": 1,
+                    "position": {"x": 0.0, "y": 229.01, "z": -1510},
+                },
+            ],
+        }
+        x, y, w, h = frame_bounds(cfg)
+        # bottom layer y=-17.5..665.5 centered -> top-left y=-290.5..392.5;
+        # union with design canvas [0,1700]x[0,750] -> y=-290.5..750
+        self.assertAlmostEqual(x, 0.0, delta=1e-6)
+        self.assertAlmostEqual(w, 1700.0, delta=0.01)
+        self.assertAlmostEqual(y, -290.5, delta=0.05)
+        self.assertAlmostEqual(y + h, 750.0, delta=0.05)
+
     def test_invalid_numbers_and_negative_fov_match_runtime_fallbacks(self):
         cfg = {"width": float("nan"), "height": 750, "fov": -10, "cameraX": 0, "meshes": []}
         self.assertEqual(frame_bounds(cfg), (0.0, 0.0, 1700.0, 750.0))

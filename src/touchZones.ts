@@ -72,7 +72,8 @@
  * 引擎按"**声明基准的可见框**"把分数还原成**设计画布像素**，再按本帧真实取景投影
  * ⇒ 同一组数字在任何视口比例 / 任何基准下都落在**同一块身体**上。
  *
- * 两种基准的可见框（单位 = 设计画布像素，锚点：**水平居中 + 底边**）：
+ * 两种基准的可见框（单位 = 设计画布像素，锚点：**水平+垂直居中**，与游戏
+ * CanvasScaler 按高匹配 / 2026-12-26 后的引擎居中取景一致）：
  *
  * ```
  * fit='width'  ⇒  w = Wd            h = Wd / A        （可见宽恒 = 设计宽）
@@ -83,12 +84,12 @@
  *
  * ```
  * x = Wd/2 + (u − 0.5) · w        u = 0.5 + (x − Wd/2) / w
- * y = Hd − (1 − v) · h            v = 1 − (Hd − y) / h
+ * y = Hd/2 + (v − 0.5) · h        v = 0.5 + (y − Hd/2) / h
  * ```
  *
- * ★ **两种基准之间是一步均匀缩放**（同一锚点）：
+ * ★ **两种基准之间是一步均匀缩放**（同一中心锚点）：
  * `k = w_from / w_to = h_from / h_to`
- * `u_to = 0.5 + (u_from − 0.5)·k`、`v_to = 1 − (1 − v_from)·k`
+ * `u_to = 0.5 + (u_from − 0.5)·k`、`v_to = 0.5 + (v_from − 0.5)·k`
  * 其中 `width → height` 时 `k = (Wd/Hd) / A`，反向取倒数。
  * ⇒ 换算代码只有 `alignedFrameOf` / `fitRectToDesign` / `designRectToFit` /
  *   `convertFitRect` 四个纯函数（末者就是"高 ⇄ 宽"的直接换算）。
@@ -153,16 +154,18 @@ const AREA_EPS = 1e-9;
  * 为什么需要：热区默认写的是**视口归一化坐标**（`u0/v0/u1/v1`），它只对"量的时候那个
  * 宽高比"成立。而 `fitAspect: 'width'` 下可见**宽**恒定、可见**高**随视口比例变
  * （`visibleH = 设计可见宽 / aspect`）⇒ 同一块矩形在 16:9 与 21:9 上会整体上下漂，
- * 比例差得越多漂得越狠（1700×750 上 v=0.14 的手，到 1920×1080 变 v≈0.33）。
+ * 比例差得越多漂得越狠（1700×750 上 v≈0.128 的手，到 1920×1080 变 v≈0.208）。
  *
  * ⇒ 作者按**设计画幅像素**写 `zones[].design`（原点左上，分母 = `config.width × config.height`，
  *   与 `subtitle.charAnchor` 同一套分母），引擎在装配时按**本帧真实取景**投影一次。
  *
- * 换算（`camY = halfH + base.bottom` ⇒ 底边锚点是同一条世界线，可直接按半高比缩放）：
+ * 换算（2026-12-26 起垂直中心锚定画布中心 / prefab 根节点 world y=0；
+ * 生产路径由 `index.ts` 直接传 `calc().viewRect` 做精确线性投影，下面是无
+ * `viewRect` 时的兼容公式 —— 同样以中心为锚，不再按底边缩放）：
  *
  * ```
  * u_now = 0.5 + (u_d − 0.5) · (halfHD · aspectD) / (halfH · aspect)
- * v_now = 1 − (1 − v_d) · halfHD / halfH          ← 以底边为锚，向下为正
+ * v_now = 0.5 + (v_d − 0.5) · halfHD / halfH          ← 以中心为锚，向下为正
  * ```
  *
  * 设计比例下 `halfH === halfHD && aspect === aspectD` ⇒ 投影是**恒等变换**（自检点）。
@@ -185,13 +188,20 @@ export type DesignFit = {
   /** 设计画幅高（`config.height`）—— `design.y/h` 的分母 */
   designH: number;
   /**
-   * 自由取景（关闭自适应）时的**当前可见范围**（设计画布像素，原点左上）。
+   * **当前可见范围**（设计画布像素，原点左上）。
    *
-   * 只有 `fitAdaptive === false` 时 `index.ts` 才会传；缺省 ⇒ 自适应模式走旧公式
-   * （逐位保持既有行为，`_regress/77/97/102` 的旧 `DesignFit` 构造不需要这个字段）。
+   * `index.ts` 在自适应与自由取景下都传（含按覆盖最小平移后的 camY 效果）；
+   * 缺省（旧单测/外部调用）⇒ 走上面的中心锚定兼容公式（无法表达覆盖平移）。
    * 给了它 ⇒ 直接按 `viewRect` 线性投影（与相机渲染同一套 `computeFitView` 结果）。
    */
   viewRect?: DesignRect;
+  /**
+   * 是否处于关闭自适应 / 自由取景模式（`initScene.calc().freeFrame`）。
+   *
+   * 字幕 `game` 预设仅在自由取景下降级为底部字幕条；不能再用 `viewRect` 存在性
+   * 判断，因为自适应现在也带 `viewRect` 做精确投影。
+   */
+  freeFrame?: boolean;
 };
 
 /** 把设计画布上一点投影成当前视口的归一化坐标（结果等价于 `designRectToViewport` 的单点版） */
@@ -207,7 +217,7 @@ export const designPointToViewport = (
   const ky = f.halfHD / f.halfH;
   return {
     u: 0.5 + (x / f.designW - 0.5) * kx,
-    v: 1 - (1 - y / f.designH) * ky,
+    v: 0.5 + (y / f.designH - 0.5) * ky,
   };
 };
 
@@ -229,9 +239,9 @@ export const designRectToViewport = (
   const ky = f.halfHD / f.halfH;
   const u0 = 0.5 + (uA - 0.5) * kx;
   const u1 = 0.5 + (uB - 0.5) * kx;
-  /** v 以**底边**为锚：距底份额按半高比缩放 */
-  const v0 = 1 - (1 - vA) * ky;
-  const v1 = 1 - (1 - vB) * ky;
+  /** v 以**画布中心**为锚：距中心份额按半高比缩放 */
+  const v0 = 0.5 + (vA - 0.5) * ky;
+  const v1 = 0.5 + (vB - 0.5) * ky;
   return {
     u0: Math.min(u0, u1),
     u1: Math.max(u0, u1),
@@ -285,8 +295,8 @@ export const fitRectToDesign = (
   const fr = alignedFrameOf(fit, designW, designH, aspect);
   const xa = designW / 2 + (r.u0 - 0.5) * fr.w;
   const xb = designW / 2 + (r.u1 - 0.5) * fr.w;
-  const ya = designH - (1 - r.v0) * fr.h;
-  const yb = designH - (1 - r.v1) * fr.h;
+  const ya = designH / 2 + (r.v0 - 0.5) * fr.h;
+  const yb = designH / 2 + (r.v1 - 0.5) * fr.h;
   return {
     x: Math.min(xa, xb),
     y: Math.min(ya, yb),
@@ -311,8 +321,8 @@ export const designRectToFit = (
   const fr = alignedFrameOf(fit, designW, designH, aspect);
   const uA = 0.5 + (r.x - designW / 2) / fr.w;
   const uB = 0.5 + (r.x + r.w - designW / 2) / fr.w;
-  const vA = 1 - (designH - r.y) / fr.h;
-  const vB = 1 - (designH - (r.y + r.h)) / fr.h;
+  const vA = 0.5 + (r.y - designH / 2) / fr.h;
+  const vB = 0.5 + (r.y + r.h - designH / 2) / fr.h;
   return {
     u0: Math.min(uA, uB),
     u1: Math.max(uA, uB),
@@ -324,12 +334,12 @@ export const designRectToFit = (
 /**
  * ★ **高对齐 ⇄ 宽对齐 的直接换算**（用户 2026-10-22 点名要的那段代码）。
  *
- * 两种可见框是**同一锚点的均匀缩放**（水平居中、底边对齐）⇒ 换算是**一个标量**
- * `k = w_from / w_to`，绕锚点 `(0.5, 1)` 缩放：
+ * 两种可见框是**同一锚点的均匀缩放**（水平+垂直居中）⇒ 换算是**一个标量**
+ * `k = w_from / w_to`，绕中心锚点 `(0.5, 0.5)` 缩放：
  *
  * ```
  * u_to = 0.5 + (u_from − 0.5)·k
- * v_to = 1 − (1 − v_from)·k
+ * v_to = 0.5 + (v_from − 0.5)·k
  * ```
  *
  * `width → height` 时 `k = (Wd/Hd)/A`（16:9、1700×750 下 ≈ 1.275 ⇒ 框**放大** 27.5%，
@@ -360,7 +370,7 @@ export const convertFitRect = (
    */
   const k = a.w / b.w;
   const f = (u: number) => 0.5 + (u - 0.5) * k;
-  const g = (v: number) => 1 - (1 - v) * k;
+  const g = (v: number) => 0.5 + (v - 0.5) * k;
   const p = [f(ua), f(ub)];
   const q = [g(va), g(vb)];
   return {

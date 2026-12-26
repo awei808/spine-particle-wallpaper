@@ -113,8 +113,8 @@ const tanHalfDesign = Math.tan((FOV * Math.PI) / 360);
 const base = computeFitBase(cfg.meshes, H, FOV);
 const baseDepth = Math.abs(base.z);
 const designHalfHBase = baseDepth * tanHalfDesign;
-const designCamY =
-  designHalfHBase + base.bottom > 0 ? designHalfHBase + base.bottom : 0;
+/** 设计画布垂直中心 = prefab 根节点 / world y=0（2026-12-26 起不再锚最底层贴图底边） */
+const designCamY = 0;
 const pxWorld = (2 * designHalfHBase) / H;
 /** 最大画幅（S9 为 1700×1558，y 起点约 −629.6）—— 自由取景允许的完整范围 */
 const FB: FrameRect = maxFrameRectOf(cfg);
@@ -170,7 +170,7 @@ const fitAuto = (
     cameraX: CAMX,
   });
 
-/** 独立算出的旧自适应公式（对照零回归） */
+/** 独立算出的新自适应公式：fov/halfH 沿用旧公式，垂直优先居中 + 覆盖最小夹取 */
 const oldAutoMetrics = (mode: 'width' | 'height', vw: number, vh: number) => {
   const a = vw / vh;
   const fov =
@@ -179,7 +179,23 @@ const oldAutoMetrics = (mode: 'width' | 'height', vw: number, vh: number) => {
       : (2 * Math.atan((tanHalfDesign * AD) / a) * 180) / Math.PI;
   const tanHalfFov = Math.tan((fov * Math.PI) / 360);
   const halfH = baseDepth * tanHalfFov;
-  const camY = halfH + base.bottom > 0 ? halfH + base.bottom : 0;
+  let lo = Infinity;
+  let hi = -Infinity;
+  base.cov.forEach((L) => {
+    const d = Math.abs(L.z);
+    if (!(d > 0)) {
+      return;
+    }
+    const hh = d * tanHalfFov;
+    lo = Math.min(lo, L.y - L.h / 2 + hh);
+    hi = Math.max(hi, L.y + L.h / 2 - hh);
+  });
+  const camY =
+    !isFinite(lo) || !isFinite(hi)
+      ? 0
+      : lo <= hi
+      ? Math.min(Math.max(0, lo), hi)
+      : (lo + hi) / 2;
   return { fov, tanHalfFov, halfH, camY, halfHD: baseDepth * tanHalfDesign, a };
 };
 
@@ -303,7 +319,11 @@ console.log('\n── A. 默认自适应零回归（fitAdaptive 缺省 true） �
       });
     });
   });
-  check(ok, 'A1 旧公式 2 基准 × 5 比例 × 2 种调用 逐项一致', detail);
+  check(
+    ok,
+    'A1 新自适应 2 基准 × 5 比例 × 2 种调用 逐项一致（居中+覆盖夹取）',
+    detail
+  );
   {
     const w = fitAuto('width', 1920, 1080);
     const h = fitAuto('height', 1920, 1080);
@@ -336,6 +356,41 @@ console.log('\n── A. 默认自适应零回归（fitAdaptive 缺省 true） �
       'A4 frameRect=null ≡ 整张设计画布（默认值唯一形状）'
     );
   }
+}
+
+{
+  /** A5 最大画幅：Aurora_S3 最底层只是偏上局部背景层 ⇒ ∪ 设计画布，y 可负到 -290.5 */
+  const auroraCfg = {
+    width: 1700,
+    height: 750,
+    fov: 59.255924,
+    cameraX: 0,
+    meshes: [
+      {
+        type: 'texture',
+        width: 3918.89,
+        height: 1574.47,
+        scale: 1,
+        position: { x: 0, y: 746.89, z: -1520 },
+      },
+      {
+        type: 'texture',
+        width: 3893.11,
+        height: 2590.06,
+        scale: 1,
+        position: { x: 0, y: 229.01, z: -1510 },
+      },
+    ],
+  };
+  const fb = maxFrameRectOf(auroraCfg as any);
+  check(
+    near(fb.x, 0, 0.05) &&
+      near(fb.y, -290.5, 0.05) &&
+      near(fb.w, 1700, 0.05) &&
+      near(fb.y + fb.h, 750, 0.05),
+    'A5 Aurora_S3 最大画幅 = 底图局部覆盖 ∪ 设计画布（y=-290.5..750）',
+    JSON.stringify(fb)
+  );
 }
 
 /* ══════════════════════════════════════════════════════════════
@@ -718,6 +773,7 @@ console.log('\n── C. 热区 / 字幕锚点 / 相机 / designFrame 对齐 ─
     designW: W,
     designH: H,
     viewRect: v.viewRect,
+    freeFrame: true,
   };
   const cr = v.contentRect;
   const disp = v.displayRect;
@@ -824,9 +880,9 @@ console.log('\n── C. 热区 / 字幕锚点 / 相机 / designFrame 对齐 ─
     const ky = auto.halfHD / auto.halfH;
     check(
       near(p.u0, 1012 / W, 1e-12) &&
-        near(p.v0, 1 - (1 - 96 / H) * ky, 1e-12) &&
-        near(p.v1, 1 - (1 - 222 / H) * ky, 1e-12),
-      'C7 无 viewRect 的旧 DesignFit 仍走旧公式（77/97/102 零回归）'
+        near(p.v0, 0.5 + (96 / H - 0.5) * ky, 1e-12) &&
+        near(p.v1, 0.5 + (222 / H - 0.5) * ky, 1e-12),
+      'C7 无 viewRect 的 DesignFit 走中心锚定兼容公式'
     );
   }
 
@@ -936,6 +992,42 @@ console.log('\n── C. 热区 / 字幕锚点 / 相机 / designFrame 对齐 ─
       'C14 消费者判断：ParticleAnimator 的 clip/fade 仍明确消费原始设计画幅 rectAtZ'
     );
   }
+}
+
+{
+  /** C15 自适应也带 viewRect 精确投影；字幕 game 不能因 viewRect 存在而误降级 */
+  const autoW = fitAuto('width', 1920, 1080);
+  const autoFit: DesignFit = {
+    halfH: autoW.halfH,
+    halfHD: autoW.halfHD,
+    aspect: autoW.a,
+    aspectD: AD,
+    designW: W,
+    designH: H,
+    viewRect: autoW.viewRect,
+    freeFrame: false,
+  };
+  const p = designPointToViewport(1012, 96, autoFit);
+  check(
+    near(p.u, (1012 - autoW.viewRect.x) / autoW.viewRect.w, 1e-12) &&
+      near(p.v, (96 - autoW.viewRect.y) / autoW.viewRect.h, 1e-12),
+    'C15 自适应 DesignFit 带 viewRect ⇒ 设计坐标按当前相机精确投影（非旧底边公式）',
+    JSON.stringify(p) + ' view=' + JSON.stringify(autoW.viewRect)
+  );
+  const st = {
+    position: 'game' as const,
+    anchorU: 0.5,
+    anchorV: 0.5,
+    bottomMargin: 0.1,
+    gameOffset: { x: 0, y: 0 },
+    charAnchor: { u: 0.6, v: 0.3 },
+  };
+  const a = resolveAnchor(st, autoFit);
+  check(
+    near(a.u, 0.6, 0) && near(a.v, 0.7, 0),
+    'C16 自适应即使带 viewRect，字幕 game 仍保留 game 位置（仅 freeFrame 才降级）',
+    JSON.stringify(a)
+  );
 }
 
 /* ══════════════════════════════════════════════════════════════

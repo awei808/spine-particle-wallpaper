@@ -22,8 +22,10 @@
  *
  * 这里只放"设计画布像素坐标系里的一次矩形运算"：
  *   - 原始设计画布 = `[0, W] × [0, H]`（`config.width × config.height`，原点左上）；
- *   - **最大画幅** `frameBounds` = 最底层 `texture` 贴图在屏幕上的完整覆盖矩形
+ *   - **最大画幅** `frameBounds` = 最底层 `texture` 贴图的屏幕覆盖 ∪ 设计画布
  *     （S9 是 `1700×1558`，比设计画幅 1700×750 高得多；推算见 `maxFrameRectOf`）。
+ *     设计画布垂直中心恒为 prefab 根节点 / 画布中心（world y=0），不锚最底层贴图底边
+ *     （Aurora_S3 的最底层 `Background_02` 只是偏上的局部背景层）。
  *     自由取景的显示矩形 `frameRect` 允许落在它的任意位置（y 可以是负数）；
  *   - 用户选择的显示矩形 `displayRect` 始终**锁定为当前屏幕比例**（只平移/缩放，
  *     不做自由拉伸）：见 `resolveFrameRectForViewport`；
@@ -201,10 +203,7 @@ export const defaultFrameRectFor = (
 ): FrameRect => {
   const b = validRect(bounds) ?? fullFrameRect(1700, 750);
   const a = isFiniteNum(aspect) && aspect > 0 ? aspect : b.w / b.h;
-  const baseW =
-    isFiniteNum(designW) && designW > 0
-      ? designW
-      : b.w;
+  const baseW = isFiniteNum(designW) && designW > 0 ? designW : b.w;
   let w = Math.max(1e-9, baseW);
   let h = Math.max(1e-9, w / (isFiniteNum(a) && a > 0 ? a : 1));
   // 只有以设计宽为基准的矩形超出最大画幅时才等比缩小，避免越界露黑。
@@ -213,16 +212,8 @@ export const defaultFrameRectFor = (
   h = Math.min(b.h, Math.max(1e-9, h * s));
   const ax = isFiniteNum(anchorX) ? anchorX : b.x + b.w / 2;
   const ay = isFiniteNum(anchorY) ? anchorY : b.y + b.h / 2;
-  const x = clamp(
-    ax - w / 2,
-    b.x,
-    Math.max(b.x, b.x + b.w - w)
-  );
-  const y = clamp(
-    ay - h / 2,
-    b.y,
-    Math.max(b.y, b.y + b.h - h)
-  );
+  const x = clamp(ax - w / 2, b.x, Math.max(b.x, b.x + b.w - w));
+  const y = clamp(ay - h / 2, b.y, Math.max(b.y, b.y + b.h - h));
   return { x, y, w, h };
 };
 
@@ -260,8 +251,7 @@ export const resolveFrameRectForViewport = (
   if (!norm) {
     return defaultFrameRectFor(b, aspect, anchorX, anchorY, dw);
   }
-  const a =
-    isFiniteNum(aspect) && aspect > 0 ? aspect : norm.w / norm.h;
+  const a = isFiniteNum(aspect) && aspect > 0 ? aspect : norm.w / norm.h;
   if (Math.abs(norm.w / norm.h - a) <= 1e-9) {
     return norm;
   }
@@ -275,16 +265,8 @@ export const resolveFrameRectForViewport = (
   }
   const cx = norm.x + norm.w / 2;
   const cy = norm.y + norm.h / 2;
-  const x = clamp(
-    cx - w / 2,
-    b.x,
-    Math.max(b.x, b.x + b.w - w)
-  );
-  const y = clamp(
-    cy - h / 2,
-    b.y,
-    Math.max(b.y, b.y + b.h - h)
-  );
+  const x = clamp(cx - w / 2, b.x, Math.max(b.x, b.x + b.w - w));
+  const y = clamp(cy - h / 2, b.y, Math.max(b.y, b.y + b.h - h));
   return { x, y, w, h };
 };
 
@@ -352,8 +334,7 @@ export const panFrameRect = (
   bounds?: FrameRect | null
 ): FrameRect => {
   const b = boundsOf(bounds, designW, designH);
-  const base =
-    normalizeFrameRect(rect, designW, designH, b) ?? { ...b };
+  const base = normalizeFrameRect(rect, designW, designH, b) ?? { ...b };
   const maxX = Math.max(b.x, b.x + b.w - base.w);
   const maxY = Math.max(b.y, b.y + b.h - base.h);
   const x = clamp(base.x + (isFiniteNum(dx) ? dx : 0), b.x, maxX);
@@ -374,8 +355,7 @@ export const scaleFrameRect = (
   bounds?: FrameRect | null
 ): FrameRect => {
   const b = boundsOf(bounds, designW, designH);
-  const base =
-    normalizeFrameRect(rect, designW, designH, b) ?? { ...b };
+  const base = normalizeFrameRect(rect, designW, designH, b) ?? { ...b };
   const f = isFiniteNum(factor) && factor > 0 ? factor : 1;
   const maxS = Math.min(b.w / base.w, b.h / base.h);
   // 至少保留 4 个设计 px 的可见边，避免无限放大后矩形退化成点
@@ -388,16 +368,8 @@ export const scaleFrameRect = (
   const h = Math.min(b.h, base.h * s);
   const cx = base.x + base.w / 2;
   const cy = base.y + base.h / 2;
-  const x = clamp(
-    cx - w / 2,
-    b.x,
-    Math.max(b.x, b.x + b.w - w)
-  );
-  const y = clamp(
-    cy - h / 2,
-    b.y,
-    Math.max(b.y, b.y + b.h - h)
-  );
+  const x = clamp(cx - w / 2, b.x, Math.max(b.x, b.x + b.w - w));
+  const y = clamp(cy - h / 2, b.y, Math.max(b.y, b.y + b.h - h));
   return { x, y, w, h };
 };
 
@@ -454,7 +426,11 @@ export const bottomTextureLayerOf = (
  *
  * 推导（与 `initScene.computeFitView` 的 `pxWorld` / `designCamY` 完全同源）：
  *   - 设计画布 1 px = `2·|base.z|·tan(fovDesign/2) / designH` 世界单位；
- *   - 设计画布中心对应当前相机中心 `(cameraX, designCamY)`；
+ *   - 设计画布垂直中心 = prefab 根节点 / 画布中心（world y=0，`designCamY=0`），
+ *     不随最底层贴图底边漂移（2026-12-26：旧实现把底边当设计画布底，遇到
+ *     Aurora_S3 这种最底层只是偏上局部背景层的皮肤会把整窗抬高近半屏）；
+ *   - 最大画幅取「最底层 texture 覆盖 ∪ 设计画布」，保证底图不是整幅底图时
+ *     自由取景仍能覆盖原游戏画幅（S9 等底图已包住设计画布 ⇒ 结果不变）；
  *   - 因此 layer 世界矩形直接线性换算成设计 px 即可。
  *
  * 没有 texture 层（spine/particle-only）⇒ 回落到整张设计画布。
@@ -476,9 +452,7 @@ export const frameBoundsOfBaseLayer = (
       : DEFAULT_FRAME_DESIGN_SIZE.height;
   const full = fullFrameRect(safeW, safeH);
   const l = validRect(
-    layer
-      ? { x: layer.x, y: layer.y, w: layer.w, h: layer.h }
-      : null
+    layer ? { x: layer.x, y: layer.y, w: layer.w, h: layer.h } : null
   );
   if (!layer || !l) {
     return full;
@@ -490,8 +464,6 @@ export const frameBoundsOfBaseLayer = (
   if (!(designHalfH > 0)) {
     return full;
   }
-  const bottom = layer.y - layer.h / 2;
-  const designCamY = designHalfH + bottom > 0 ? designHalfH + bottom : 0;
   const pxWorld = (2 * designHalfH) / safeH;
   if (!(pxWorld > 0) || !isFinite(pxWorld)) {
     return full;
@@ -499,26 +471,35 @@ export const frameBoundsOfBaseLayer = (
   const camX = isFiniteNum(cameraX) ? cameraX : 0;
   const x0 = safeW / 2 + (layer.x - layer.w / 2 - camX) / pxWorld;
   const x1 = safeW / 2 + (layer.x + layer.w / 2 - camX) / pxWorld;
-  const y0 = safeH / 2 - (layer.y + layer.h / 2 - designCamY) / pxWorld;
-  const y1 = safeH / 2 - (layer.y - layer.h / 2 - designCamY) / pxWorld;
-  const rect: FrameRect = {
+  const y0 = safeH / 2 - (layer.y + layer.h / 2) / pxWorld;
+  const y1 = safeH / 2 - (layer.y - layer.h / 2) / pxWorld;
+  const layerRect: FrameRect = {
     x: Math.min(x0, x1),
     y: Math.min(y0, y1),
     w: Math.abs(x1 - x0),
     h: Math.abs(y1 - y0),
   };
   if (
-    !isFiniteNum(rect.x) ||
-    !isFiniteNum(rect.y) ||
-    !(rect.w > 1e-9) ||
-    !(rect.h > 1e-9)
+    !isFiniteNum(layerRect.x) ||
+    !isFiniteNum(layerRect.y) ||
+    !(layerRect.w > 1e-9) ||
+    !(layerRect.h > 1e-9)
   ) {
     return full;
   }
-  return rect;
+  // 底图可能只是偏上的局部背景层（Aurora_S3）：至少保留原游戏设计画布，
+  // 否则自由取景/最大画幅缩略图只能看到上半截。
+  const xa = Math.min(layerRect.x, full.x);
+  const ya = Math.min(layerRect.y, full.y);
+  const xb = Math.max(layerRect.x + layerRect.w, full.x + full.w);
+  const yb = Math.max(layerRect.y + layerRect.h, full.y + full.h);
+  return { x: xa, y: ya, w: xb - xa, h: yb - ya };
 };
 
-/** 直接从 `config` 算最大画幅（设置持久化 / 面板预览 / 引擎共用同一口径） */
+/**
+ * 直接从 `config` 算最大画幅（设置持久化 / 面板预览 / 引擎共用同一口径）：
+ * 最底层 texture 覆盖 ∪ 设计画布（垂直中心锚画布中心 world y=0）。
+ */
 export const maxFrameRectOf = (
   cfg: Pick<Configs, 'width' | 'height' | 'fov' | 'cameraX' | 'meshes'>
 ): FrameRect =>

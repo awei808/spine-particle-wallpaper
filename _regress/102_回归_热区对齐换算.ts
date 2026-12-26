@@ -92,7 +92,7 @@ const projectPoint = (
   const ky = f.halfHD / f.halfH;
   return {
     u: 0.5 + (x / f.designW - 0.5) * kx,
-    v: 1 - (1 - y / f.designH) * ky,
+    v: 0.5 + (y / f.designH - 0.5) * ky,
   };
 };
 
@@ -229,9 +229,9 @@ console.log('\n── B. 设计比例：两种基准与 design 等价 ──');
 }
 
 /* ══════════════════════════════════════════════════════════════
- * C. 高 ⇄ 宽 = 绕 (0.5, 1) 的均匀缩放
+ * C. 高 ⇄ 宽 = 绕中心 (0.5, 0.5) 的均匀缩放
  * ══════════════════════════════════════════════════════════════ */
-console.log('\n── C. convertFitRect：绕 (0.5,1) 均匀缩放 k=(Wd/Hd)/A ──');
+console.log('\n── C. convertFitRect：绕 (0.5,0.5) 均匀缩放 k=(Wd/Hd)/A ──');
 {
   const r = { u0: 0.4, v0: 0.2, u1: 0.6, v1: 0.4 };
   const k = AD / A169; // width → height 的放大倍数 ≈ 1.275
@@ -239,8 +239,8 @@ console.log('\n── C. convertFitRect：绕 (0.5,1) 均匀缩放 k=(Wd/Hd)/A �
   const want = {
     u0: 0.5 + (0.4 - 0.5) * k,
     u1: 0.5 + (0.6 - 0.5) * k,
-    v0: 1 - (1 - 0.2) * k,
-    v1: 1 - (1 - 0.4) * k,
+    v0: 0.5 + (0.2 - 0.5) * k,
+    v1: 0.5 + (0.4 - 0.5) * k,
   };
   check(
     rectEq(got, want, 1e-12),
@@ -275,8 +275,8 @@ console.log('\n── C. convertFitRect：绕 (0.5,1) 均匀缩放 k=(Wd/Hd)/A �
     const want219 = {
       u0: 0.5 + (0.4 - 0.5) * k219,
       u1: 0.5 + (0.6 - 0.5) * k219,
-      v0: 1 - (1 - 0.2) * k219,
-      v1: 1 - (1 - 0.4) * k219,
+      v0: 0.5 + (0.2 - 0.5) * k219,
+      v1: 0.5 + (0.4 - 0.5) * k219,
     };
     check(
       k219 < 1 && rectEq(got219, want219, 1e-12),
@@ -294,8 +294,14 @@ console.log('\n── C. convertFitRect：绕 (0.5,1) 均匀缩放 k=(Wd/Hd)/A �
         DH,
         A169
       )
-    ) === fmt({ u0: 0.5 - 0.5 * k, v0: 1 - k, u1: 0.5 + 0.5 * k, v1: 1 }),
-    'C5 整幅区（0~1）换算后对称放大（以底边中点为中心）',
+    ) ===
+      fmt({
+        u0: 0.5 - 0.5 * k,
+        v0: 0.5 - 0.5 * k,
+        u1: 0.5 + 0.5 * k,
+        v1: 0.5 + 0.5 * k,
+      }),
+    'C5 整幅区（0~1）换算后对称放大（以画布中心为锚）',
     fmt(
       convertFitRect(
         { u0: 0, v0: 0, u1: 1, v1: 1 },
@@ -427,7 +433,7 @@ console.log('\n── D. normalizeZones：u/v 跟着基准 / 比例走 ──');
     const kx = (f.halfHD * f.aspectD) / (f.halfH * f.aspect);
     const ky = f.halfHD / f.halfH;
     const toX = (u: number) => (0.5 + (u - 0.5) / kx) * f.designW;
-    const toY = (v: number) => (1 - (1 - v) / ky) * f.designH;
+    const toY = (v: number) => (0.5 + (v - 0.5) / ky) * f.designH;
     return { x: toX(r.u0), y: toY(r.v0), x1: toX(r.u1), y1: toY(r.v1) };
   };
   const d169 = unproject(at169.zones[0], frame(A169, 'width'));
@@ -443,10 +449,11 @@ console.log('\n── D. normalizeZones：u/v 跟着基准 / 比例走 ──');
   /**
    * 声明比例是 16:9、基准是 width ⇒ 分数是"**屏幕上**的比例"：
    * `u` 相对设计宽（宽基准下 u 恒定）、`v` 相对该比例下的可见高 `Wd/A`，
-   * 而可见框的**顶边在画布上方**（y = DH − Wd/A < 0）⇒ v 的分母不是 DH。
+   * 可见框以画布中心为锚，**上下各超出设计画布**（topY = (DH − Wd/A)/2 < 0）
+   * ⇒ v 的分母不是 DH。
    */
   const visH = DW / A169;
-  const topY = DH - visH;
+  const topY = (DH - visH) / 2;
   const want169 = {
     x: 0.4 * DW,
     y: topY + 0.4 * visH,

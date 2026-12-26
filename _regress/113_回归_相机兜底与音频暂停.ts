@@ -68,11 +68,9 @@ console.log('A. P1-7：无 texture 底色层 ⇒ base.z 有限设计深度兜底
     'z=' + bEmpty.z + ' expect=' + -expectDepth
   );
   assert(
-    'A1 空 meshes：hasTextureBase=false / bottom=-height/2（虚拟底色层）/ cov=[]',
-    bEmpty.hasTextureBase === false &&
-      near(bEmpty.bottom, -H / 2, 1e-9) &&
-      bEmpty.cov.length === 0,
-    'bottom=' + bEmpty.bottom
+    'A1 空 meshes：hasTextureBase=false / cov=[]（设计深度兜底）',
+    bEmpty.hasTextureBase === false && bEmpty.cov.length === 0,
+    'z=' + bEmpty.z
   );
   /**
    * ★ 2026-12-17 复核（覆盖缺口）：直接调用生产纯函数 `computeFitView`
@@ -101,13 +99,14 @@ console.log('A. P1-7：无 texture 底色层 ⇒ base.z 有限设计深度兜底
     'halfH=' + vH.halfH + ' camY=' + vH.camY + ' halfHD=' + vH.halfHD
   );
   assert(
-    'A1 computeFitView(width)：fov/halfH/camY/halfHD 全有限（旧代码为 Infinity/NaN）',
+    'A1 computeFitView(width)：fov/halfH/camY/halfHD 全有限且空覆盖居中 camY=0',
     isFinite(vW.a) &&
       isFinite(vW.fov) &&
       isFinite(vW.tanHalfFov) &&
       isFinite(vW.halfH) &&
       isFinite(vW.camY) &&
-      isFinite(vW.halfHD),
+      isFinite(vW.halfHD) &&
+      near(vW.camY, 0, 1e-6),
     'fov=' + vW.fov + ' halfH=' + vW.halfH + ' camY=' + vW.camY
   );
 
@@ -133,11 +132,11 @@ console.log('A. P1-7：无 texture 底色层 ⇒ base.z 有限设计深度兜底
     'z=' + bNoTex.z
   );
   assert(
-    'A2 video 只进 cov（1 层覆盖），不参与 z/bottom 锚定（bottom=-height/2）',
+    'A2 video 只进 cov（1 层覆盖），不参与 z 选取（设计深度兜底）',
     bNoTex.cov.length === 1 &&
-      near(bNoTex.bottom, -H / 2, 1e-9) &&
+      near(bNoTex.z, -expectDepth, 1e-4) &&
       bNoTex.cov[0].z === -2000,
-    'bottom=' + bNoTex.bottom
+    'z=' + bNoTex.z
   );
 
   // A3: 有 texture 时保持既有口径：取 z 最小（最负）的 texture，忽略更低 z 的 video
@@ -169,13 +168,174 @@ console.log('A. P1-7：无 texture 底色层 ⇒ base.z 有限设计深度兜底
     FOV
   );
   assert(
-    'A3 有 texture：取 z 最小 texture（-1520）并算 bottom',
+    'A3 有 texture：取 z 最小 texture（-1520）为基准深度并保留 baseLayer',
     bTex.hasTextureBase === true &&
       bTex.z === -1520 &&
-      near(bTex.bottom, 520.08 - 3591.55 / 2, 1e-6),
-    'z=' + bTex.z + ' bottom=' + bTex.bottom
+      !!bTex.baseLayer &&
+      near(bTex.baseLayer.y, 520.08, 1e-6) &&
+      near(bTex.baseLayer.h, 3591.55, 1e-6),
+    'z=' + bTex.z + ' baseLayer=' + JSON.stringify(bTex.baseLayer)
   );
   assert('A3 cov 含 texture+video 共 3 层', bTex.cov.length === 3);
+
+  /**
+   * A5 垂直基准 = 画布中心（world y=0），不是最底层 texture 底边（2026-12-26）。
+   * 复现 Aurora_S3：最底层 Background_02 只覆盖 y=-17.5~665.5（偏上的局部背景层），
+   * 下面由 Background_01 覆盖到 -465.5；旧逻辑会把整窗抬高 357~460 设计 px，
+   * 只剩上半截且按高时顶部露 111px。新逻辑优先居中，只在覆盖不足时最小上移 12.54px。
+   */
+  const aurora = computeFitBase(
+    [
+      {
+        type: 'texture',
+        position: { x: 0, y: 746.89, z: -1520 },
+        width: 3918.89,
+        height: 1574.47,
+        scale: 1,
+      },
+      {
+        type: 'texture',
+        position: { x: 0, y: 229.01, z: -1510 },
+        width: 3893.11,
+        height: 2590.06,
+        scale: 1,
+      },
+    ] as any,
+    H,
+    FOV
+  );
+  const auroraOpts = {
+    ...fitOpts,
+    vw: 1920,
+    vh: 1080,
+    designW: 1700,
+    designH: H,
+  };
+  const aW = computeFitView(aurora, { ...auroraOpts, fitAspect: 'width' });
+  // 16:9 按宽：可见高 956.25 设计 px；覆盖从 -465.5 到 665.5，最小上移 12.54px
+  // （旧逻辑 camY 设计 px ≈ 460.6，只显示上半；这里深位移换成设计 px 比较）
+  const aShift = aW.camY / ((2 * Math.abs(aurora.z) * tanHalfDesign) / H);
+  assert(
+    'A5 Aurora_S3 按宽 16:9：垂直最小上移 ~12.5 设计px（旧 ~460）且完整包含设计画布',
+    near(aShift, 12.544, 0.05) &&
+      aW.viewRect.y <= 1e-6 &&
+      aW.viewRect.y + aW.viewRect.h >= H - 1e-6 &&
+      near(aW.viewRect.h, 1700 / (1920 / 1080), 1e-3),
+    'shift=' + aShift.toFixed(3) + ' viewRect=' + JSON.stringify(aW.viewRect)
+  );
+  const aH = computeFitView(aurora, { ...auroraOpts, fitAspect: 'height' });
+  assert(
+    'A5 Aurora_S3 按高 16:9：居中显示完整 750 设计画布（旧实现上移 357.5px）',
+    near(aH.camY, 0, 1e-6) &&
+      near(aH.viewRect.y, 0, 1e-6) &&
+      near(aH.viewRect.h, H, 1e-6),
+    'camY=' + aH.camY + ' viewRect=' + JSON.stringify(aH.viewRect)
+  );
+
+  /** A6 Lilyiro_S3：底边只高出设计底边 63.6px（旧上移 63.6）；覆盖够 ⇒ 居中 camY=0 */
+  const lilyiro = computeFitBase(
+    [
+      {
+        type: 'texture',
+        position: { x: -16.78, y: 281.01, z: -1520 },
+        width: 3993.49,
+        height: 1997.81,
+        scale: 1,
+      },
+      {
+        type: 'texture',
+        position: { x: 6.46, y: -564.17, z: -1500 },
+        width: 3945.13,
+        height: 2138.95,
+        scale: 1,
+      },
+    ] as any,
+    H,
+    FOV
+  );
+  const lW = computeFitView(lilyiro, {
+    ...fitOpts,
+    vw: 1920,
+    vh: 1080,
+    designW: 1700,
+    designH: H,
+    fitAspect: 'width',
+  });
+  assert(
+    'A6 Lilyiro_S3 按宽 16:9：居中 camY=0 且完整包含设计画布（旧上移 63.6px）',
+    near(lW.camY, 0, 1e-6) &&
+      lW.viewRect.y <= 1e-6 &&
+      lW.viewRect.y + lW.viewRect.h >= H - 1e-6,
+    'camY=' + lW.camY + ' viewRect=' + JSON.stringify(lW.viewRect)
+  );
+  /** A7 覆盖高度不足可见高（lo>hi）⇒ 取区间中点均分缺口 */
+  const tiny = computeFitBase(
+    [
+      {
+        type: 'texture',
+        position: { x: 0, y: 5000, z: -1520 },
+        width: 3918.89,
+        height: 100,
+        scale: 1,
+      },
+    ] as any,
+    H,
+    FOV
+  );
+  const tW = computeFitView(tiny, {
+    ...fitOpts,
+    vw: 1920,
+    vh: 1080,
+    designW: 1700,
+    designH: H,
+    fitAspect: 'width',
+  });
+  assert(
+    'A7 覆盖不足（lo>hi）⇒ camY 取中点（单层中心 5000）',
+    near(tW.camY, 5000, 1e-3),
+    'camY=' + tW.camY
+  );
+  /** A8 cov 含 NaN/inf/零 z 层：跳过坏层，不被污染 */
+  const dirty = computeFitBase(
+    [
+      {
+        type: 'texture',
+        position: { x: 0, y: 0, z: -1520 },
+        width: 3918.89,
+        height: 1728.9,
+        scale: 1,
+      },
+      {
+        type: 'texture',
+        position: { x: 0, y: NaN, z: -1510 },
+        width: 100,
+        height: 100,
+        scale: 1,
+      },
+      {
+        type: 'texture',
+        position: { x: 0, y: 0, z: -1500 },
+        width: 100,
+        height: 100,
+        scale: 1,
+      },
+    ] as any,
+    H,
+    FOV
+  );
+  const dW = computeFitView(dirty, {
+    ...fitOpts,
+    vw: 1920,
+    vh: 1080,
+    designW: 1700,
+    designH: H,
+    fitAspect: 'width',
+  });
+  assert(
+    'A8 坏层（NaN y）被跳过，正常层仍使 camY 有限',
+    isFinite(dW.camY) && isFinite(dW.viewRect.y) && isFinite(dW.viewRect.h),
+    'camY=' + dW.camY + ' viewRect=' + JSON.stringify(dW.viewRect)
+  );
 
   // A4: 异常 height / fov 也不能退回 Infinity/NaN
   const bBad = computeFitBase([], 0, 0);

@@ -193,7 +193,7 @@ type FitResult = {
    * ★ 给"设计画幅坐标 → 视口归一化"用（`touch.zones[].design` 与任何需要
    *   跨分辨率稳定的屏幕矩形）：`fitAspect: 'width'` 下可见**宽**恒定、可见**高**
    *   随视口比例变，所以设计态量出来的 v 必须按 `halfHD / halfH` 重投影，
-   *   否则 16:9 下整块热区会向下漂（1700×750 的 v=0.14 → 1920×1080 的 v≈0.33）。
+   *   否则 16:9 下整块热区会向下漂（1700×750 的 v≈0.128 → 1920×1080 居中取景 v≈0.208）。
    */
   halfH: number;
   /** **设计态**（`config.width × config.height` 那个比例）的可见半高，与 `halfH` 同单位 */
@@ -213,7 +213,7 @@ type FitResult = {
   viewRect: FrameRect;
   /** 自由取景时用户选中的显示矩形（设计 px）；自适应模式 = 原始设计画布 */
   displayRect: FrameRect;
-  /** 本帧生效的最大画幅矩形（最底层 texture 的完整覆盖，设计画布 px；y 可为负） */
+  /** 本帧生效的最大画幅矩形（最底层 texture 覆盖 ∪ 设计画布，设计画布 px；y 可为负） */
   frameBounds: FrameRect;
   /**
    * 自由取景的**离轴裁剪窗口**（`THREE.PerspectiveCamera.setViewOffset` 同口径：
@@ -265,11 +265,14 @@ type FitResult = {
  *
  * 纯函数、不依赖 THREE / DOM，`_regress` 可直接断言：
  * - `cov`：「带显式宽高的层」（`texture` / `video`）的覆盖清单（逐层投影做露黑检测）；
- * - `z` / `bottom`：`z` 最小的 **`texture`** 层的深度与下边界（垂直锚点钉在它的下边界）；
+ * - `z`：`z` 最小的 **`texture`** 层的深度（基准投影平面）；
  * - `hasTextureBase`：是否存在可用的 `texture` 底色层（`false` ⇒ `z` 用了设计深度兜底）。
+ *
+ * ★ 垂直基准不再是「最底层 texture 的底边」：游戏里设计画幅的垂直中心恒为
+ *   prefab 根节点 / 画布中心（world y=0），画布高度恒为 750 UI px（CanvasScaler
+ *   `1334×750`, `m_MatchWidthOrHeight=1`）。`_regress/113` / `_regress/118` 固定该口径。
  */
 export type FitBase = {
-  bottom: number;
   cov: { x: number; y: number; w: number; h: number; z: number }[];
   z: number;
   hasTextureBase: boolean;
@@ -292,14 +295,14 @@ export type FitBase = {
  * 且 `designFrameRectAtZ(fallbackZ)` 正好回到 `width × height` 设计画幅 ——
  * 与 `designFrame` / `designFitOf` 的换算口径一致。
  *
- * ★ `bottom = −height/2`（2026-12-20 修）：等价于一张**恰好铺满设计画幅**的虚拟底色层
- *   （世界 y=0 对齐设计画布中心，`designCamY=0`）。此前写 `bottom=0` 会让自适应取景
- *   把相机整体抬高 `halfH`（`camY = halfH + bottom > 0 ? … : 0`）—— 对 **0 个 texture
- *   层的工程**（Akaset_S4 是 3 Spine + 11 粒子）导致相机 y 随视口比例被抬高，且抬高量
- *   在不同深度层上按透视放大，画面上看就是"整体偏上/构图下移"（20:9 下实测偏 ~167 设计px）。
- *   真正有 texture 底色层的工程不进入本兜底，行为逐位不变。
+ * ★ 垂直基准（2026-12-26）：设计画幅中心恒为 prefab 根节点 / world y=0，
+ *   可见窗口在 coverage 允许时以 y=0 为中心上下对称扩展（旧实现把窗口下边界钉在
+ *   最底层 texture 底边；当最底层只是偏上的局部背景层时（如 Aurora_S3 的
+ *   `Background_02` y=-17.5~665.5），整窗会被抬高近半屏，只剩上半画面）。
+ *   设计深度兜底保留：0 个 texture 层的工程（Akaset_S4 是 3 Spine + 11 粒子）仍有
+ *   有限的基准深度与覆盖检测，并按 `cov` 做最小垂直夹取（不再被抬高 halfH）。
  *
- * ⚠️ `video` / `spine` / `particle` 仍**不参与** `base` 的 z/bottom 选取
+ * ⚠️ `video` / `spine` / `particle` 仍**不参与** `base` 的 z 选取
  *   （保持「base 只从 texture 里挑」的既有口径）；`video` 只进 `cov` 做覆盖检测。
  *   但即使只有 video 层，兜底也让相机/投影保持有限，并由 `hasTextureBase=false`
  *   在 `warn()` 里单独说明。
@@ -311,7 +314,6 @@ export const computeFitBase = (
 ): FitBase => {
   const list = meshes || [];
   let zMin = Infinity;
-  let bottom = 0;
   let baseLayer: FitBase['baseLayer'] = null;
   const cov: FitBase['cov'] = [];
   for (let i = 0; i < list.length; i++) {
@@ -333,7 +335,6 @@ export const computeFitBase = (
     });
     if (m.type === 'texture' && m.position.z < zMin) {
       zMin = m.position.z;
-      bottom = m.position.y - h / 2;
       baseLayer = {
         x: m.position.x,
         y: m.position.y,
@@ -355,11 +356,9 @@ export const computeFitBase = (
         ? safeHeight / (2 * tanHalf)
         : safeHeight / 2;
     zMin = -(isFinite(designDepth) && designDepth > 0 ? designDepth : 1);
-    // 虚拟底色层铺满设计画幅：底边在设计画布下缘（世界 y = −height/2），中心对齐 y=0
-    bottom = -safeHeight / 2;
     baseLayer = null;
   }
-  return { bottom, cov, z: zMin, hasTextureBase, baseLayer };
+  return { cov, z: zMin, hasTextureBase, baseLayer };
 };
 
 /**
@@ -421,17 +420,67 @@ export type ViewOffsetRect = {
 };
 
 /**
+ * 自适应取景的垂直相机 y：优先画布中心 `0`，只在覆盖不足时做最小平移。
+ *
+ * 与 `detectLeak` 的逐层透视投影同解：对每个带宽高的层 i，投影底/顶边满足
+ *   底覆盖：`(b_i - camY)/(|z_i|·tanHalfFov) <= -1` ⇔ `camY >= b_i + |z_i|·tanHalfFov`
+ *   顶覆盖：`(t_i - camY)/(|z_i|·tanHalfFov) >=  1` ⇔ `camY <= t_i - |z_i|·tanHalfFov`
+ * 因此「至少一层盖住底」要求 `camY >= min_i(b_i + halfH_i)`，
+ * 「至少一层盖住顶」要求 `camY <= max_i(t_i - halfH_i)`。
+ * - 区间包含 0 ⇒ `camY=0`（画布中心，游戏口径）；
+ * - 区间不含 0 ⇒ 取最近边界（最小平移，不露黑）；
+ * - 区间为空（覆盖高度 < 可见高，按宽超宽屏等）⇒ 取中点把两边缺口均分。
+ */
+const camYForVerticalCoverage = (
+  cov: FitBase['cov'],
+  tanHalfFov: number
+): number => {
+  if (!(tanHalfFov > 0) || !cov.length) {
+    return 0;
+  }
+  let minCamY = Infinity;
+  let maxCamY = -Infinity;
+  for (let i = 0; i < cov.length; i++) {
+    const L = cov[i];
+    const d = Math.abs(L.z);
+    if (!(d > 0) || !isFinite(d) || !isFinite(L.y) || !isFinite(L.h)) {
+      continue;
+    }
+    const halfH = d * tanHalfFov;
+    if (!isFinite(halfH)) {
+      continue;
+    }
+    const lo = L.y - L.h / 2 + halfH;
+    const hi = L.y + L.h / 2 - halfH;
+    if (lo < minCamY) {
+      minCamY = lo;
+    }
+    if (hi > maxCamY) {
+      maxCamY = hi;
+    }
+  }
+  if (!isFinite(minCamY) || !isFinite(maxCamY)) {
+    return 0;
+  }
+  if (minCamY <= maxCamY) {
+    return Math.min(Math.max(0, minCamY), maxCamY);
+  }
+  return (minCamY + maxCamY) / 2;
+};
+
+/**
  * 自由取景 / 自适应模式共用的取景纯函数（`_regress/113` / `118` 共用）。
  *
  * ## 两套模式的单一数据模型
  *
  * 设计画布是一块 `designW × designH` 的像素平面（左上原点），原游戏相机把它在
- * 基准深度上的世界矩形定为 `designFrame.rectAtZ(base.z)`（中心 `cameraX` / `designCamY`，
+ * 基准深度上的世界矩形定为 `designFrame.rectAtZ(base.z)`（中心 `cameraX` / world y=0，
  * 半高 `baseDepth·tanHalfDesign`）。任意本帧相机（`camX/camY/tanHalfFov/aspect`）
  * 在这块设计平面上切出的**可见范围**就是 `viewRect`（设计 px，比例恒 = 视口比例 `a`）：
  *
- * - 自适应（`fitAdaptive !== false`，缺省）：完全沿用旧公式计算 `fov / camY / halfH`，
- *   再反推 `viewRect`（与相机渲染严格同解；旧字段逐位不变）；
+ * - 自适应（`fitAdaptive !== false`，缺省）：`fov / halfH` 按 `fitAspect` 计算（按宽 /
+ *   按高公式不变），垂直优先以画布中心 `camY=0` 对称扩展；仅当图层覆盖不到时按
+ *   `camYForVerticalCoverage` 做最小平移避免露黑，再反推 `viewRect`；
  * - 关闭自适应（`fitAdaptive === false`）：固定**最大画幅参考相机**（相机位置/fov 恒等于
  *   拍满 `frameBounds` 时的参数），选中的 `displayRect` 只是该参考投影上的一个
  *   离轴裁剪窗口 `viewOffset`（`PerspectiveCamera.setViewOffset`）。这样所有深度层级
@@ -444,7 +493,7 @@ export type ViewOffsetRect = {
  * 检测做目标区域裁剪，并在 `contain` 留边处盖不透明边条。
  */
 export const computeFitView = (
-  base: Pick<FitBase, 'z' | 'bottom'> & Partial<Pick<FitBase, 'baseLayer'>>,
+  base: Pick<FitBase, 'z' | 'cov'> & Partial<Pick<FitBase, 'baseLayer'>>,
   opts: {
     fitAspect: 'width' | 'height';
     fovDesign: number;
@@ -462,7 +511,7 @@ export const computeFitView = (
     frameFill?: FrameFillMode;
     /** 关闭自适应时选中的显示矩形（设计画布 px）；缺省/非法 = 最大画幅内的屏幕比例默认取景 */
     frameRect?: FrameRect | null;
-    /** 最大画幅矩形（设计画布 px，可为负 y）；缺省由 `base.baseLayer` 推算 */
+    /** 最大画幅矩形（设计画布 px，可为负 y）；缺省由 `base.baseLayer` 覆盖 ∪ 设计画布推算 */
     frameBounds?: FrameRect;
     /** 自适应模式的相机 x / 设计画布中心 x（`config.cameraX`），缺省 0 */
     cameraX?: number;
@@ -491,8 +540,8 @@ export const computeFitView = (
       : 0;
   const baseDepth = Math.abs(base.z);
   const designHalfH = baseDepth * tanHalfDesign;
-  const designCamY =
-    designHalfH + base.bottom > 0 ? designHalfH + base.bottom : 0;
+  /** 设计画布垂直中心 = prefab 根节点 / 画布中心（world y=0） */
+  const designCamY = 0;
   /** 设计画布 1 像素 = 基准深度平面上的世界单位数（x/y 同一套均匀缩放） */
   const pxWorld = designH > 0 ? (2 * designHalfH) / designH : 1;
   /**
@@ -527,12 +576,12 @@ export const computeFitView = (
         ? fovDesign
         : (2 * Math.atan((tanHalfDesign * aspectD) / a) * 180) / Math.PI;
     tanHalfFov = Math.tan((fov * Math.PI) / 360);
-    // 垂直锚点：把可见窗口的下边界钉在底层素材的下边界上（camY 恒 >= 0）
+    // 垂直锚点：画布中心（world y=0）优先；覆盖不足时最小平移（见 helper 注释）
     halfH = baseDepth * tanHalfFov;
-    camY = halfH + base.bottom > 0 ? halfH + base.bottom : 0;
+    camY = camYForVerticalCoverage(base.cov, tanHalfFov);
     camX = designCenterX;
     displayRect = fullFrameRect(designW, designH);
-    // 由相机反推可见范围（与相机渲染严格同解；含 camY 被 0 钳住的情况）
+    // 由相机反推可见范围（与相机渲染严格同解）
     if (pxWorld > 0 && isFinite(pxWorld)) {
       const viewW = (2 * halfH * a) / pxWorld;
       const viewH = (2 * halfH) / pxWorld;
@@ -732,10 +781,10 @@ export const initScene = (configs: Configs) => {
     const fovDesign = configs.fov ?? 75;
 
     /**
-     * 底层锚定事实（`cov` 覆盖清单 / 最底层 texture 的 `z` 与 `bottom`）。
+     * 底层锚定事实（`cov` 覆盖清单 / 最底层 texture 的 `z`）。
      * 抽取到 `computeFitBase`（纯函数，可单测）；**无 texture 层时 z 回退到设计深度**
-     * 而不是停在 `Infinity`（见该函数顶部 P1-7 说明）。
-     * ⚠️ `spine` / `particle` / `video` 都不参与 z/bottom 选取（base 仍只从 texture 里挑）。
+     * 而不是停在 `Infinity`（见该函数顶部说明）。
+     * ⚠️ `spine` / `particle` / `video` 都不参与 z 选取（base 仍只从 texture 里挑）。
      */
     const base = computeFitBase(configs.meshes, height, fovDesign);
 
@@ -1108,26 +1157,18 @@ export const initScene = (configs: Configs) => {
 
     /**
      * 设计画幅（原游戏可见范围）在深度 z 处的世界矩形：fov 固定为设计态
-     * （`tanHalfDesign`）、垂直锚点用设计态 `camY`，不随当前视口比例变化。
+     * （`tanHalfDesign`）、垂直中心固定在画布中心 world y=0（游戏 CanvasScaler
+     * 按高匹配 1334×750 的口径），不随当前视口比例变化。
      * 与 `calc()` 使用同一组 `base` / `aspectD` / `camX`，避免第二份取景数学。
-     * ★ `base.z` 已由 `computeFitBase` 保证有限（无 texture 层时为设计深度兜底），
-     *   这里的 `isFinite` 守卫恒为真，保留只是防止异常输入再次退化成 NaN 矩形。
      */
-    const designHalfHAtBase = isFinite(base.z)
-      ? Math.abs(base.z) * tanHalfDesign
-      : 0;
-    const designCamY =
-      isFinite(base.z) && designHalfHAtBase + base.bottom > 0
-        ? designHalfHAtBase + base.bottom
-        : 0;
     const designFrameRectAtZ = (z: number): DesignFrameRect => {
       const halfH = Math.abs(z) * tanHalfDesign;
       const halfW = halfH * aspectD;
       return {
         left: designCamX - halfW,
         right: designCamX + halfW,
-        bottom: designCamY - halfH,
-        top: designCamY + halfH,
+        bottom: -halfH,
+        top: halfH,
       };
     };
 

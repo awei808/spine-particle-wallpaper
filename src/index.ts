@@ -673,16 +673,16 @@ const main = async () => {
       aspectD: dw / dh,
       designW: dw,
       designH: dh,
+      /**
+       * 自适应与自由取景都传 `calc()` 的**当前可见范围**：
+       * 2026-12-26 起自适应垂直基准是画布中心（可按覆盖最小平移），
+       * 不再能用旧的 `halfHD/halfH` 底边锚定公式反推热区/设计坐标；
+       * 直接用 `viewRect` 线性投影才与相机严格同解。
+       */
+      viewRect: v.viewRect,
+      /** 仍用独立布尔标记自由取景（字幕 `game` 降级判断不能拿 viewRect 存在性代替） */
+      freeFrame: v.freeFrame,
     };
-    /**
-     * 自由取景（关闭自适应）时把 `calc()` 算出的**当前可见范围**交给热区，
-     * 并交给字幕锚点做降级判断（`position:'game'` 在自由取景下无法应用，
-     * 回退为底部字幕条，见 `voiceBubble.resolveAnchor`）。
-     * 自适应模式不传 `viewRect` ⇒ 保持旧的 `halfH/halfHD` 公式逐位不变。
-     */
-    if (v.freeFrame) {
-      fit.viewRect = v.viewRect;
-    }
     return fit;
   };
   const normalizedZones = normalizeZones(touchCfg?.zones, designFitOf());
@@ -793,8 +793,8 @@ const main = async () => {
   /** 气泡实例；未启用（`enabled:false`）或没配底图时为 `null` ⇒ 只播动作、不出字幕 */
   const voiceBubble: VoiceBubble | null = createVoiceBubble(subtitleCfg, {
     /**
-     * 字幕锚点与热区共用 `designFitOf()`（自由取景时带 `viewRect`）：
-     * 自由取景下 `game` 预设降级为底部字幕条；自适应模式无 `viewRect` ⇒ 旧行为不变。
+     * 字幕锚点与热区共用 `designFitOf()`：两者都带 `viewRect` 与 `freeFrame`；
+     * 只有自由取景（`freeFrame=true`）的 `game` 预设降级为底部字幕条。
      */
     getAnchorFit: () => designFitOf(),
   });
@@ -2267,9 +2267,7 @@ const main = async () => {
           cfg.trail &&
           typeof cfg.trail.maskFileName === 'string' &&
           cfg.trail.maskFileName
-            ? (threeAssetList[
-                cfg.trail.maskFileName
-              ] as THREE.Texture | null)
+            ? (threeAssetList[cfg.trail.maskFileName] as THREE.Texture | null)
             : null,
           // `_mask02` 第二遮罩槽（UVliudong / UVliudong_Blended02）；空槽保持旧行为
           cfg.mask02FileName

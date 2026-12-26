@@ -57,7 +57,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
  * 设计画幅矩形 → 该视口下的归一化中心点。
  *
  * 与 `src/touchZones.ts` 的 `designRectToViewport` **同公式但独立书写**：
- * `fitAspect: 'width'` ⇒ 可见宽恒定（u 不变）；可见高 = 宽/aspect ⇒ 以底边为锚缩放。
+ * `fitAspect: 'width'` ⇒ 可见宽恒定（u 不变）；可见高 = 宽/aspect ⇒ 以画布中心为锚上下对称缩放。
  */
 const centerOf = (rect, vw, vh) => {
   const aspectD = DW / DH;
@@ -69,7 +69,7 @@ const centerOf = (rect, vw, vh) => {
   const vD = (rect.y + rect.h / 2) / DH;
   return {
     u: 0.5 + (uD - 0.5) * kx,
-    v: 1 - (1 - vD) * ky,
+    v: 0.5 + (vD - 0.5) * ky,
   };
 };
 

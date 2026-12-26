@@ -430,8 +430,11 @@ const diffCount = (zones: TouchZone[]): { diff: number; first: string } => {
    *   同时判据也要改：加分区**就是要**在它自己的矩形内改变归属，所以
    *   "121 点全同"不再成立 —— 改成"变化只发生在分区矩形内 + 确实有变化"。
    */
-  let cfg: { width?: number; height?: number; touch?: { zones?: unknown } } | null =
-    null;
+  let cfg: {
+    width?: number;
+    height?: number;
+    touch?: { zones?: unknown };
+  } | null = null;
   try {
     cfg = JSON.parse(fs.readFileSync(CONFIG, 'utf-8'));
   } catch (e) {
@@ -470,9 +473,7 @@ const diffCount = (zones: TouchZone[]): { diff: number; first: string } => {
     /** 除整屏兜底以外的"具体分区" */
     const spec = zones.filter((zz) => zz.id !== 'hit1');
     const inSpec = (u: number, v: number): boolean =>
-      spec.some(
-        (zz) => u >= zz.u0 && u <= zz.u1 && v >= zz.v0 && v <= zz.v1
-      );
+      spec.some((zz) => u >= zz.u0 && u <= zz.u1 && v >= zz.v0 && v <= zz.v1);
     let changed = 0;
     let bad = 0;
     let first = '';
@@ -488,7 +489,14 @@ const diffCount = (zones: TouchZone[]): { diff: number; first: string } => {
           bad++;
           if (!first) {
             first =
-              '区外却变了 (' + u.toFixed(1) + ',' + v.toFixed(1) + ') 旧=' + a + ' 新=' + b;
+              '区外却变了 (' +
+              u.toFixed(1) +
+              ',' +
+              v.toFixed(1) +
+              ') 旧=' +
+              a +
+              ' 新=' +
+              b;
           }
         }
       } else if (s) {
@@ -502,7 +510,13 @@ const diffCount = (zones: TouchZone[]): { diff: number; first: string } => {
     check(
       bad === 0,
       'C4c 归属变化只发生在分区矩形内（区外逐点与旧口径相同）',
-      'n=' + zones.length + ' 变化=' + changed + ' 异常=' + bad + (first ? ' 例：' + first : '')
+      'n=' +
+        zones.length +
+        ' 变化=' +
+        changed +
+        ' 异常=' +
+        bad +
+        (first ? ' 例：' + first : '')
     );
     check(
       changed > 0,
@@ -582,10 +596,10 @@ console.log('\n── E. design 投影（设计画幅 → 视口） ──');
 
   /**
    * 1920×1080（aspect 1.7778），`fitAspect: 'width'`
-   * ⇒ `fov` 变小、可见高 = 1700/1.7778；以底边为锚 ⇒ 同一世界点整体**上移**
-   * 即 v 变小…不对：可见高变大 ⇒ 顶部多露出 ⇒ 距顶距离变大 ⇒ v 变大。
+   * ⇒ `fov` 变小、可见高 = 1700/1.7778；2026-12-26 起以**画布中心**为锚上下对称扩展
+   * （游戏 CanvasScaler 按高匹配 1334×750、垂直中心恒为 prefab 根节点）
    * 用真实公式核对：`ky = halfHD/halfH = aspect/aspectD = 0.78431`
-   * `v_now = 1 − (1 − v_d)·0.78431`
+   * `v_now = 0.5 + (v_d − 0.5)·0.78431`
    */
   const ky = 1.7777777777777777 / aspectD;
   const at169 = {
@@ -598,8 +612,8 @@ console.log('\n── E. design 投影（设计画幅 → 视口） ──');
   };
   const handDesign = { x: 1012, y: 96, w: 88, h: 126 };
   const p169 = designRectToViewport(handDesign, at169);
-  const wantV0 = 1 - (1 - 96 / DH) * ky;
-  const wantV1 = 1 - (1 - 222 / DH) * ky;
+  const wantV0 = 0.5 + (96 / DH - 0.5) * ky;
+  const wantV1 = 0.5 + (222 / DH - 0.5) * ky;
   check(
     Math.abs(p169.u0 - 1012 / DW) < 1e-9 &&
       Math.abs(p169.u1 - 1100 / DW) < 1e-9,
@@ -608,7 +622,7 @@ console.log('\n── E. design 投影（设计画幅 → 视口） ──');
   );
   check(
     Math.abs(p169.v0 - wantV0) < 1e-9 && Math.abs(p169.v1 - wantV1) < 1e-9,
-    'E2b 垂直按半高比修正（16:9 下 v 下移，不是原样照搬）',
+    'E2b 垂直按中心锚定半高比修正（16:9 下 v 变为 ~0.208，不是原样照搬）',
     'v=' +
       p169.v0.toFixed(4) +
       '~' +
@@ -619,13 +633,16 @@ console.log('\n── E. design 投影（设计画幅 → 视口） ──');
       wantV1.toFixed(4)
   );
   check(
-    p169.v0 > 96 / DH + 0.15,
-    'E2c ★漂移量确实很大（1700×750 的 v0.128 → 16:9 的 v≈0.316）—— 写死 u/v 必错',
+    p169.v0 > 96 / DH + 0.05,
+    'E2c ★漂移量明显（1700×750 的 v0.128 → 16:9 的 v≈0.208）—— 写死 u/v 必错',
     'v_design=' + (96 / DH).toFixed(4) + ' → v_16:9=' + p169.v0.toFixed(4)
   );
 
   /** 端点自动排序 + 负宽高 */
-  const neg = designRectToViewport({ x: 1100, y: 222, w: -88, h: -126 }, atDesign);
+  const neg = designRectToViewport(
+    { x: 1100, y: 222, w: -88, h: -126 },
+    atDesign
+  );
   check(
     Math.abs(neg.u0 - 1012 / DW) < 1e-12 && Math.abs(neg.v1 - 222 / DH) < 1e-12,
     'E3 负宽高也能得到正向矩形（端点自动排序）',
@@ -638,7 +655,9 @@ console.log('\n── E. design 投影（设计画幅 → 视口） ──');
   ]);
   check(
     noFit.zones.length === 0 &&
-      noFit.issues.some((it) => it.code === 'E_ZONE_GEOM' && it.level === 'error'),
+      noFit.issues.some(
+        (it) => it.code === 'E_ZONE_GEOM' && it.level === 'error'
+      ),
     'E4 有 design 但没取景信息 ⇒ E_ZONE_GEOM 丢弃（不静默）',
     JSON.stringify(noFit.issues.map((it) => it.code))
   );
@@ -662,16 +681,19 @@ console.log('\n── E. design 投影（设计画幅 → 视口） ──');
       Math.abs(both.zones[0].u0) < 1e-12 &&
       Math.abs(both.zones[0].u1 - 0.1) < 1e-12,
     'E5 design 与 u/v 同时写 ⇒ 以 design 为准',
-    JSON.stringify(both.zones[0] && {
-      u0: both.zones[0].u0,
-      u1: both.zones[0].u1,
-    })
+    JSON.stringify(
+      both.zones[0] && {
+        u0: both.zones[0].u0,
+        u1: both.zones[0].u1,
+      }
+    )
   );
 
   /** 两个都不写 ⇒ 丢弃 */
   const none = normalizeZones([{ id: 'empty' }], atDesign);
   check(
-    none.zones.length === 0 && none.issues.some((it) => it.code === 'E_ZONE_GEOM'),
+    none.zones.length === 0 &&
+      none.issues.some((it) => it.code === 'E_ZONE_GEOM'),
     'E6 既无 design 也无 u/v ⇒ E_ZONE_GEOM 丢弃',
     JSON.stringify(none.issues.map((it) => it.code))
   );
