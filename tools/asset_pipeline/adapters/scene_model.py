@@ -1097,16 +1097,28 @@ def build_scene_model(
         for idx, sp in enumerate(ent_spines):
             skel = str(sp.get("_skel_name") or sp.get("node_name") or "")
             node = str(sp.get("node_name") or "")
-            sub_idx = spine_order_idx.get(skel)
-            if sub_idx is None:
-                sub_idx = spine_order_idx.get(node)
-            if sub_idx is None:
-                sub_idx = idx
+            if spine_order:
+                # Explicit per-skin override (calibrated profiles such as S8).
+                sub_idx = spine_order_idx.get(skel)
+                if sub_idx is None:
+                    sub_idx = spine_order_idx.get(node)
+                if sub_idx is None:
+                    sub_idx = idx
+                slot_order = point_order
+                slot_dfs = float(sub_idx)
+            else:
+                # Uncalibrated skins: keep the walk's global (order, dfs) so
+                # entity nodes stay interleaved with background nodes by the
+                # prefab's actual hierarchy + SortedComponentOrder.
+                raw_order = sp.get("order")
+                raw_dfs = sp.get("dfs")
+                slot_order = int(raw_order) if raw_order is not None else point_order
+                slot_dfs = float(raw_dfs) if raw_dfs is not None else float(idx)
             slots.append(
                 {
                     "kind": "spine",
-                    "order": point_order,
-                    "dfs": float(sub_idx),
+                    "order": slot_order,
+                    "dfs": slot_dfs,
                     "item": sp,
                     "id": f"spine:{skel}",
                     "keys": [f"spine:{skel}", node],

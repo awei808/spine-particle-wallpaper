@@ -788,6 +788,132 @@ class P2ProjectionScheduleTest(unittest.TestCase):
         particle_z = sorted(p["model"]["position"]["z"] for p in scene["particles"])
         self.assertEqual(particle_z, [-1510.0, -1500.0])
 
+    def test_entity_spine_uses_walk_order_unless_spine_order_override(self):
+        raw = {
+            "images": [
+                self._img(
+                    1,
+                    "Chair",
+                    3,
+                    3,
+                    node_name="Image_01",
+                    path="Point_Root/SoulSpineCell/SpineRoot/SoulDress_Satya/Image_01",
+                    from_entity=True,
+                ),
+            ],
+            "spines": [
+                {
+                    "node_name": "SoulDress_Satya_Person",
+                    "path": "Point_Root/SoulSpineCell/SpineRoot/SoulDress_Satya/SoulDress_Satya_Person",
+                    "order": 3,
+                    "dfs": 4,
+                    "ui_x": 0.0,
+                    "ui_y": 0.0,
+                    "wsx": 0.86,
+                    "wsy": 0.86,
+                    "from_entity": True,
+                    "sda": {"bundle": "b.ab", "pid": 1},
+                    "starting_animation": "idle",
+                },
+                {
+                    "node_name": "SoulDress_Satya_Evil",
+                    "path": "Point_Root/SoulSpineCell/SpineRoot/SoulDress_Satya/SoulDress_Satya_Evil",
+                    "order": 3,
+                    "dfs": 5,
+                    "ui_x": 0.0,
+                    "ui_y": 0.0,
+                    "wsx": 0.86,
+                    "wsy": 0.86,
+                    "from_entity": True,
+                    "sda": {"bundle": "b.ab", "pid": 2},
+                    "starting_animation": "animation",
+                },
+            ],
+            "particles": [],
+            "animations": [],
+            "warnings": [],
+            "point_root": {"order": 3},
+        }
+
+        def fake_describe(_store, _bundle, pid, _cands):
+            name = "SoulDress_Satya" if pid == 1 else "SoulDress_Satya_Evil"
+            return {
+                "scale": 0.01,
+                "skeleton": {"name": name + ".skel"},
+                "atlas": {"name": name + ".atlas"},
+            }
+
+        def build(calibration):
+            profile = {
+                "canvas": {"width": 1700, "height": 750, "fov": 29.990158, "cameraX": 0.0},
+                "calibration": calibration,
+                "template": {},
+            }
+            with mock.patch(
+                "tools.asset_pipeline.adapters.scene_model.describe_sda",
+                side_effect=fake_describe,
+            ), mock.patch(
+                "tools.asset_pipeline.adapters.scene_model.read_skel_bytes",
+                return_value=b"",
+            ), mock.patch(
+                "tools.asset_pipeline.adapters.scene_model.animation_exists",
+                return_value=True,
+            ), mock.patch(
+                "tools.asset_pipeline.adapters.scene_model.pick_animation",
+                return_value="idle",
+            ):
+                return build_scene_model(
+                    store=None,  # type: ignore[arg-type]
+                    raw_prefab=raw,
+                    selected={
+                        "skin_key": "T",
+                        "slug": "T",
+                        "runtime": "spine",
+                        "control_id": None,
+                    },
+                    catalog={},
+                    repo=_Repo(),
+                    profile=profile,
+                    base_dir=Path("."),
+                )
+
+        # Uncalibrated: keep the walk's global (order, dfs) -> chair (dfs 3)
+        # stays behind the character spine (dfs 4), evil spine after it.
+        scene = build({})
+        by_tex = {t["sprite_name"]: t for t in scene["textures"]}
+        by_skel = {s["skeletonFileName"]: s for s in scene["spines"]}
+        self.assertLess(
+            by_tex["Chair"]["position"]["z"],
+            by_skel["SoulDress_Satya.skel"]["position"]["z"],
+        )
+        self.assertLess(
+            by_skel["SoulDress_Satya.skel"]["position"]["z"],
+            by_skel["SoulDress_Satya_Evil.skel"]["position"]["z"],
+        )
+
+        # Explicit spineOrder still overrides the walk order (calibrated S8).
+        scene2 = build(
+            {
+                "zLayout": {
+                    "mode": "draw_schedule",
+                    "spineOrder": [
+                        "SoulDress_Satya_Evil.skel",
+                        "SoulDress_Satya.skel",
+                    ],
+                }
+            }
+        )
+        by_tex2 = {t["sprite_name"]: t for t in scene2["textures"]}
+        by_skel2 = {s["skeletonFileName"]: s for s in scene2["spines"]}
+        self.assertLess(
+            by_skel2["SoulDress_Satya_Evil.skel"]["position"]["z"],
+            by_skel2["SoulDress_Satya.skel"]["position"]["z"],
+        )
+        self.assertLess(
+            by_skel2["SoulDress_Satya.skel"]["position"]["z"],
+            by_tex2["Chair"]["position"]["z"],
+        )
+
     def test_mesh_emission_new_fields(self):
         scene = {
             "textures": [

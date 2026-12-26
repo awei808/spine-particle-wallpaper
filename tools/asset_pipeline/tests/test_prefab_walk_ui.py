@@ -232,5 +232,88 @@ class PrefabWalkUiTest(unittest.TestCase):
         self.assertFalse(any("root scale" in w for w in ctx.warnings))
 
 
+class PrefabWalkGlobalOrderTest(unittest.TestCase):
+    """Background + entity walks share one global pre-order `dfs` counter."""
+
+    def test_shared_seq_and_after_children_hook(self):
+        env = FakeEnv()
+        bg_root, bg_root_rt = _rt(env, name="BgRoot")
+        pt_go, pt_rt = _rt(env, name="Point_Root")
+        scale_go, scale_rt = _rt(env, name="Spine_Scale")
+        mid_go, mid_rt = _rt(env, name="Mid")
+        _link(env, bg_root_rt, pt_rt)
+        _link(env, pt_rt, scale_rt)
+        _link(env, bg_root_rt, mid_rt)
+
+        ent_root, ent_root_rt = _rt(env, name="SoulDress")
+        chair_go, chair_rt = _rt(env, name="Chair")
+        person_go, person_rt = _rt(env, name="Person")
+        _link(env, ent_root_rt, chair_rt)
+        _link(env, ent_root_rt, person_rt)
+        for parent_pid, children in env.rt_children.items():
+            parent = env.obj(parent_pid)
+            parent._tt["m_Children"] = [
+                {"m_FileID": 0, "m_PathID": c.path_id} for c in children
+            ]
+
+        seq = [0]
+        events = []
+        ent_holder = {}
+
+        def after_children(path, name, depth, order):
+            events.append(name)
+            if name == "Point_Root":
+                ent_ctx = _WalkContext(
+                    None,  # type: ignore[arg-type]
+                    "03_prefabs/art_prefabs.ab",
+                    env,  # type: ignore[arg-type]
+                    [],
+                    from_entity=True,
+                    seq=seq,
+                )
+                ent_ctx.walk(
+                    ent_root.path_id,
+                    0,
+                    (0.0, 0.0, 0.0),
+                    (1.0, 1.0, 1.0),
+                    (0.0, 0.0, 0.0, 1.0),
+                    (100.0, 100.0),
+                    (0.5, 0.5),
+                    "Point_Root/SoulSpineCell/SpineRoot",
+                    3,
+                )
+                ent_holder["ctx"] = ent_ctx
+
+        ctx = _WalkContext(
+            None,  # type: ignore[arg-type]
+            "03_prefabs/art_prefabs.ab",
+            env,  # type: ignore[arg-type]
+            [],
+            seq=seq,
+            after_children=after_children,
+        )
+        ctx.walk(
+            bg_root.path_id,
+            0,
+            (0.0, 0.0, 0.0),
+            (1.0, 1.0, 1.0),
+            (0.0, 0.0, 0.0, 1.0),
+            (100.0, 100.0),
+            (0.5, 0.5),
+            "",
+            0,
+        )
+
+        bg_dfs = {o["name"]: o["dfs"] for o in ctx.ordered_objects}
+        ent_dfs = {o["name"]: o["dfs"] for o in ent_holder["ctx"].ordered_objects}
+        # Background: BgRoot=1, Point_Root=2, Spine_Scale=3; entity mounted after
+        # Point_Root's children: SoulDress=4, Chair=5, Person=6; Mid=7.
+        self.assertEqual(bg_dfs, {"BgRoot": 1, "Point_Root": 2, "Spine_Scale": 3, "Mid": 7})
+        self.assertEqual(ent_dfs, {"SoulDress": 4, "Chair": 5, "Person": 6})
+        # Hook runs after children (Spine_Scale before Point_Root).
+        self.assertLess(events.index("Spine_Scale"), events.index("Point_Root"))
+        self.assertEqual(seq[0], 7)
+
+
 if __name__ == "__main__":
     unittest.main()
