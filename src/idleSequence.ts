@@ -66,6 +66,18 @@ import {
 } from './config.type';
 import { findByEventKey } from './dialogue';
 import { normalizeEventKey } from './eventModel';
+/**
+ * 混合时长解析与 `touch.ts` 共用同一份纯函数（优先级 config > 骨架 defaultMix >
+ * 旧版 0.25；Spine 3.8 的 SkeletonData 不带 defaultMix 的事实见该处注释）。
+ * 只在 `options.mixIn` 显式给出或骨架带 `defaultMix` 时才给条目间切换启用 mix；
+ * 两者都无 ⇒ 仍硬切 0（旧行为逐位不变）。
+ */
+import {
+  isValidMixDuration,
+  LEGACY_SPINE_MIX,
+  readSkeletonDefaultMix,
+  resolveMixDuration,
+} from './touch';
 
 /** 常驻轨道。触摸/问候/待机在 track 2，互不干扰。 */
 export const IDLE_TRACK = 0;
@@ -160,6 +172,18 @@ export type IdleSequenceOptions = {
    * | `true` / 没传 | 照原逻辑走（命中念白条目 ⇒ 连台词一起播） |
    */
   isActionAllowed?: (key: EventKeyInput) => boolean;
+  /**
+   * 序列**条目间切换**的淡入时长来源（`config.spine.mixIn` 原值，由 index 透传）。
+   *
+   * 解析规则（2026-12-27 追加）：
+   * - 本值合法（有限且 `>= 0`）或骨架/状态数据带 `defaultMix` ⇒ 条目间切换使用
+   *   `resolveMixDuration(mixIn, skeletonDefaultMix, 0.25)`（config > 骨架 > 0.25）；
+   * - 两者都没有 ⇒ **0（硬切，旧行为逐位不变）**。
+   * 首次开播（idle → 首项）与 `reset()` 的重播保持 0；只有 `complete` → 下一条、
+   * 手动 `next()` 这类条目间切换走本值。`resume(mixSeconds)` 仍用调用方给的
+   * 交还时长（来自 `touch.ts` 的 `mixOut`）。
+   */
+  mixIn?: number;
   /** 每播到一项都会回调（含首项）。`entry` 为 `null` = 该项只播动作 */
   onItem?: (entry: DialogueEntry | null, animation: string) => void;
 };
@@ -282,6 +306,19 @@ export const createIdleSequence = (
   const gapMs = typeof cfg.gapMs === 'number' && cfg.gapMs > 0 ? cfg.gapMs : 0;
   const n = items.length;
   const isSingle = n === 1;
+  /**
+   * 条目间切换的 mix 时长（2026-12-27 追加）。
+   * 缺省（未显式配置 `spine.mixIn` 且骨架无 `defaultMix`）= **0** ⇒ 与旧行为逐位一致。
+   */
+  const sequenceData = (state as unknown as { data?: unknown })?.data;
+  const skeletonDefaultMix = readSkeletonDefaultMix(
+    (sequenceData as { skeletonData?: unknown } | undefined)?.skeletonData,
+    sequenceData
+  );
+  const itemMix =
+    isValidMixDuration(options.mixIn) || skeletonDefaultMix !== undefined
+      ? resolveMixDuration(options.mixIn, skeletonDefaultMix, LEGACY_SPINE_MIX)
+      : 0;
 
   let index = 0;
   if (typeof cfg.startIndex === 'number' && isFinite(cfg.startIndex)) {
@@ -325,13 +362,13 @@ export const createIdleSequence = (
       return '';
     }
     /**
-     * ★ 显式淡入：`AnimationState.ts:731` 只在 `last == null` 时才把 mixDuration 归 0，
+     * ★ 显式设置 mixDuration：`AnimationState.ts:731` 只在 `last == null` 时才把它归 0，
      * 但 `last != null` 时取的是 `data.getMix()`，而本工程 `defaultMix` 恒为 0
-     * ⇒ 不给就是硬切。交接（触摸动作 → 序列）时给一点淡入，避免姿态突跳。
+     * ⇒ 不给就是硬切。交接（动作 → 序列）时给一点淡入，避免姿态突跳；
+     * 条目间切换的 `mixSeconds` 由 `itemMix` 决定（缺省 0 = 逐位保持旧行为）。
+     * 显式写 0 也与旧行为等价（运行时 `defaultMix = 0`）。
      */
-    if (mixSeconds > 0) {
-      trackEntry.mixDuration = mixSeconds;
-    }
+    trackEntry.mixDuration = mixSeconds;
     activeEntry = trackEntry;
 
     if (!isSingle) {
@@ -391,7 +428,7 @@ export const createIdleSequence = (
             if (head != null && head.next != null) {
               return;
             }
-            playIndex(index + 1);
+            playIndex(index + 1, itemMix);
           }, gapMs);
         },
       };
@@ -417,7 +454,7 @@ export const createIdleSequence = (
       }
       scheduled = false;
       resumePending = false;
-      return playIndex(index + 1);
+      return playIndex(index + 1, itemMix);
     },
     reset: () => {
       if (disposed) {

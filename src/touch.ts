@@ -69,6 +69,34 @@
  *   （= 接在当前这条之后）—— **与改动前一字不差的同一条路径**，
  *   唯一的差别是"这次点击不再被提前 return 掉"（详见 `playAction` 的注释）。
  *
+ * ## ★ 轨道模型配置（2026-12-27，TODO §1.8 #4；2026-12-27 追加 `replace`）
+ *
+ * 配置入口是 `config.json` 顶层的 `spine.trackModel`（`'overlay' | 'single' | 'replace'`）：
+ *   - `'overlay'`（**缺省** = 现状）：动作叠加在 track 2；
+ *   - `'single'`：动作用 `addAnimation(0, …)` 排在 track 0 队尾顺序播放（上表的「排队」）；
+ *   - `'replace'`：动作用 `setAnimation(0, name, false)` **立即替换** track 0 当前项，
+ *     `TrackEntry.mixDuration = mixIn`（游戏 `SkeletonAnimation.AnimationState.SetAnimation`
+ *     等价的单轨道模型；不含队列等待，打断即再次替换）。
+ *   - `idleSequence` 接管 track 0 时**强制 `'single'`**（旧行为；`overlay` 会让 track 2 的
+ *     ColorTimeline 压掉序列的 slot 透明度，见下节；`replace` 会与序列的
+ *     `complete`/`resume`/让位机制冲突，见 `resolveTrackModel`）。
+ *
+ * `options.trackModel` 是配置层入口的透传；`options.queueTrack` 保留为**旧式底层开关**
+ * （直接传轨道号，等价于 `'single'`；不传/非数 = `'overlay'`）。两者冲突时以
+ * `options.trackModel` 为准；`index.ts` 传解析后的 `trackModel`（并保留 `queueTrack: 0`
+ * 给 `'single'` 的旧路径）。本模块不 import `idleSequence.ts`。
+ *
+ * `touchFeedbackMode` × `replace`（逐一定义，回归 144 有断言）：
+ *   - `'legacy'`：正在播触摸 ⇒ skip；正在播 greet/standby ⇒ play（= 替换为新动作 + mixIn）；
+ *   - `'immediate'`：任何正在播的动作 ⇒ play（= 立即再次替换 + mixIn）；
+ *   - `'queue'`：正在播 ⇒ 进控制器自己的 1 槽待播 `pendingQueue`（`addAnimation` 在
+ *     `setAnimation` 下会被 `disposeNext` 丢掉，故不走 track 队列）；当前条 complete
+ *     后 0ms 播放待播项；空闲时立即替换；
+ *   - `'none'`：正在播 ⇒ skip（无反馈）；空闲时立即替换。
+ *
+ * mix 时长（淡入 `mixIn` / 淡出 `mixOut`）同样由 config 驱动，优先级见
+ * `resolveMixDuration()` 的注释（`config.spine` > 骨架 `defaultMix` > 旧版 0.25）。
+ *
  * ### 为什么启用序列时必须排队（而不是继续叠加）
  *
  * 两条轨道同时播时，track 2 的 `ColorTimeline` 会**覆盖** track 0 设好的 slot 透明度：
@@ -85,7 +113,7 @@
  *
  *   - `addAnimation(..., [loop]=false, 0)` —— 播一次，不循环
  *   - 在 TrackEntry 上挂 `listener.complete` → 按上表收尾
- *     （叠加模式收尾 = `setEmptyAnimation(2, TOUCH_MIX_OUT)`。
+ *     （叠加模式收尾 = `setEmptyAnimation(2, mixOut)`。
  *      2026-09-28 由 `clearTrack(2)` 改来，原因见 `TOUCH_MIX_OUT` 注释；
  *      旧注释担心的"`<empty>` 长期残留在 track 上"**实测不成立** ——
  *      混出走完后 `update()` 的正常清空条件（`next==null && mixingFrom==null`）会满足）
@@ -101,6 +129,7 @@
 import * as threejsSpine from 'threejs-spine-3.8-runtime-es6';
 import {
   DialogueEntry,
+  SpineTrackModel,
   TouchFeedbackMode,
   TouchZoneConfig,
 } from './config.type';
@@ -124,7 +153,17 @@ export type { TouchZone, ZoneHit };
 export const TOUCH_TRACK = 2;
 
 /**
+ * `replace` 模型（单轨道立即替换）的目标轨道 = track 0（常驻轨道）。
+ * 与游戏 `SkeletonAnimation.AnimationState.SetAnimation(0, …)` 同一口径；
+ * `single` 排队模式的轨道号仍由 `options.queueTrack` 决定（缺省也是 0）。
+ */
+export const REPLACE_TRACK = 0;
+
+/**
  * 动作收尾的**混合（淡出）时长**（秒）。**两种模式都用**（2026-09-28 起叠加模式也用）。
+ *
+ * ⚠️ 2026-12-27（TODO §1.8 #4）起它只是**旧版缺省回退值**：真正生效的是
+ * `resolveMixDuration(config.spine.mixOut, 骨架 defaultMix, TOUCH_MIX_OUT)`。
  *
  * ## 排队模式
  * 触摸播完时 track 0 上挂着触摸动画的末帧，紧接着序列的 `setAnimation(0, 下一条)`
@@ -153,10 +192,16 @@ export const TOUCH_TRACK = 2;
  * ⇒ 用户看到的"嘴型/部件卡住"。`setEmptyAnimation` 走 mix-out 路径，
  * 实测收尾后这 5 条**全部回到 setup pose**（未复位数 0/4）。
  */
-export const TOUCH_MIX_OUT = 0.25;
+/** 旧版硬编码的混合时长缺省值（秒）。优先级最低：config > 骨架 defaultMix > 本值 */
+export const LEGACY_SPINE_MIX = 0.25;
+
+export const TOUCH_MIX_OUT = LEGACY_SPINE_MIX;
 
 /**
- * 进入触摸动画时的淡入时长（秒）。**仅在排队模式生效。**
+ * 进入触摸动画时的淡入时长（秒）。**排队模式使用**；叠加模式仅在显式配置
+ * `spine.mixIn` 或骨架带 `defaultMix` 时使用（旧行为保持 0）。
+ * 2026-12-27 起只是**旧版缺省回退值**：
+ * `resolveMixDuration(config.spine.mixIn, 骨架 defaultMix, TOUCH_MIX_IN)`。
  *
  * ★ 必须**显式**设到 `TrackEntry.mixDuration` 上：排队时 track 0 上已有 current
  * ⇒ `AnimationState.ts:731` 不会把它归 0，但取的是 `data.getMix()`，而本工程
@@ -165,10 +210,110 @@ export const TOUCH_MIX_OUT = 0.25;
  * 实测（`59_验证_排队方案可行性.ts`，序列 `touch1→touch3→chat`、2s 点击）：
  * 不设 → 触摸起始帧骨骼跳变 17.0 单位；设 0.25 → **2.3 单位**。
  */
-export const TOUCH_MIX_IN = 0.25;
+export const TOUCH_MIX_IN = LEGACY_SPINE_MIX;
+
+/** 合法混合时长：有限、>= 0 的秒数（`0` = 硬切） */
+export const isValidMixDuration = (value: unknown): value is number =>
+  typeof value === 'number' && isFinite(value) && value >= 0;
 
 /**
- * `'queue'` 模式下**待播槽的容量**（叠加模式专用，2026-10-08）。
+ * 读取骨架 / 动画状态数据里的默认混合时长（秒，`defaultMix`）。
+ *
+ * ## Spine 3.8 运行时的事实（2026-12-27 核对 `packages/threejs-spine-3.8-runtime-es6`）
+ *
+ * - `SkeletonJson.readSkeletonData()` 只读 `skeleton.hash/spine/x/y/width/height/fps/images`，
+ *   **不读 `skeleton.mix`**；`SkeletonData` 类里也没有 `defaultMix` 字段。
+ * - `SkeletonBinary.readSkeletonData()` 同样不带骨架级 mix。
+ * - `AnimationStateData.defaultMix` 初始化为 **0**，`SkeletonMesh` 只
+ *   `new AnimationStateData(skeletonData)`，不会把骨架数据填进去；
+ *   `getMix(from, to)` 先查 `animationToMixTime`，再回退 `defaultMix`。
+ *   `AnimationState.trackEntry()` 的 `mixDuration = last == null ? 0 : data.getMix(...)`。
+ *
+ * ⇒ 真实 Spine 3.8 骨架通常读出 `undefined`，落到 `LEGACY_SPINE_MIX`（0.25，旧行为不变）。
+ * 若骨架数据/测试桩/后续运行时提供了 `defaultMix`（游戏侧对应 Unity
+ * `SkeletonDataAsset.defaultMix = 0.2`，不是 .skel 里的字段），这里把它作为第二优先级。
+ * `AnimationStateData.defaultMix` 只在 **> 0** 时才采用：运行时缺省 0 无法区分
+ * "未设置"与"显式硬切"，而 0 已被运行时默认值占据。
+ */
+export const readSkeletonDefaultMix = (
+  skeletonData: unknown,
+  stateData?: unknown
+): number | undefined => {
+  const fromSkeleton = (
+    skeletonData as { defaultMix?: unknown } | null | undefined
+  )?.defaultMix;
+  if (isValidMixDuration(fromSkeleton)) {
+    return fromSkeleton;
+  }
+  const fromState = (stateData as { defaultMix?: unknown } | null | undefined)
+    ?.defaultMix;
+  if (isValidMixDuration(fromState) && fromState > 0) {
+    return fromState;
+  }
+  return undefined;
+};
+
+/**
+ * 解析一个方向的混合时长。**优先级：显式配置 > 骨架 `defaultMix` > `fallback`**。
+ * 非法值（非数字 / NaN / 负数）一律视为未写。`0` 是合法值（硬切）。
+ */
+export const resolveMixDuration = (
+  configured: unknown,
+  skeletonDefaultMix: unknown,
+  fallback: number = LEGACY_SPINE_MIX
+): number => {
+  if (isValidMixDuration(configured)) {
+    return configured;
+  }
+  if (isValidMixDuration(skeletonDefaultMix)) {
+    return skeletonDefaultMix;
+  }
+  return fallback;
+};
+
+/**
+ * 解析生效的轨道模型（纯函数；`index.ts` 与回归共用，**单一口径**）。
+ *
+ * - `hasIdleSequence`（有效的 `idleSequence` 接管了 track 0）⇒ 强制 `'single'`；
+ *   此时若显式请求 `'overlay'` 或 `'replace'`，返回 `overriddenBySequence: true`
+ *   （由调用方 warn）。`replace` 会与序列自己的 `complete`/`resume`/让位机制冲突
+ *   （`setAnimation` 不经过序列的 activeEntry 记账，会打乱 `disposeNext` 与让位判断），
+ *   故与 `overlay` 一样回退到 `'single'`（旧行为）。
+ * - 否则：合法的显式值生效（`'overlay' | 'single' | 'replace'`）；
+ *   未写 / 非法 ⇒ `'overlay'`（现状）。
+ * - `invalid` = 写了值但不属于三者之一（由调用方 warn；仍按上述规则回退）。
+ */
+export const resolveTrackModel = (
+  configured: unknown,
+  hasIdleSequence: boolean
+): {
+  model: SpineTrackModel;
+  invalid: boolean;
+  overriddenBySequence: boolean;
+} => {
+  const valid: SpineTrackModel | undefined =
+    configured === 'overlay' ||
+    configured === 'single' ||
+    configured === 'replace'
+      ? configured
+      : undefined;
+  const invalid = configured !== undefined && valid === undefined;
+  if (hasIdleSequence) {
+    return {
+      model: 'single',
+      invalid,
+      overriddenBySequence: valid === 'overlay' || valid === 'replace',
+    };
+  }
+  return {
+    model: valid ?? 'overlay',
+    invalid,
+    overriddenBySequence: false,
+  };
+};
+
+/**
+ * `'queue'` 模式下**待播槽的容量**（`overlay` / `replace` 专用，2026-10-08）。
  *
  * ★★ 取 **1** 是沿用本项目既定的「队列容量 1」口径（文件头需求表第 3 条）：
  * 同一时间只允许多一条等候。连点两下以上时只保留**最后一次**的选择
@@ -179,6 +324,88 @@ export const TOUCH_MIX_IN = 0.25;
  * track 队列尾上，容量由 spine 自己管。
  */
 export const TOUCH_QUEUE_MAX = 1;
+
+/**
+ * `overlay` 显式 `mixIn` 的进入淡入用的 **state.update 钩子**（P2-3，2026-12-27）。
+ *
+ * ## 为什么需要它（运行时代码依据）
+ *
+ * - `AnimationState.apply()`（`core/src/AnimationState.ts:207-211`）里轨道级混合量为
+ *   `let mix = current.alpha; if (current.mixingFrom != null) mix *= applyMixingFrom(...)`。
+ *   `TrackEntry.mixDuration` 只用于 `applyMixingFrom`（即**必须存在 `mixingFrom`**）；
+ *   `overlay` 每次 `clearTrack(2)` 后新建的 entry 没有 `mixingFrom` ⇒ 只写
+ *   `mixDuration` 不会产生任何淡入。
+ * - `TrackEntry.alpha` 不依赖 `mixingFrom`，会按轨道乘到当前动画所有 timeline 的
+ *   alpha 上（`apply()` 的 `mix = current.alpha`）。因此用 `alpha: 0→1` 的斜坡做
+ *   轨道级淡入。
+ * - 淡入期间把 overlay entry 的 `mixBlend` 临时设为 `MixBlend.first`（`Animation.ts:130-142`）：
+ *   对与 track 0 共享的属性（`computeHold` 记为 SUBSEQUENT，`apply` 走
+ *   `timelineBlend = blend`）从**当前骨架姿态（= track 0 idle 此刻的值）**向动作值插值；
+ *   alpha=1 时与旧 `MixBlend.setup` 对共享/非共享属性的结果一致（`TranslateTimeline` 等
+ *   的 `first`/`replace`/`setup` 分支在 alpha=1 同解）。非共享属性由 `apply()` 固定走
+ *   `MixBlend.setup`（`AnimationState.ts:238`），从 setup 向动作淡入。
+ *   淡入结束恢复 `MixBlend.setup`，保持收尾/晚首帧语义与默认路径一致。
+ * - 斜坡挂在 `state.update(delta)` 上（`SkeletonMesh.update` 每帧先 `state.update(delta)`
+ *   再 `state.apply(skeleton)`）：rAF 被 WE 暂停时 `state.update` 不调用 ⇒ 斜坡自然冻结、
+ *   恢复后继续；不引入 `Date.now()`/`setTimeout` 的“暂停后跳过”问题。
+ *   无淡入（缺省 / `mixIn=0` / skeleton 无 defaultMix）时**不安装钩子**，逐位不变。
+ */
+type StateUpdateHook = {
+  hadOwn: boolean;
+  original: (this: any, delta: number) => unknown;
+  listeners: Set<(delta: number) => void>;
+};
+const stateUpdateHooks = new WeakMap<object, StateUpdateHook>();
+
+/**
+ * 往 `state.update(delta)` 前挂一个推进回调；最后一个回调退订后把 `state.update`
+ * 恢复成原样（自身有则还原原函数，继承自原型则删掉自身属性）。
+ */
+const addStateUpdateListener = (
+  state: unknown,
+  listener: (delta: number) => void
+): (() => void) => {
+  if (!state || typeof (state as { update?: unknown }).update !== 'function') {
+    return () => undefined;
+  }
+  const key = state as object;
+  let hub = stateUpdateHooks.get(key);
+  if (!hub) {
+    const s = state as any;
+    const hadOwn = Object.prototype.hasOwnProperty.call(s, 'update');
+    const original = s.update;
+    const listeners = new Set<(delta: number) => void>();
+    s.update = function (this: unknown, delta: number) {
+      /** 用快照遍历：回调自己可能退订（淡入完成时卸载钩子） */
+      Array.from(listeners).forEach((fn) => fn(delta));
+      return original.call(this, delta);
+    };
+    hub = { hadOwn, original, listeners };
+    stateUpdateHooks.set(key, hub);
+  }
+  hub.listeners.add(listener);
+  let active = true;
+  return () => {
+    if (!active) {
+      return;
+    }
+    active = false;
+    const h = stateUpdateHooks.get(key);
+    if (!h) {
+      return;
+    }
+    h.listeners.delete(listener);
+    if (h.listeners.size === 0) {
+      const s = state as any;
+      if (h.hadOwn) {
+        s.update = h.original;
+      } else {
+        delete s.update;
+      }
+      stateUpdateHooks.delete(key);
+    }
+  };
+};
 
 /**
  * 热区几何的权威来源 = **`assets/config.json` 的 `touch.zones`**（归一化 0~1，原点左上）。
@@ -361,34 +588,69 @@ export type TouchControllerOptions = {
    */
   extraIdleAnimations?: string[];
   /**
-   * **排队模式**：把动作排到这条轨道的队尾顺序播放，而不是叠加在 `TOUCH_TRACK` 上。
+   * **轨道模型**（`'overlay' | 'single' | 'replace'`，来自 `config.spine.trackModel`
+   * 经 `resolveTrackModel` 解析后的结果）。**配置层唯一入口**。
    *
-   * 传 `0`（即 `idleSequence.IDLE_TRACK`）启用；不传 = 保持原有的叠加行为。
-   * 由 `index.ts` 按"常驻序列是否启用"决定 —— 序列接管 track 0 时才需要排队
-   * （见本文件顶部"两种播放模式"）。
+   * - `'overlay'`（缺省）：叠加在 track 2；
+   * - `'single'`：`addAnimation` 排队到 track 0 队尾（旧排队模式）；
+   * - `'replace'`：`setAnimation(0, action, false)` 立即替换 track 0 当前项 + `mixIn`。
    *
-   * ## 为什么是传轨道号而不是 import `IDLE_TRACK`
+   * 未传时退回旧式 `queueTrack` 推断：`queueTrack` 为数 ⇒ `'single'`，否则 `'overlay'`。
+   */
+  trackModel?: SpineTrackModel;
+  /**
+   * **旧式底层开关**：单轨道排队模式的目标轨道号（传 `0` 启用；不传 = 叠加）。
    *
-   * 本模块刻意**不依赖** `idleSequence.ts`（要能脱离序列单独使用），
-   * 轨道号属于装配期配置，由装配方给最清楚。
+   * 只为既有回归/直接调用方保留（`createTouchController(..., { queueTrack: 0 })`）：
+   * 若同时给了 `options.trackModel`，以 `trackModel` 为准（`'single'` 且未给
+   * `queueTrack` 时默认 track 0；`'replace'` 固定 track 0）。
+   * 本模块刻意**不依赖** `idleSequence.ts`（要能脱离序列单独使用）。
    */
   queueTrack?: number;
+  /**
+   * **淡入时长**（秒；来自 `config.json` 顶层 `spine.mixIn`）。
+   *
+   * 优先级：本值 > 骨架/状态数据 `defaultMix` > 旧版 `0.25`（`LEGACY_SPINE_MIX`）。
+   * - 单轨道模式（`single` / `replace`）：**总是**显式写到动作 `TrackEntry.mixDuration`
+   *   （`replace` 有 `mixingFrom`，Spine 原生交叉淡入）；
+   * - 叠加模式（`overlay`）：**显式配置本值或骨架带 `defaultMix` 且 > 0** 时走
+   *   `TrackEntry.alpha: 0→1` 的轨道级淡入（track 2 先清轨、无 `mixingFrom`，
+   *   只写 `mixDuration` 在 Spine 3.8 不会产生淡入；见 `overlayFadeDuration`）；
+   *   未配置/为 0/骨架无 defaultMix 时保持旧行为（不装钩子、`alpha=1`、`mixDuration=0`）。
+   *   `0` = 硬切。非法值（NaN / 负数 / 非数字）按未写处理并由 index warn。
+   */
+  mixIn?: number;
+  /**
+   * **淡出/交还时长**（秒；来自 `config.json` 顶层 `spine.mixOut`）。
+   *
+   * 优先级同上（本值 > 骨架/状态 `defaultMix` > `0.25`）。
+   * - 叠加模式：`setEmptyAnimation(TOUCH_TRACK, mixOut)`；
+   * - 单轨道模式（`single` / `replace`）：作为 `onActionFinished(mixOut)` 交给序列
+   *   `resume()`（或 `SpineAnimator.resumeIdle()`），由接收方显式设到下一
+   *   `TrackEntry.mixDuration`。
+   */
+  mixOut?: number;
   /**
    * **正在播动作时**点击该怎么处理（对应 `config.subtitle.touchFeedbackMode`）。
    *
    * - `'legacy'`（缺省）⇒ 正在播触摸动作时忽略点击、正在播问候/聊天时打断（= 旧口径）；
    * - `'immediate'` ⇒ 无论如何都打断并立刻播新的；
-   * - `'queue'` ⇒ 排到当前这条之后（叠加模式走本模块的待播槽，排队模式走 spine 的队列）；
+   * - `'queue'` ⇒ 排到当前这条之后（叠加/`replace` 模式走本模块的 1 槽待播槽，
+   *   `single` 排队模式走 spine 的 track 队列）；
    * - `'none'` ⇒ 正在播时点击什么都不做。
    *
-   * 详见文件头的规则表；不传 = `'legacy'` ⇒ 旧的调用方行为与改动前完全一致。
+   * `replace` 模型下四档的落点见文件头「touchFeedbackMode × replace」；
+   * 不传 = `'legacy'` ⇒ 旧的调用方行为与改动前完全一致。
    */
   touchFeedbackMode?: TouchFeedbackMode;
   /**
-   * 排队模式下动作**播完**的回调。参数 = 交还轨道时的淡入时长（秒），
-   * 装配方应转交给 `idleSequence.resume(mixSeconds)`。
+   * 单轨道模式下动作**播完**的回调（`single` / `replace`）。参数 = 交还轨道时的淡入时长
+   * （秒）= 解析后的 `mixOut`（config.spine.mixOut > 骨架 defaultMix > 0.25）。
+   * 装配方应转交给 `idleSequence.resume(mixSeconds)`；无序列时交给
+   * `SpineAnimator.resumeIdle(mixSeconds)`。
    *
-   * 叠加模式下不会调用（那条路径直接 `clearTrack`）。
+   * 叠加模式下不会调用（那条路径用 `setEmptyAnimation(2, mixOut)` 收尾）；
+   * `replace` + `queue` 还有待播项时也不调用（先播待播项，最后一条播完才交还）。
    */
   onActionFinished?: (mixSeconds: number) => void;
   /** 骨架里除常驻动画外的全部动画名。仅用于"有没有可播动作"的判据与无字幕时的兜底 */
@@ -635,9 +897,33 @@ export const createTouchController = (
   const onZoneHit = options.onZoneHit;
   const onAction = options.onAction;
   const random = options.random ?? Math.random;
-  /** 排队模式的目标轨道；`null` = 叠加模式（原行为） */
-  const queueTrack =
+  /**
+   * 生效的轨道模型（2026-12-27 追加 `replace`）：
+   * - `options.trackModel` 显式给出合法值时以它为准（`index.ts` 传 `resolveTrackModel`
+   *   的结果）；
+   * - 否则沿用旧式 `options.queueTrack` 推断：数字 ⇒ `'single'`，未传 ⇒ `'overlay'`
+   *   （既有回归 60/105/112/114/117 都只传 `queueTrack: 0`）。
+   */
+  const declaredTrackModel = options.trackModel;
+  const rawQueueTrack =
     typeof options.queueTrack === 'number' ? options.queueTrack : null;
+  const playbackModel: SpineTrackModel =
+    declaredTrackModel === 'overlay' ||
+    declaredTrackModel === 'single' ||
+    declaredTrackModel === 'replace'
+      ? declaredTrackModel
+      : rawQueueTrack !== null
+      ? 'single'
+      : 'overlay';
+  const isOverlay = playbackModel === 'overlay';
+  const isReplace = playbackModel === 'replace';
+  /** 排队模式（`single`）的目标轨道；`null` = 非 `single`（沿用旧分支语义） */
+  const queueTrack =
+    playbackModel === 'single'
+      ? rawQueueTrack !== null
+        ? rawQueueTrack
+        : 0
+      : null;
   const onActionFinished = options.onActionFinished;
   /** 触摸反馈模式（缺省 `'legacy'` = 改动前的规则表，逐条等价） */
   const feedbackMode: TouchFeedbackMode = options.touchFeedbackMode ?? 'legacy';
@@ -647,7 +933,43 @@ export const createTouchController = (
   }
 
   /**
-   * 叠加模式（没有 spine 队列可用）下 `'queue'` 的**待播槽**。
+   * 混合时长解析（2026-12-27，TODO §1.8 #4）。
+   *
+   * 优先级：`config.spine.mixIn/mixOut` > 骨架/状态数据 `defaultMix` > `0.25`（旧行为）。
+   * 骨架/状态数据来自 `state.data.skeletonData` / `state.data`（见 `readSkeletonDefaultMix`
+   * 对 Spine 3.8 运行时事实的核对：真实 .skel 通常不带 `defaultMix`）。
+   */
+  const skeletonDefaultMix = readSkeletonDefaultMix(
+    (state as unknown as { data?: { skeletonData?: unknown } })?.data
+      ?.skeletonData,
+    (state as unknown as { data?: unknown })?.data
+  );
+  const mixIn = resolveMixDuration(
+    options.mixIn,
+    skeletonDefaultMix,
+    LEGACY_SPINE_MIX
+  );
+  const mixOut = resolveMixDuration(
+    options.mixOut,
+    skeletonDefaultMix,
+    LEGACY_SPINE_MIX
+  );
+  /**
+   * 叠加模式旧行为是不写 `TrackEntry.mixDuration`（=0）。只有显式配置了合法
+   * `mixIn` 或骨架/状态带 `defaultMix` 时才写 —— 不写任何新字段时逐位不变。
+   */
+  const overlayMixInExplicit =
+    isValidMixDuration(options.mixIn) || skeletonDefaultMix !== undefined;
+  /**
+   * `overlay` 显式 `mixIn` 的**进入淡入**时长（P2-3）：
+   * 仅 `overlay` + 配置/骨架给出 mixIn 且 > 0 时启用；缺省（无显式/骨架）与
+   * `mixIn = 0` 都不装钩子、`entry.alpha` 保持 1，逐位不变。
+   */
+  const overlayFadeDuration =
+    isOverlay && overlayMixInExplicit && mixIn > 0 ? mixIn : 0;
+
+  /**
+   * `overlay` / `replace` 模式（没有可复用的 spine track 队列）下 `'queue'` 的**待播槽**。
    *
    * ★ 容量 = `TOUCH_QUEUE_MAX`（= 1，见其注释）。存的是 `{animation, entry}` 而不是
    *   只存 `entry` —— 没配念白池时会退化成"随机挑动画名"（`playTouch` 的老分支），
@@ -783,6 +1105,99 @@ export const createTouchController = (
   };
 
   /**
+   * `overlay` + 显式 `mixIn` 的**进入 alpha 淡入**状态（P2-3）。
+   *
+   * 只有 `overlayFadeDuration > 0` 才会创建；用 `state.update(delta)` 钩子推进，
+   * 不依赖 `Date.now()`（WE 暂停冻结 rAF 时自然冻结；恢复后按 delta 继续）。
+   * 任何清轨/打断/完成/reset/dispose 都走 `stopOverlayFade`，不会留下残留斜坡。
+   */
+  type OverlayFade = {
+    entry: threejsSpine.TrackEntry;
+    elapsed: number;
+    duration: number;
+  };
+  let overlayFade: OverlayFade | null = null;
+  let removeFadeUpdateHook: (() => void) | null = null;
+
+  const stopOverlayFade = (finishAlpha: boolean) => {
+    if (removeFadeUpdateHook) {
+      removeFadeUpdateHook();
+      removeFadeUpdateHook = null;
+    }
+    if (overlayFade) {
+      const fade = overlayFade;
+      overlayFade = null;
+      if (finishAlpha) {
+        /**
+         * 正常淡入完成 / 动作提前完成：把 alpha 归 1（否则后续 mix-out 的
+         * `from.alpha` 会让混合量打折），并恢复旧 overlay 的 `MixBlend.setup`。
+         */
+        fade.entry.alpha = 1;
+        fade.entry.mixBlend = threejsSpine.MixBlend.setup;
+      }
+    }
+  };
+
+  const startOverlayFade = (entry: threejsSpine.TrackEntry) => {
+    if (overlayFadeDuration <= 0) {
+      return;
+    }
+    /** 没有可挂的 `state.update`（极简测试桩）⇒ 不启动，避免 alpha 停在 0 */
+    if (typeof (state as { update?: unknown }).update !== 'function') {
+      return;
+    }
+    /**
+     * 只有“立即成为当前项且没有 `mixingFrom`”的 overlay 入场需要 alpha 斜坡：
+     * - `overlay` 立即路径先清 track 2 ⇒ `addAnimation` 新建 entry 没有 `mixingFrom`，
+     *   `mixDuration` 无效，靠 alpha 斜坡产生淡入；
+     * - `pendingQueue` 接力项在成为当前项时带 `mixingFrom`（旧动作已完成，由 Spine
+     *   按 `mixDuration` 原生混合），不能重复淡入。
+     */
+    if (entry.mixingFrom) {
+      return;
+    }
+    if (typeof state.getCurrent === 'function') {
+      const cur = state.getCurrent(TOUCH_TRACK);
+      if (cur && cur !== entry) {
+        return;
+      }
+    }
+    stopOverlayFade(false);
+    const fade: OverlayFade = {
+      entry,
+      elapsed: 0,
+      duration: overlayFadeDuration,
+    };
+    overlayFade = fade;
+    entry.alpha = 0;
+    /** 淡入期间从当前骨架姿态（track 0 idle）向动作值插值；见顶部 type 注释 */
+    entry.mixBlend = threejsSpine.MixBlend.first;
+    removeFadeUpdateHook = addStateUpdateListener(state, (delta) => {
+      const curFade = overlayFade;
+      if (!curFade) {
+        return;
+      }
+      /** 外部清轨/替换了当前项 ⇒ 立即停掉，避免在已非当前项上改 alpha */
+      if (
+        typeof state.getCurrent === 'function' &&
+        state.getCurrent(TOUCH_TRACK) !== curFade.entry
+      ) {
+        stopOverlayFade(false);
+        return;
+      }
+      if (delta > 0) {
+        curFade.elapsed += delta;
+      }
+      /** 用极小容差避免 12×(1/60) 之类的浮点累加停在 0.9999999999 而迟一帧收尾 */
+      if (curFade.elapsed >= curFade.duration - 1e-9) {
+        stopOverlayFade(true);
+      } else {
+        curFade.entry.alpha = curFade.elapsed / curFade.duration;
+      }
+    });
+  };
+
+  /**
    * 摘掉一条 TrackEntry 的 listener（Spine 运行时允许为 null，vendor d.ts 标成非空）。
    * 抽成小函数是为了 `dispose()` 与 `reset()` 共用同一口径。
    */
@@ -796,17 +1211,49 @@ export const createTouchController = (
   };
 
   /**
+   * `replace` 模型 reset 后把 track 0 放回常驻动画（2026-12-27 追加）。
+   *
+   * `single` 排队模式的 reset 依赖调用方紧接 `idleSequence.reset()` 交还序列；
+   * `replace` 不依赖序列（有序列时本身会被 `resolveTrackModel` 回退为 `single`），
+   * 清掉 track 0 后必须自己放回 `idleName`，否则角色停在 setup pose / 空轨。
+   * 静默回待机：不混合（`mixDuration = 0`），与序列 `reset()` 的静默重播口径一致。
+   */
+  const restoreIdleAfterReplaceReset = () => {
+    if (!idleName) {
+      return;
+    }
+    const data = state?.data?.skeletonData;
+    if (
+      data &&
+      typeof data.findAnimation === 'function' &&
+      !data.findAnimation(idleName)
+    ) {
+      return;
+    }
+    if (typeof state.setAnimation !== 'function') {
+      return;
+    }
+    const entry = state.setAnimation(REPLACE_TRACK, idleName, true);
+    if (entry) {
+      entry.mixDuration = 0;
+    }
+  };
+
+  /**
    * **取消当前动作与排队，回到待机**（N2）。
    *
    * 顺序要紧：先把状态引用清空、摘 listener，再清轨道 ⇒ 清轨道触发的旧
    * end/dispose 回调不会反过来动状态，也不会把旧动作的 `onAction`/回调再放出来。
    * 排队模式清 track 0 会连常驻序列一起清掉 —— 由调用方（`index.ts`）紧接着
    * 调 `idleSequence.reset()` 从起点静默接管；单独使用控制器时轨道为空。
+   * `replace` 模型清 track 0 后自己把 track 0 放回常驻动画（见上）。
    */
   const reset = () => {
     if (controllerDisposed) {
       return;
     }
+    /** 取消 overlay 淡入斜坡（并卸载 state.update 钩子），避免残留 */
+    stopOverlayFade(false);
     if (pendingTimer) {
       window.clearTimeout(pendingTimer);
       pendingTimer = 0;
@@ -824,12 +1271,17 @@ export const createTouchController = (
     attachedEntries.forEach((entry) => detach(entry));
     attachedEntries.clear();
     detach(prevActive);
-    if (queueTrack === null) {
+    if (isOverlay) {
       state.clearTrack(TOUCH_TRACK);
-    } else {
+    } else if (isReplace) {
+      state.clearTrack(REPLACE_TRACK);
+    } else if (queueTrack !== null) {
       state.clearTrack(queueTrack);
     }
     resetToSetupPose();
+    if (isReplace) {
+      restoreIdleAfterReplaceReset();
+    }
   };
 
   /**
@@ -841,6 +1293,8 @@ export const createTouchController = (
    * 旧监听会以为"自己的条目还活着"，把刚设好的新状态又抹掉。
    */
   const clearActive = () => {
+    /** 换动作/销毁时先停 overlay 淡入（旧 entry 即将 clearTrack 或不再当前） */
+    stopOverlayFade(false);
     const prev = activeEntry;
     activeEntry = null;
     activeSource = null;
@@ -858,11 +1312,14 @@ export const createTouchController = (
       return;
     }
     /**
-     * ★ 排队模式下**不能** `clearTrack(queueTrack)` —— 那条轨道上还有常驻序列，
-     * 一并清掉会让角色露回 setup pose。排队模式也不需要清：闸门保证同一时刻
-     * 只有一条在排队/在播，新动作只会**排在旧的后面**（"打断"自然退化为"接力"）。
+     * ★ 单轨道模式（`single` / `replace`）**不能** `clearTrack`：
+     * - `single`：track 0 上有常驻序列，清掉会让角色露回 setup pose；且新动作只是
+     *   排在旧的后面（"打断"退化为"接力"）。
+     * - `replace`：要让随后的 `setAnimation(0, …)` 以当前动画作为 `mixingFrom`
+     *   做 `mixIn` 交叉淡入；先 `clearTrack(0)` 会丢掉当前项、退化成硬切。
+     * 只有叠加模式清 track 2。
      */
-    if (queueTrack === null) {
+    if (isOverlay) {
       state.clearTrack(TOUCH_TRACK);
     }
   };
@@ -932,13 +1389,26 @@ export const createTouchController = (
      */
     resetToSetupPose();
 
-    // loop = false：播一次就停；delay = 0：立即开始（排队模式下 delay 会被
-    // `addAnimationWith` 改写成"上一条的剩余时长"，即等当前常驻动作播完再上）
-    const targetTrack = queueTrack === null ? TOUCH_TRACK : queueTrack;
-    const trackEntry =
-      queueTrack === null
-        ? state.addAnimation(TOUCH_TRACK, animationName, false, 0)
-        : state.addAnimation(queueTrack, animationName, false, 0);
+    /**
+     * 三种模型的开始方式（2026-12-27 追加 `replace`）：
+     * - `overlay`：`addAnimation(2, …)` —— 叠在 track 0 常驻之上；
+     * - `single`：`addAnimation(queueTrack, …)` —— 排在 track 0 当前项之后
+     *   （delay 会被 `addAnimationWith` 改写成"上一条的剩余时长"）；
+     * - `replace`：`setAnimation(0, …)` —— **立即替换** track 0 当前项；
+     *   `setCurrent` 会把旧 current 挂成 `mixingFrom`，随后显式写 `mixDuration = mixIn`
+     *   做交叉淡入（游戏 `SkeletonAnimation.AnimationState.SetAnimation` 等价路径）。
+     *   ⚠️ 因此 `replace` 路径**不能**像 overlay 那样先清轨（`clearActive` 已按模型分支）。
+     */
+    const targetTrack = isReplace
+      ? REPLACE_TRACK
+      : isOverlay
+      ? TOUCH_TRACK
+      : (queueTrack as number);
+    const trackEntry = isReplace
+      ? state.setAnimation(REPLACE_TRACK, animationName, false)
+      : isOverlay
+      ? state.addAnimation(TOUCH_TRACK, animationName, false, 0)
+      : state.addAnimation(queueTrack as number, animationName, false, 0);
     if (!trackEntry) {
       return false;
     }
@@ -960,20 +1430,31 @@ export const createTouchController = (
      * 0.25s 混出会淡向 setup pose 而不是 track 0 的 idle，收尾反而出现新跳变
      * （实测 Asuna_S9 `endJump` 6.69 → 80.44，Freesia_S5 13.87 → 106.9）。
      */
-    if (queueTrack === null) {
+    if (isOverlay) {
       trackEntry.mixBlend = threejsSpine.MixBlend.setup;
     }
     /**
-     * ★ 排队模式必须**显式**设 mixDuration。
+     * ★ mixDuration：显式写入规则（2026-12-27，TODO §1.8 #4）。
      *
-     * `AnimationState.ts:731` 只在 `last == null` 时才把它归 0，这里 last 非空
-     * （排在常驻动作后面）⇒ 取的是 `data.getMix()`；而本工程 `defaultMix` 恒为 0
-     * ⇒ 不显式给就还是硬切（实测：触摸起始帧跳变 17.0 → 设 0.25 后 2.3）。
+     * `mixIn` 已按 `config.spine.mixIn` > 骨架/状态 `defaultMix` > 旧版 0.25 解析
+     * （见 `resolveMixDuration` 与 `readSkeletonDefaultMix`）。
      *
-     * 叠加模式保持不设（=0），那是已验证过的原行为，见 `TOUCH_MIX_OUT` 注释。
+     * - **单轨道模式**（`single` / `replace`）：**总是**显式写。
+     *   `AnimationState.ts:731` 只在 `last == null` 时把它归 0，这里 last 非空
+     *   （`single` 排在常驻动作/序列后面；`replace` 的 `setAnimation` 把旧 current
+     *   挂成 `mixingFrom`）⇒ 取的是 `data.getMix()`；而本运行时
+     *   `AnimationStateData.defaultMix` 恒为 0（不读骨架）⇒ 不显式给就还是硬切
+     *   （实测：触摸起始帧跳变 17.0 → 设 0.25 后 2.3）。
+     * - **叠加模式**（`overlay`）：旧行为是保持不设（=0；track 2 先清轨，
+     *   `addAnimation` 建出的 entry 无 mixingFrom），已在 `TOUCH_MIX_OUT` 注释里验证过。
+     *   只有**显式配置**了 `spine.mixIn` 或骨架/状态带 `defaultMix` 时才显式写
+     *   （`overlayMixInExplicit`）⇒ 不写任何新字段时老工程逐位不变。
+     *   ⚠️ 叠加立即入场的 entry 无 `mixingFrom`，`mixDuration` 在 Spine 3.8 不起作用；
+     *   真正的进入淡入由 `startOverlayFade` 的 `alpha 0→1` 斜坡完成（P2-3）；这里写
+     *   `mixDuration` 同时服务 `pendingQueue` 接力项（它成为当前项时带 `mixingFrom`）。
      */
-    if (queueTrack !== null) {
-      trackEntry.mixDuration = TOUCH_MIX_IN;
+    if (!isOverlay || overlayMixInExplicit) {
+      trackEntry.mixDuration = mixIn;
     }
     activeEntry = trackEntry;
     activeSource = source;
@@ -1046,6 +1527,10 @@ export const createTouchController = (
       start: () => {
         /** 真正成为轨道当前项 ⇒ 到这里才算"开播"（排队项在此时才回调） */
         fireStarted();
+        /** overlay 立即入场且无 mixingFrom ⇒ 启动 alpha 淡入（排队/接力项带 mixingFrom 时跳过） */
+        if (isOverlay) {
+          startOverlayFade(trackEntry);
+        }
       },
       interrupt: () => undefined,
       end: () => {
@@ -1073,8 +1558,15 @@ export const createTouchController = (
       complete: () => {
         attachedEntries.delete(trackEntry);
         /**
+         * 淡入中途就播完（动作短于 mixIn）：先把 alpha 归 1 并卸载斜坡，
+         * 避免后续 mix-out 的 `from.alpha` 打折 / 留下钩子。
+         */
+        if (overlayFade && overlayFade.entry === trackEntry) {
+          stopOverlayFade(true);
+        }
+        /**
          * ★ 收尾/接力前必须把叠加轨道的 `MixBlend.setup` 复位回 `replace`
-         * （2026-12-24）。`setEmptyAnimation(2, TOUCH_MIX_OUT)` 的混出与
+         * （2026-12-24）。`setEmptyAnimation(2, mixOut)` 的混出与
          * pendingQueue 里"下一条接在前一条后面"都会走 `applyMixingFrom`，
          * 它取的是 `from.mixBlend`；保持 setup 会让混出淡向 setup pose 而非
          * track 0 的 idle（收尾跳变 6.69 → 80.44）。复位后与旧行为一致。
@@ -1087,14 +1579,20 @@ export const createTouchController = (
         activeSource = null;
         activePriority = 0;
         /**
-         * ★ `'queue'` 模式（叠加模式专用）：还有排队的 ⇒ **别混出**，直接接下一条。
+         * ★ `'queue'` 模式（`overlay` / `replace` 专用）：还有排队的 ⇒ **别交还/别混出**，
+         * 直接接下一条。
+         *
+         * - `single` 模型不走这里（它用 spine 自己的 track 队列，待播项不在 `pendingQueue`）。
+         * - `replace` 模型**不能**用 `addAnimation` 排到 track 0：`setAnimation` 会先
+         *   `disposeNext` 丢掉队列项，且动作完成后的 `onActionFinished → resumeIdle`
+         *   会覆盖它；因此与 overlay 共用本模块的 1 槽 `pendingQueue`，播完由本回调接力。
          *
          * 为什么走宏任务：此刻正处在 `AnimationState.update()` 的 complete 回调里，
-         * 再同步 `addAnimation` 会重入同一条 update。这与"序列 resume 要等一个宏任务"
-         * 是同一个理由（见 `trigger` 里的交接保护）。这 0 毫秒的间隔里画面停在上一条的
-         * 末帧，紧接着由新动作的 mix 淡入，看不见停顿。
+         * 再同步 `addAnimation`/`setAnimation` 会重入同一条 update。这与"序列 resume
+         * 要等一个宏任务"是同一个理由（见 `trigger` 里的交接保护）。这 0 毫秒的间隔里
+         * 画面停在上一条的末帧，紧接着由新动作的 mix 淡入，看不见停顿。
          */
-        if (queueTrack === null && pendingQueue.length) {
+        if ((isOverlay || isReplace) && pendingQueue.length) {
           const next = pendingQueue.shift() as PendingAction;
           pendingTimer = window.setTimeout(() => {
             pendingTimer = 0;
@@ -1104,20 +1602,22 @@ export const createTouchController = (
         }
 
         /**
-         * ★ 排队模式：把轨道**交还**给常驻序列 —— 这里绝不能 `clearTrack`，
-         * 那条轨道上还挂着序列，清掉会露出 setup pose。
-         * 序列收到回调后会走一个宏任务再 `setAnimation(0, 下一条)` 继续。
+         * ★ 单轨道模式（`single` / `replace`）：把轨道**交还**给常驻序列或常驻动画。
+         * 这里绝不能 `clearTrack`，那条轨道上还挂着常驻内容，清掉会露出 setup pose。
+         * 序列收到回调后会走一个宏任务再 `setAnimation(0, 下一条)` 继续；
+         * 无序列时由 `index.ts` 交给 `SpineAnimator.resumeIdle(mixOut)`（同样异步）。
          */
-        if (queueTrack !== null) {
+        if (!isOverlay) {
           if (onActionFinished) {
-            onActionFinished(TOUCH_MIX_OUT);
+            onActionFinished(mixOut);
           }
           return;
         }
 
         /**
-         * （叠加模式）收尾 = `setEmptyAnimation(2, TOUCH_MIX_OUT)`（★ 2026-09-28 由
-         * `clearTrack(2)` 改来，为了同时消灭"一帧突兀变化"与"嘴型/部件卡住"）。
+         * （叠加模式）收尾 = `setEmptyAnimation(2, mixOut)`（★ 2026-09-28 由
+         * `clearTrack(2)` 改来，为了同时消灭"一帧突兀变化"与"嘴型/部件卡住"；
+         * `mixOut` 缺省 = 旧版 `TOUCH_MIX_OUT` 0.25，可由 config/骨架覆盖）。
          *
          * ★ 旧注释担心 `setEmptyAnimation` 会留下长期不清的 `<empty>` —— **实测不成立**：
          *   `setEmptyAnimation(2, mix)` 走 `setAnimationWith(2, emptyAnimation, false)`
@@ -1133,18 +1633,19 @@ export const createTouchController = (
          *   ② 残留：clearTrack 后 chat 独占的 5 条通道停在 chat 末帧；`setEmptyAnimation`
          *      的 mix-out 会把它们混回 setup pose（未复位数 4 → 0）—— 修掉"嘴型卡住"。
          *
-         * ★ 兜底：这 0.25s 内用户又点击 ⇒ `clearActive()` 的 `clearTrack(2)` 会把
+         * ★ 兜底：这 `mixOut` 秒内用户又点击 ⇒ `clearActive()` 的 `clearTrack(2)` 会把
          *   残留的 empty/mixingFrom 链清干净，且 `playAction` 会先 `resetToSetupPose()`。
          */
-        state.setEmptyAnimation(TOUCH_TRACK, TOUCH_MIX_OUT);
+        state.setEmptyAnimation(TOUCH_TRACK, mixOut);
       },
       event: () => undefined,
     };
 
     /**
-     * ★ 无排队前驱的立即路径：`addAnimation` 在空轨上会直接 `setCurrent` 并
-     *   **同步 drain `start`** —— 那时我们的 listener 还没挂上，所以这里补发一次。
-     *   排到队尾的情况 `getCurrent` 仍是旧前驱 ⇒ 留给 `listener.start`。
+     * ★ 无排队前驱的立即路径：`addAnimation` 在空轨上 / `setAnimation` 替换当前项时
+     *   **同步 drain `start`** —— 那时我们的 listener 还没挂上，所以这里补发一次
+     *   （`overlay` / `replace` 都走这条；`single` 排到队尾时 `getCurrent` 仍是旧前驱
+     *   ⇒ 留给 `listener.start`）。
      *
      * ⚠️ `getCurrent` 缺失/返回空（回归里的极简 state 桩）⇒ 无从判断排队，
      *    按"立即路径"补发，保持旧调用方的同步可观测性。
@@ -1155,12 +1656,16 @@ export const createTouchController = (
         : null;
     if (!headAfterAdd || headAfterAdd === trackEntry) {
       fireStarted();
+      /** overlay 立即入场：无 mixingFrom 时启动 alpha 淡入（缺省 mixIn=0 时不装钩子） */
+      if (isOverlay) {
+        startOverlayFade(trackEntry);
+      }
     }
     return true;
   };
 
   /**
-   * 塞进待播槽（叠加模式的 `'queue'` 专用）。超出容量 ⇒ **丢掉最老的**，留最新那条。
+   * 塞进待播槽（`overlay` / `replace` 的 `'queue'` 专用）。超出容量 ⇒ **丢掉最老的**，留最新那条。
    *
    * ⚠️ **返回 false**（`trigger` 的契约是"这次有没有真的播起来"）—— 排进队里的这一下
    *   此刻并没有播；它会在当前这条 `complete` 时另起一次播放（那时才计 `firedCount`）。
@@ -1292,9 +1797,10 @@ export const createTouchController = (
     /**
      * ★ `'queue'` 的落点：判的是"播放模式"，不是"有没有 interrupting 权限"。
      *
-     * · **排队模式**（`queueTrack !== null`）：spine 自己的 track 队列就够了
+     * · **`single` 排队模式**（`queueTrack !== null`）：spine 自己的 track 队列就够了
      *   —— `addAnimation` 天然排在正在播的那条之后，不用我们中介。
-     * · **叠加模式**：track 2 上没有队列概念 ⇒ 塞进 `pendingQueue`，
+     * · **`overlay` / `replace`**：没有可复用的 track 队列（`replace` 的
+     *   `setAnimation` 还会 `disposeNext` 丢掉排队项）⇒ 塞进 `pendingQueue`，
      *   由当前这条的 `complete` 回调接着播（见那里的注释）。
      *
      * ⚠️ 两条路都是"这次不立刻播" ⇒ 返回 false（`playTouch` 据此不记 `lastPick`）。
@@ -1314,14 +1820,15 @@ export const createTouchController = (
      * 画面会莫名其妙地不回 idle —— 所以这里挡住。
      */
     /**
-     * ★ 排队模式下这条判据**不适用**（2026-09-27）。
+     * ★ 单轨道模式（`single` / `replace`）下这条判据**不适用**（2026-09-27）。
      *
      * 那时 track 0 上无论是什么（idle / 序列条目 / 我们自己排的问候或触摸）
-     * 都由本模块 + 序列共同掌管，"能不能再播一个"完全由上面的闸门决定。
+     * 都由本模块 + 序列（`single`）或本模块自己（`replace`）掌管，
+     * "能不能再播一个"完全由上面的闸门决定。
      * 若还留着这条：序列里没配 `greet` 时，问候一播（`greet` 不在 `idleNames` 里）
      * ⇒ 判据恒假 ⇒ **问候期间怎么点都没反应**。
      */
-    if (queueTrack === null && source === 'touch' && !isIdle()) {
+    if (isOverlay && source === 'touch' && !isIdle()) {
       skippedCount++;
       return false;
     }
@@ -1346,8 +1853,9 @@ export const createTouchController = (
      * 判据直接复用 `idleNames`：轨道上既有内容、偏偏不是常驻动画，
      * 又没有在册的动作 ⇒ 正处在交接窗口，挡住。
      */
-    if (queueTrack !== null && !activeEntry) {
-      const head = state.getCurrent(queueTrack);
+    if ((queueTrack !== null || isReplace) && !activeEntry) {
+      const handoffTrack = isReplace ? REPLACE_TRACK : (queueTrack as number);
+      const head = state.getCurrent(handoffTrack);
       const onTrack = head?.animation?.name ?? '';
       if (onTrack && idleNames.indexOf(onTrack) < 0) {
         skippedCount++;
@@ -1356,10 +1864,10 @@ export const createTouchController = (
     }
 
     /**
-     * ★ `'immediate'`：没有 a touch-only API 要调 —— 直接落到下面那行即可。
-     *
-     * 叠加模式下 `clearActive()` 已经先把 track 2 清了 ⇒ `addAnimation` 就是"立刻接手"；
-     * 排队模式下它是"排在序列之后"，与该模式改动前的行为一致（见 `playAction` 的注释）。
+     * ★ `'immediate'`：三种模型的落点都在 `playAction` 里按 `playbackModel` 分支：
+     *   - `overlay`：`clearActive()` 已先清 track 2 ⇒ `addAnimation` 立刻接手（旧行为）；
+     *   - `single`：`addAnimation(0, …)` 排在序列之后（旧行为，见 `playAction` 注释）；
+     *   - `replace`：`setAnimation(0, …)` 立即替换当前项 + `mixIn`（游戏等价路径）。
      */
     return playAction(animationName, source, entry, manual);
   };
@@ -1458,6 +1966,7 @@ export const createTouchController = (
        *   （那条轨道还挂着常驻序列，见 `clearActive` 的注释）。
        */
       controllerDisposed = true;
+      stopOverlayFade(false);
       document.removeEventListener('mousedown', onMouseDown, false);
       if (pendingTimer) {
         window.clearTimeout(pendingTimer);

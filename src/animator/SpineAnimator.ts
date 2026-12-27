@@ -19,9 +19,25 @@
 
 import * as THREE from 'three';
 import * as threejsSpine from 'threejs-spine-3.8-runtime-es6';
-import { ActionAnimation, SpineMeshConfig } from '@src/config.type';
+import {
+  ActionAnimation,
+  SpineConfig,
+  SpineMeshConfig,
+} from '@src/config.type';
 import { curosrMoveSlowDownFormula } from '@src/helper';
 import * as Scene from '@src/initScene';
+/**
+ * 混合时长解析与 `touch.ts` 共用同一份纯函数（优先级 config > 骨架 defaultMix >
+ * 旧版 0.25；Spine 3.8 的 SkeletonData 不带 defaultMix 的事实见该处注释）。
+ * ⚠️ 不在这里复制一份优先级逻辑 —— 否则"动作的淡入淡出"与"镜像骨架的淡入淡出"
+ * 会按两套口径漂移。
+ */
+import {
+  isValidMixDuration,
+  LEGACY_SPINE_MIX,
+  readSkeletonDefaultMix,
+  resolveMixDuration,
+} from '../touch';
 
 export class SpineAnimator {
   private skeletonMesh: threejsSpine.SkeletonMesh;
@@ -62,9 +78,18 @@ export class SpineAnimator {
    */
   private readonly pointerUnsubscribe: () => void;
 
+  /**
+   * 解析后的淡入 / 淡出时长（秒，2026-12-27，TODO §1.8 #4）。
+   * 优先级 `config.spine.mixIn/mixOut` > 骨架数据 `defaultMix` > 旧版 0.25。
+   * 目前用于 `mirrorCharacterAnimation` 与 `resumeIdle` 的 `TrackEntry.mixDuration`。
+   */
+  private readonly mixInDuration: number;
+  private readonly mixOutDuration: number;
+
   constructor(
     meshConfig: SpineMeshConfig,
-    spineAssetManager: threejsSpine.AssetManager
+    spineAssetManager: threejsSpine.AssetManager,
+    spineConfig?: SpineConfig
   ) {
     this.meshConfig = meshConfig;
     const geometry = new THREE.BoxGeometry(100, 100, 100);
@@ -180,6 +205,32 @@ export class SpineAnimator {
          */
         parameters.forceSinglePass = true;
       }
+    );
+
+    /**
+     * 混合时长解析（TODO §1.8 #4 / 审查 P2-4）：`config.spine.mixIn/mixOut` >
+     * 骨架/状态数据 `defaultMix` > 旧版 0.25。
+     *
+     * ⚠️ 与 `touch.ts` / `idleSequence.ts` **同一口径**：必须调用
+     * `readSkeletonDefaultMix(skeletonData, state.data)`（不能只看 `skeletonData.defaultMix`）：
+     * - Spine 3.8 的 `SkeletonData` 没有 `defaultMix`（`SkeletonJson` 也不读 `skeleton.mix`），
+     *   不写 config 时仍是 0.25（逐位不变）；游戏侧对应 `SkeletonDataAsset.defaultMix = 0.2`。
+     * - `state.data.defaultMix > 0` 也视为骨架/状态默认值（> 0 口径见 helper 注释）。
+     * 延后到 `SkeletonMesh` 构造之后，才能拿到 `this.skeletonMesh.state.data`。
+     */
+    const skeletonDefaultMix = readSkeletonDefaultMix(
+      skeletonData,
+      this.skeletonMesh.state?.data
+    );
+    this.mixInDuration = resolveMixDuration(
+      spineConfig?.mixIn,
+      skeletonDefaultMix,
+      LEGACY_SPINE_MIX
+    );
+    this.mixOutDuration = resolveMixDuration(
+      spineConfig?.mixOut,
+      skeletonDefaultMix,
+      LEGACY_SPINE_MIX
     );
 
     /**
@@ -361,7 +412,8 @@ export class SpineAnimator {
       this.mirroredAnimationName = name;
       const entry = state.setAnimation(0, name, false);
       if (entry) {
-        entry.mixDuration = 0.25;
+        /** 进入动作 = mixIn（缺省 0.25，与改动前一致） */
+        entry.mixDuration = this.mixInDuration;
       }
       return true;
     }
@@ -369,9 +421,52 @@ export class SpineAnimator {
       this.mirroredAnimationName = null;
       const entry = state.setAnimation(0, this.idleAnimationName, true);
       if (entry) {
-        entry.mixDuration = 0.25;
+        /** 回到常驻 = mixOut（缺省 0.25，与改动前一致） */
+        entry.mixDuration = this.mixOutDuration;
       }
     }
+    return true;
+  };
+
+  /**
+   * **带混合地回到常驻动画**（2026-12-27，TODO §1.8 #4）。
+   *
+   * 单轨道模型（`config.spine.trackModel: 'single'`）且**没有** `idleSequence` 时，
+   * 触摸/问候/待机动作播完由 `index.ts` 的 `onActionFinished` 调到本方法，把 track 0
+   * 交还给常驻动画（等效于序列模式的 `resume(mixSeconds)`）。
+   *
+   * 与 `setIdleAnimation` 的区别：那个只换 track 0 的动画名（动作族换名）且不设 mix；
+   * 这里是动作 → 常驻的收尾，显式把 `mixDuration` 设成 `mixSeconds`（缺省 = 解析后的
+   * `mixOut`：`config.spine.mixOut` > 骨架 defaultMix > 0.25）。
+   *
+   * ⚠️ 调用方应在 `complete` 回调之外（宏任务）调用，避免在 `AnimationState.update()`
+   * 里重入改轨道（`idleSequence.resume()` 同样是 setTimeout(0)）。
+   * ⚠️ 未知动画名会让 `setAnimation` throw，所以先 `findAnimation` 守卫（同 setIdleAnimation）。
+   *
+   * @returns 是否真的切回（`false` = 已销毁 / 找不到常驻动画）
+   */
+  public resumeIdle = (mixSeconds?: number): boolean => {
+    if (this.disposed) {
+      return false;
+    }
+    const state = this.skeletonMesh?.state;
+    const data = state?.data?.skeletonData;
+    if (!state || !data) {
+      return false;
+    }
+    if (
+      typeof data.findAnimation === 'function' &&
+      !data.findAnimation(this.idleAnimationName)
+    ) {
+      return false;
+    }
+    const entry = state.setAnimation(0, this.idleAnimationName, true);
+    if (entry) {
+      entry.mixDuration = isValidMixDuration(mixSeconds)
+        ? mixSeconds
+        : this.mixOutDuration;
+    }
+    this.mirroredAnimationName = null;
     return true;
   };
 

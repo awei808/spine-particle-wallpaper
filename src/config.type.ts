@@ -280,6 +280,14 @@ export type Configs = {
    */
   idleSequence?: IdleSequenceConfig;
   /**
+   * Spine 动画的**轨道模型与混合（淡入淡出）时长**（2026-12-27，TODO §1.8 #4）。
+   *
+   * 缺省整块不写 = 旧行为：轨道 `'overlay'`（track 0 常驻 idle + track 2 动作叠加）、
+   * 叠加模式缺省不淡入（`mixIn` 不生效）、混出 `0.25s`；单轨道缺省 `mixIn/mixOut=0.25s`。
+   * 字段语义、优先级与游戏对齐证据见 `SpineConfig`。
+   */
+  spine?: SpineConfig;
+  /**
    * 探针（诊断 HUD）配置。缺省 = 启用 + 显示。
    *
    * 发布正式壁纸时设 `{ "enabled": false }` 即可隐藏诊断层，**无需重新构建**；
@@ -648,6 +656,67 @@ export type TouchConfig = {
    * ⚠️ 未配 / 空数组 ⇒ 触摸交互整体禁用（`index.ts` 会 warn）。
    */
   zones?: TouchZoneConfig[];
+};
+
+/**
+ * Spine 动作的轨道模型（`config.spine.trackModel`，2026-12-27，TODO §1.8 #4）。
+ *
+ * - `'overlay'`（**缺省 = 现状**）：track 0 常驻 idle，动作叠加在 track 2；
+ * - `'single'`：动作用 `addAnimation(0, …)` 排在 track 0 队尾（旧“排队模式”，
+ *   等当前常驻内容/序列这一条播完才登场）；
+ * - `'replace'`：动作用 `setAnimation(0, action, false)` **立即替换** track 0 当前项，
+ *   并以 `mixIn` 从旧动画混合进来（与游戏 `SkeletonAnimation.AnimationState.SetAnimation`
+ *   等价的单轨道模型；旧动作不在新动作里的 timeline 在 mix 期间淡向 setup pose）。
+ *   播放中被再次触发（`touchFeedbackMode` 允许时）就是再次替换并带 `mixIn`；
+ *   `queue` 模式在 `replace` 下走控制器自己的 1 槽待播（`pendingQueue`，不靠 track 0 队列）。
+ *
+ * ⚠️ `idleSequence` 有效接管 track 0 时**强制 `'single'`**（旧行为；`overlay` 会让 track 2
+ * 的 ColorTimeline 压掉序列设好的 slot 透明度；`replace` 会与序列自己的 `complete`/
+ * `resume` 及“让位”机制打架，故一并回退并 warn）。配置层只有 `trackModel` 一个入口；
+ * `touch.ts` 的 `queueTrack` 是 index 由它派生出的底层轨道号。
+ */
+export type SpineTrackModel = 'overlay' | 'single' | 'replace';
+
+/**
+ * Spine 轨道与混合时长配置（`config.json` 顶层 `spine`，2026-12-27，TODO §1.8 #4）。
+ *
+ * ## 字段与缺省
+ *
+ * - `trackModel`：见 `SpineTrackModel`。缺省 `'overlay'`（**逐位等于旧行为**）。
+ * - `mixIn` / `mixOut`：淡入 / 淡出（收尾/交还）时长，单位**秒**，`0` = 硬切。
+ *   两者各自独立解析，优先级：
+ *   1. **本节显式数值**（合法：有限且 `>= 0`；非法值忽略并 warn）
+ *   2. **骨架数据 `defaultMix`**（`SkeletonData.defaultMix`；Spine 3.8 官方运行时的
+ *      `SkeletonData` **没有**这个字段、`SkeletonJson` 也不读 `skeleton.mix`，所以真实
+ *      `.skel/.json` 通常落到第 3 档。游戏侧的骨架默认混合是 Unity
+ *      `SkeletonDataAsset.defaultMix = 0.2`，若要把那份值带进引擎，写进本节显式值即可）
+ *   3. **旧版缺省 `0.25`**（`LEGACY_SPINE_MIX`，保证不写本块的老工程行为不变）
+ *
+ * ## 各轨道模型下怎么使用
+ *
+ * | 值 | 叠加模式（缺省） | 单轨道排队（`single`） | 单轨道立即替换（`replace`） |
+ * |---|---|---|---|
+ * | `mixOut` | `setEmptyAnimation(2, mixOut)` | 交给 `idleSequence.resume(mixOut)`（或 `SpineAnimator.resumeIdle(mixOut)`），由接收方显式写到下一 `TrackEntry.mixDuration` | 同 `single`（交还常驻/序列，写到下一 `TrackEntry.mixDuration`） |
+ * | `mixIn` | 仅当**显式配置**（`> 0`）或骨架/状态带 `defaultMix > 0` 时：写 `mixDuration`，并用 `TrackEntry.alpha` 0→1 斜坡淡入（淡入期间 `mixBlend = first`、结束恢复 `setup`，按 `state.update(delta)` 推进，WE 暂停时同步冻结）；未配置 / `mixIn = 0` ⇒ 旧行为不变（不装钩子、`alpha=1`、`mixDuration=0`） | 总是显式写到动作 `TrackEntry.mixDuration`（旧版即 0.25） | 总是显式写到替换后的新 `TrackEntry.mixDuration`（`setAnimation` + `mixIn`） |
+ *
+ * `idleSequence` 条目间切换：仅当 `spine.mixIn` 显式配置或骨架带 `defaultMix` 时使用
+ * 该 mix；缺省仍硬切（0，逐位不变）。
+ *
+ * `mixIn`/`mixOut` 也用于 `syncWithCharacter` 骨架的镜像切换（进入动作 = `mixIn`，
+ * 回常驻 = `mixOut`）。仅走 `config.json` + 重载（不新增面板开关）。
+ */
+export type SpineConfig = {
+  trackModel?: SpineTrackModel;
+  /**
+   * 淡入时长（秒，>= 0；0 = 硬切）。
+   *
+   * 缺省来源：骨架/状态 `defaultMix > 0`（`readSkeletonDefaultMix`）→ 旧版 `0.25`；
+   * 叠加模式仅在显式配置或骨架/状态 `defaultMix > 0` 时启用淡入（见上表），
+   * 未配置且骨架无默认值时保持旧行为（不淡入）。
+   */
+  mixIn?: number;
+  /** 淡出/交还时长（秒，>= 0；0 = 硬切）。缺省：骨架 defaultMix → 0.25 */
+  mixOut?: number;
 };
 
 /**

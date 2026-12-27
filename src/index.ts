@@ -37,7 +37,12 @@ import {
   applyProbeConfig,
   PROBE_OPTS,
 } from './probe';
-import { createTouchController, TouchController } from './touch';
+import {
+  createTouchController,
+  isValidMixDuration,
+  resolveTrackModel,
+  TouchController,
+} from './touch';
 import { poolOfKind as poolEntriesOfKind } from './eventPool';
 import { createTouchZoneOverlay, TouchZoneOverlay } from './touchZoneOverlay';
 import { normalizeZones, DesignFit, TouchZone } from './touchZones';
@@ -620,6 +625,23 @@ const main = async () => {
    * 缺 `zones` 或 zones 为空 ⇒ 视为未配置，禁用触摸并 console.warn（不再有代码内兜底矩形）。
    */
   const touchCfg = configs.touch;
+  /**
+   * Spine 轨道/混合配置（`config.spine`，2026-12-27，TODO §1.8 #4）。
+   * 缺省整块不写 ⇒ 轨道 `'overlay'`、mix 0.25（逐位等于旧行为）。
+   * `mixIn`/`mixOut` 的非数值/负数/NaN 在这里 warn 一次（解析处按未写处理）；
+   * `trackModel` 的合法性/与 idleSequence 的冲突在角色骨架装配处 warn（需先有序列）。
+   */
+  const spineCfg = configs.spine;
+  (['mixIn', 'mixOut'] as const).forEach((key) => {
+    const v = spineCfg?.[key];
+    if (v !== undefined && !isValidMixDuration(v)) {
+      console.warn(
+        '[spine] config.spine.%s=%s 无效（需 >= 0 的有限秒数）⇒ 忽略',
+        key,
+        String(v)
+      );
+    }
+  });
   const touchEnabled = touchCfg?.enabled !== false;
   const touchShowZones = touchCfg?.showZones === true;
   /**
@@ -2308,7 +2330,8 @@ const main = async () => {
           case 'spine': {
             const spineAnimator = new SpineAnimator(
               meshConfig,
-              spineAssetManager
+              spineAssetManager,
+              spineCfg
             );
             spineAnimators.push(spineAnimator);
             // 探针：登记骨架里真实存在的动画名（读运行时数据，不重复解析 .skel）
@@ -2587,9 +2610,42 @@ const main = async () => {
                       phasedDialogues.some((d) => eventKeyOf(d) === key)
                     );
                   },
+                  /**
+                   * 序列条目间切换的 mix 来源（`spine.mixIn`，2026-12-27 追加）：
+                   * 仅当显式配置或骨架带 `defaultMix` 时启用；缺省仍硬切 0。
+                   */
+                  mixIn: spineCfg?.mixIn,
                   onItem: (entry, animation) => showDialogue(entry, animation),
                 }
               );
+
+              /**
+               * ★ 轨道模型（`config.spine.trackModel`，2026-12-27，TODO §1.8 #4）。
+               *
+               * 纯函数 `resolveTrackModel` 负责全部规则（见 touch.ts）：
+               *   - 未写 / 非法 ⇒ `'overlay'`（现状）；
+               *   - `'overlay' | 'single' | 'replace'` 合法显式值生效；
+               *   - `idleSequence` 有效接管 track 0 ⇒ 强制 `'single'`（现状；叠加会让
+               *     track 2 的 ColorTimeline 压掉序列的 slot 透明度；`replace` 会与序列的
+               *     `complete`/`resume`/让位机制冲突）；冲突时 warn。
+               * 配置层只有 `trackModel` 这一入口；`queueTrack` 仍给 `'single'` 传轨道号。
+               */
+              const trackModel = resolveTrackModel(
+                spineCfg?.trackModel,
+                !!idleSequence
+              );
+              if (trackModel.invalid) {
+                console.warn(
+                  '[spine] config.spine.trackModel=%s 无效（可选 "overlay" | "single" | "replace"）⇒ 按缺省处理',
+                  String(spineCfg?.trackModel)
+                );
+              }
+              if (trackModel.overriddenBySequence) {
+                console.warn(
+                  '[spine] config.spine.trackModel=%s 与 idleSequence 冲突：常驻序列接管 track 0 时必须单轨道排队 ⇒ 按 "single" 运行',
+                  String(spineCfg?.trackModel)
+                );
+              }
 
               if (touchActive) {
                 if (touchShowZones && !zoneOverlay) {
@@ -2620,22 +2676,42 @@ const main = async () => {
                     idleAnimationName: idleName,
                     extraIdleAnimations: idleSequence?.animationNames() ?? [],
                     /**
-                     * ★ 序列接管 track 0 时，触摸改成「排队到 track 0 顺序播放」。
-                     *
-                     * 叠加（原行为）会让 track 2 的 ColorTimeline 压掉序列设好的
-                     * slot 透明度 ⇒ 正被序列显示着的部件透明消失。
-                     * 未启用序列时传 `undefined` ⇒ 触摸继续叠加在 track 2，行为不变。
+                     * ★ 轨道模型（`'overlay' | 'single' | 'replace'`，2026-12-27）。
+                     * `touch.ts` 以 `trackModel` 为准；`queueTrack` 仅保留给 `'single'`
+                     * 的旧路径（`'replace'` 固定 track 0，`'overlay'` 忽略它）。
                      */
-                    queueTrack: idleSequence ? IDLE_TRACK : undefined,
+                    trackModel: trackModel.model,
+                    queueTrack:
+                      trackModel.model === 'single' ? IDLE_TRACK : undefined,
+                    /**
+                     * mix 时长（`config.spine.mixIn/mixOut`；缺省由骨架 defaultMix →
+                     * 旧版 0.25 兜底，解析在 touch.ts 内完成）。
+                     */
+                    mixIn: spineCfg?.mixIn,
+                    mixOut: spineCfg?.mixOut,
                     /**
                      * ★ 正在播动作时点击该怎么处理（`config.subtitle.touchFeedbackMode`，
                      *   缺省 `'legacy'`，与 touch.ts/settingsStore 一致）。三档语义见该类型的注释，
                      *   用户在「设置 → 事件触发」页可随时改。
                      */
                     touchFeedbackMode: subtitleCfg?.touchFeedbackMode,
-                    /** 触摸播完 ⇒ 把 track 0 交还序列，从下一条继续 */
-                    onActionFinished: (mixSeconds) =>
-                      idleSequence?.resume(mixSeconds),
+                    /**
+                     * 触摸播完 ⇒ 把 track 0 交还：
+                     *   - 有常驻序列 ⇒ 交还序列，从下一条继续（旧行为；覆盖 `single`）；
+                     *   - 单轨道模型（`single` / `replace`）但无序列 ⇒ 异步切回常驻动画
+                     *     （`resumeIdle` 显式写 mixOut；走宏任务避免在 `complete` 回调里
+                     *     同步改 track 0）。
+                     * 叠加模式不会调到本回调（由 `setEmptyAnimation(2, mixOut)` 收尾）。
+                     */
+                    onActionFinished: (mixSeconds) => {
+                      if (idleSequence) {
+                        idleSequence.resume(mixSeconds);
+                      } else if (trackModel.model !== 'overlay') {
+                        window.setTimeout(() => {
+                          spineAnimator.resumeIdle(mixSeconds);
+                        }, 0);
+                      }
+                    },
                     touchAnimations: touchNames,
                     zones: touchZones,
                     /**
