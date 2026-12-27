@@ -169,6 +169,13 @@ Pipeline-generated projects (`tools/asset_pipeline`) default to writing
 omitting the key) still default to `"perspective"` (pipeline projects can opt back out with an
 explicit profile `config.projection: "perspective"`).
 
+Note: the pipeline's particle world-unit baseline (UI form path) is **37.5 design px per world
+unit** for `scalingMode=Local` `localScale` / `gravityUnitScale` (from `base.apk`
+`level0/UICamera` orthographic size 10 + `mainui.prefab` CanvasScaler 750; `0.0266667` world
+units per prefab unit). The MainCity `Main Camera` scene path (`0.1 / 10`) is scene-world metadata
+only, and the legacy 30 is disproved (kept only for old cached `scene.json`). This is independent
+of the engine's projection constant `s` above; see `docs/design/PLAN_基础设定与游戏对齐_2026-12-27.md` §4.
+
 Takes effect after editing `config.json` and reloading (there is no settings-panel switch).
 Fields and math: `docs/design/PLAN_基础设定与游戏对齐_2026-12-27.md`.
 

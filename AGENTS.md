@@ -444,6 +444,15 @@ Other config knobs (meshes, layers, `minAspect` / `maxAspect`, `dpr: "auto"`, pa
    mode or recompute a z-dependent `s(z)` (use `visibleRectAtZ` / the ortho camera frustum), and
    every `prefab unit → world unit` conversion must go through `resolveParticleUnitScale` (never
    `meshConfig.unitScale` directly).
+7. **Game world-unit baseline is the UI form path (37.5), not the scene path.** `gameFraming.unit_scale`
+   derives `design_px_per_world_unit = reference_resolution.y / (2 × ui_camera.orthographic_size)
+   = 750 / (2 × 10) = 37.5` (`world_units_per_prefab_unit = 0.0266667`) from `base.apk`
+   `assets/bin/Data/data.unity3d` `level0/UICamera` + `mainui.prefab` CanvasScaler; Local particle
+   `localScale = own × 37.5` (the old own>5 UI-px branch is gone, warning only) and
+   `gravityUnitScale = 37.5` (never multiplied by own/parent scale). The MainCity `Main Camera`
+   (ortho 37.5) + `Weather` path is scene-world metadata only (`scene_world_* = 0.1 / 10`); legacy
+   30 is disproved and kept only for old `scene.json` files. Missing APK falls back to
+   `builtin_fallback` 37.5 (`UI_CAMERA_ORTHOGRAPHIC_SIZE_FALLBACK = 10.0`) with a warning.
 
 ## Wallpaper Engine web-wallpaper constraints (easy to forget)
 

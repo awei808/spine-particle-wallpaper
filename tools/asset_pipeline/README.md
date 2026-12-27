@@ -54,7 +54,7 @@ tools/asset_pipeline/
     # ab_reader / bundle_store / asset_refs / prefab_walk / material / particle / game_framing
     # 已迁入独立子模块 packages/spine-particle-runtime/spine_particle_decoder/
     # （通过 tools/asset_pipeline/__init__.py 注入 sys.path；errors.py 为兼容 re-export）
-    # game_framing.py：读 ui.ab 的 mainui.prefab + maincity.ab 全部 SerializedFile 的游戏基线（2026-12-27）
+    # game_framing.py：读 base.apk level0/UICamera + ui.ab 的 mainui.prefab + maincity.ab 全部 SerializedFile 的游戏基线（2026-12-27）
   adapters/
     jsonc.py                   # JSONC 解析（供 overrides/事件参考）
     events_builder.py          # controlId → actions → CV/Sound/I18N → events.jsonc；custom 事件合并；P2 婚皮/动作族/phaseAnimations/标签覆盖
@@ -78,7 +78,7 @@ tools/asset_pipeline/
     test_extracted.py          # 解包缓存：指纹/失效校验 + 无 store 的缓存组装
     test_profiles_candidates.py # 候选 profile 优先级/存储隔离/幂等/指纹/自适应按宽 config/shell 校验/批量 override 隔离/显式婚皮动画
     test_frame_thumbnail.py    # 最大画幅几何/缩略图生成与配置/CanvasScaler gameFraming/validator 缩略图检查
-    test_game_framing.py       # 游戏基线：mainui.prefab CanvasScaler + 多 SerializedFile 场景相机/跨文件对象查找/推导单位/自洽/回退（2026-12-27）
+    test_game_framing.py       # 游戏基线：base.apk level0/UICamera + mainui.prefab CanvasScaler + 多 SerializedFile 场景元数据/跨文件对象查找/推导 37.5/自洽/回退（2026-12-27）
     test_spine_mix.py          # Spine SDA defaultMix / scene spineMix / config.spine 写入与显式保留（2026-12-27）
     test_spine_defaults.py     # 生成配置默认 spine.trackModel=replace / touchFeedbackMode=game、显式覆盖、旧缓存、校验器/golden（2026-12-27）
     smoke_real_sources.py      # P0 真实资源只读 smoke
@@ -164,9 +164,10 @@ work/extracted/<slug>/
   exact=false；参考分辨率是否等于设计画布，参考分辨率不一致会告警），并带入 `project_manifest.json`；
   旧缓存缺 `gameFraming` 时 projector 写 `available:false/source:pre_extracted_scene` 并告警。
   当前皮肤 prefab 树里没有 `CanvasScaler` 时如实记录 `available:false`（不编造）；该元数据供需要
-  游戏一致/手机 20:9 的 profile 校准核对，桌面默认仍按宽。2026-12-27 起优先读 `ui.ab` +
-  `maincity.ab` 的真实游戏基线并写成 `source:"game_mainui_prefab"`，皮肤 prefab 的 CanvasScaler
-  降为回退来源（见下节「游戏基线（gameFraming）来源与世界单位」）。
+  游戏一致/手机 20:9 的 profile 校准核对，桌面默认仍按宽。2026-12-27 起优先读 `base.apk`
+  `level0/UICamera` + `ui.ab` 的 `mainui.prefab`（`maincity.ab` 作场景世界路径元数据）并写成
+  `source:"game_mainui_prefab"`，皮肤 prefab 的 CanvasScaler 降为回退来源（见下节
+  「游戏基线（gameFraming）来源与世界单位」）。
 - **婚皮显式动画**：`CfgSoulSpineActionTable` 行的 `MarryActionState`（catalog 的 `marry_animation`）
   是誓约后动画的权威来源（如 Colcher_S3 的 `touch1 -> touch_marry`）；`apply_phase_animations`
   优先使用骨架中存在的显式名，缺失时才回退旧的后缀/相似 `_marry` 名启发式；后缀已解析为同名时
@@ -499,64 +500,91 @@ S9 产物：`build/wallpapers/Asuna_S9/`（含 `assets/`、`project_manifest.jso
 
 ## 游戏基线（gameFraming）来源与世界单位（2026-12-27）
 
-- **来源**（只读资源根下的相对路径）：
+> **2026-12-27 逆向复查更正**：粒子世界单位真值是 **UI form 路径 37.5 设计 px / 世界单位**，
+> 不是此前推导的场景世界路径 10，也不是旧默认 30。证据与可复用脚本在 gitignored 的
+> `work/_re_unitscale/`；完整推导与 schema 见
+> `docs/design/PLAN_基础设定与游戏对齐_2026-12-27.md` §4。
+
+- **来源**（只读；无本机绝对路径）：
+  - `base.apk` → `assets/bin/Data/data.unity3d`（遍历 UnityFS 内全部 SerializedFile 找
+    `level0`）→ GameObject `UICamera`：Camera `orthographic=true`、`orthographic_size=10.0`、
+    `near=0.3`、`far=200`、`culling_mask=32`。**UI form 路径的权威来源**；解析优先级 CLI
+    `--game-apk` > env `SOULTIDE_GAME_APK` / `WK_GAME_APK` > profile
+    `calibration.gameBaseline.apk` > 资源根候选 `<root>/../base.apk`、`<root>/base.apk`。
   - `03_prefabs/ui.ab` → `assets/03_prefabs/ui/mainui.prefab`：根 `MainUI` Canvas
-    （`m_RenderMode=1` ScreenSpaceCamera、`m_PlaneDistance=100`、`m_Camera=null` 运行时绑定）；
-    CanvasScaler 1334×750 / match height 1.0 / `m_ReferencePixelsPerUnit=100`；
-    `SoulSpineCell/SpineRoot`、`SoulSpineCell/Point_Root` 的 `localScale=0.1`。
-  - `01_scenes/maincity.ab` **全部 SerializedFile**（`BundleEnv.iter_serialized_files()`；旧实现只看第一个
-    SerializedFile 看不到相机）：`BuildPlayer-MainCity` 的 `Main Camera`（正交、orthographic size 37.5、
-    near 0.3、far 100、`localPosition.x=-9`）与 `Weather` WorldSpace Canvas（render mode 2、
-    sizeDelta 2780×750、localScale 0.1、z=50）。
-  - 基线可用时 `gameFraming.available=true`、`source="game_mainui_prefab"`；否则回退到皮肤 prefab 的
-    CanvasScaler（`prefab_canvas_scaler`）或 `available=false`（旧行为）。`scene_camera.x=-9` 目前仅记录为
-    元数据，未做取景修正。
-- **推导与自洽**：`world_units_per_prefab_unit = 2 * orthographic_size / reference_resolution.y`（= 0.1）；
-  `design_px_per_world_unit = 1 / world_units_per_prefab_unit`（= 10.0）。`self_check` 对照
-  `SpineRoot` / `Point_Root` localScale（0.1，相对误差约 1.5e-8 ≤ 1e-3）与 `Weather` Canvas 高
-  （750×0.1 = 75 = 2×37.5）。
-- **`gameFraming` 新字段**（旧字段全保留）：`canvas`、`scene_camera`、`world_canvas`、`spine_root`、
-  `point_root`、`serialized_files`、`world_units_per_prefab_unit`（+ camelCase `worldUnitsPerPrefabUnit`）、
-  `design_px_per_world_unit`（+ `designPxPerWorldUnit`）、`sources`、`unit_scale`（`source` /
-  `baseline_source` / `baseline_available` / `formula` / `world_units_per_prefab_unit` /
-  `derived_design_px_per_world_unit` / `design_px_per_world_unit` / `legacy_design_px_per_world_unit: 30.0` /
-  `profile_override` / `profile_override_value` / `local_scale_ui_px_hint: 5.0` / `self_check`）。
-  `BundleEnv` 遍历全部 SerializedFile（`iter_serialized_files()` / `sfs` / 合并容器表；`sf` / `objects` /
-  `name` 仍指第一个以兼容）；`obj(pid)` 与 `iter_objects()` 跨全部 SerializedFile 查找合并表
-  `all_objects`（pid 冲突时第一个文件优先；单 SerializedFile 大包直接复用第一个 `objects`，不额外拷贝），
-  `find_container_by_go_name` 改用 `obj()`；`record_touch()` 供缓存命中时登记源文件指纹。
+    （`m_RenderMode=1` ScreenSpaceCamera、`m_PlaneDistance=100`、`m_Camera=null` 运行时绑定 UI
+    相机）；CanvasScaler 1334×750 / match height 1.0 / `m_ReferencePixelsPerUnit=100`；
+    `SoulSpineCell/SpineRoot`、`Point_Root` 的 `localScale=0.1` 仅元数据（运行时被
+    `Point_Root/Spine_Scale` 覆写，Local 粒子忽略父级）。
+  - `01_scenes/maincity.ab` 全部 SerializedFile 的 `Main Camera`（ortho 37.5、near 0.3、far 100、
+    x=-9，cullingMask 排除 UI 层）与 `Weather` WorldSpace Canvas（2780×750、scale 0.1、z=50）：
+    **仅场景世界路径元数据** `scene_world_units_per_prefab_unit=0.1` /
+    `scene_world_design_px_per_world_unit=10`，不用于粒子换算。
+  - `gameFraming.available` 只表示 `mainui.prefab` CanvasScaler 可读（`source="game_mainui_prefab"`）；
+    不可读时为 false 并回退皮肤 prefab CanvasScaler / 不可用。
+- **推导与自洽**：
+  - `ui_design_px_per_world_unit = reference_resolution.y / (2 × ui_camera.orthographic_size)`
+    = `750 / (2 × 10)` = **37.5**；`world_units_per_prefab_unit` = `2 × 10 / 750` =
+    **0.0266667**（含 camelCase 别名）。前提是 UICamera 正交且 UI form Canvas `renderMode=1`
+    （ScreenSpaceCamera）。
+  - `self_check` **只校验 UI form**：Canvas `renderMode=1`、`planeDistance=100`、
+    `canvas_scale = 2 × orthoSize / refH` 与 `world_units_per_prefab_unit` 一致。
+    `SpineRoot` / `Point_Root` / `Weather` 仅记录元数据，不参与判定。
+  - **APK 不可用 / UICamera 非正交 / UI form 非 ScreenSpaceCamera**：使用文档化内置常数
+    `UI_CAMERA_ORTHOGRAPHIC_SIZE_FALLBACK = 10.0`（2026-12-27 自 `base.apk` `level0` 实测）与
+    参考高回退 750.0 ⇒ 37.5，provenance `builtin_fallback` 并写 warning；**绝不回退到 30**。
+  - **旧默认 30 已证伪**（4255 + 12065 prefab 与 12 场景均无 1/30 画布/相机）：仅旧 `scene.json`
+    缓存兼容保留 `legacy_default` 30。
+- **`gameFraming` 新字段 / 语义变更**（旧字段全保留）：`canvas`、`ui_camera`、`scene_camera`、
+  `world_canvas`、`spine_root`、`point_root`、`serialized_files`、`sources`（新增 `apk`）、
+  `scene_world_units_per_prefab_unit`、`scene_world_design_px_per_world_unit`、`unit_scale`
+  （`source` / `baseline_source` / `baseline_available` / `formula` /
+  `world_units_per_prefab_unit` / `ui_camera_source` / `ui_camera_orthographic_size` /
+  `scene_world_*` / `derived_design_px_per_world_unit` / `design_px_per_world_unit` /
+  `legacy_design_px_per_world_unit: 30.0` / `profile_override` / `profile_override_value` /
+  `local_scale_ui_px_hint: 5.0` / `self_check`）。`world_units_per_prefab_unit`（+camelCase）与
+  `design_px_per_world_unit`（+camelCase）**语义变更为 UI form 值 `0.0266667` / `37.5`**。
+  `BundleEnv` 遍历全部 SerializedFile（`iter_serialized_files()` / `sfs` / 合并容器表；`sf` /
+  `objects` / `name` 仍指第一个以兼容）；`obj(pid)` / `iter_objects()` 用合并表 `all_objects`
+  （pid 冲突第一个文件优先），`find_container_by_go_name` 改用 `obj()`。
 - **粒子单位规则**（config 粒子 schema 未新增字段）：
   - `scalingMode=0`（Hierarchy）：沿用 prefab walker 的 `wsx` 不变；
-  - `scalingMode=1`（Local）：`localScale = own × design_px_per_world_unit`（旧 30 → 推导 10）；
-    `own > localScaleUiPxHint`（5.0）仍走 legacy UI-px 分支（全皮肤仅 Benten_S4 `cahihonghuan`，
-    own scale 59.3；其余 Local 节点 0.86..1.5625）；
-  - `gravityUnitScale`（设计 px / Unity 世界单位）：仅在有重力（`|gravityModifier| > 1e-9` 或存在
-    `gravityModifierCurve`）时输出，`round(design_px_per_world_unit, 6)`（旧 30 → 推导 10）；零重力不输出；
+  - `scalingMode=1`（Local）：`localScale = own × design_px_per_world_unit`（**37.5**）；原
+    `own > 5 当作 UI px` 的特判分支已删除，`own > localScaleUiPxHint`（5.0）只发 warning；
+    Benten_S4 `cahihonghuan` own `59.2988` 世界单位 ⇒ `2223.7` 设计 px；
+  - `gravityUnitScale`（设计 px / Unity 世界单位）：仅在有重力（`|gravityModifier| > 1e-9` 或
+    存在 `gravityModifierCurve`）时输出 `round(design_px_per_world_unit, 6)`（**37.5**），且
+    **不乘**节点 own / 父级缩放；零重力不输出；
+  - S6 `SubEmitter0/1` 的 `gravityModifier` 为 mode=3 TwoConstants：`SubEmitter0 ∈ [1,3]`、
+    `SubEmitter1 ∈ {0,2}`；解码保留 `gravityModifierCurve{mode:3,a,b}`，标量 `gravityModifier`
+    （2.0 / 1.0）仅为均值参考；运行时逐粒子出生抽取常数、终生不变（`_regress/122` 已钉住）；
   - `unitScale`（每 mesh 的 `s(z)`）管线未改；正交模式由引擎运行期用投影桥常数 `s` 取代。
   - 粒子 `model.meta` 写 `design_px_per_world_unit` 与 `scale_source`（写到 config.json 前剔除）。
-- **优先级与 provenance**：显式 profile / calibration `uiCanvasInverseScale` > 游戏基线推导值 >
-  legacy `30.0`；`unit_scale.source` 与 `meta.scale_source` 三态：
-  `derived_from_scene_camera` / `profile_override` / `legacy_default`。profile 显式值与推导值相差
-  > 1e-6 时告警
-  `profile override uiCanvasInverseScale=30 overrides game-derived design_px_per_world_unit=10`
-  （`Colcher_S2` 显式固定 30.0，保持旧 Local 粒子尺寸）。
-- **来源覆盖**：CLI `--game-ui-bundle` / `--game-ui-prefab` / `--game-scene-bundle` /
-  `--game-scene-camera` / `--game-world-canvas`（`extract` / `unpack` / `batch`；`unpack` / `batch` 会转传给
-  内部 `extract`）；环境变量 `SOULTIDE_GAME_*`（主）与 `WK_GAME_*`（别名）：`UI_BUNDLE` /
-  `UI_PREFAB` / `SCENE_BUNDLE` / `SCENE_CAMERA` / `WORLD_CANVAS` / `SPINE_ROOT_NODE` / `POINT_ROOT_NODE`；
-  profile `calibration.gameBaseline`（或顶层 `gameBaseline`）同名键（`ui_bundle` / `ui_prefab` /
-  `scene_bundle` / `scene_camera` / `world_canvas` / `spine_root_node_path` / `point_root_node_path`）。
-  优先级 CLI > env > profile > 默认，均为资源根相对路径 / 名称。
-- **缓存**：`work/asset-cache/game_framing.json`（schema 1），按解析后的 sources 与 `ui.ab` / `maincity.ab`
-  的 `size + mtime_ns` 失效；命中缓存时也 `record_touch` 依赖文件；仅缓存 `available=true` 的基线。
+- **优先级与 provenance**：显式 profile / calibration `uiCanvasInverseScale` >
+  `derived_from_ui_camera`（APK + mainui = 37.5）> `builtin_fallback`（10.0 ⇒ 37.5）>
+  `legacy_default`（仅旧缓存 30）。`profile_override` 显式值与推导值相差 > 1e-6 时告警
+  `profile override uiCanvasInverseScale=30 overrides game-derived design_px_per_world_unit=37.5`；
+  `Colcher_S2` 已删除 `uiCanvasInverseScale: 30.0`（保留 `respectColorModuleEnabled: true`），其
+  11 个 Local 粒子由 30 变为 37.5。
+- **来源覆盖**：CLI `--game-apk` / `--game-ui-bundle` / `--game-ui-prefab` / `--game-scene-bundle` /
+  `--game-scene-camera` / `--game-world-canvas`（`extract` / `unpack` / `batch`；`unpack` / `batch`
+  转传内部 `extract`）；环境变量 `SOULTIDE_GAME_*`（主）与 `WK_GAME_*`（别名）共 8 键：`APK` /
+  `UI_BUNDLE` / `UI_PREFAB` / `SCENE_BUNDLE` / `SCENE_CAMERA` / `WORLD_CANVAS` /
+  `SPINE_ROOT_NODE` / `POINT_ROOT_NODE`；profile `calibration.gameBaseline`（或顶层
+  `gameBaseline`）同名键。`--game-apk` 可为文件路径，其余为资源根相对路径 / 名称；优先级
+  CLI > env > profile > 默认。
+- **缓存**：`work/asset-cache/game_framing.json`（**schema 2**），按解析后的 sources +
+  `ui.ab` / `maincity.ab` 的 `size + mtime_ns` + **APK 路径与 `size + mtime_ns`** 失效；命中缓存
+  时也 `record_touch` bundle 依赖；仅缓存 `available=true` 的基线。
 - **告警与回退**：新解包会多一条
   `game CanvasScaler reference resolution 1334x750 differs from design canvas 1700x750`
-  （`matches_design_canvas=false`）；缺失来源不致命，回退 legacy 30.0 并告警；旧 `scene.json`
-  缺 `gameFraming` 时 projector 仍写 `available:false/source:"pre_extracted_scene"` 与
-  `unit_scale.source:"legacy_default"` 并告警，投影结果不变。
-- **`PIPELINE_VERSION` 未 bump**（仍 `p1.4`）：旧 `work/extracted` 缓存不会自动获得新 `gameFraming` /
-  推导单位 / `spineMix`，需要 `unpack --force`（或 `batch --refresh-extracted`）；是否 bump 见
-  `docs/TODO.md` §1.8 待决策（bump 会改变全部 golden 配置）。
+  （`matches_design_canvas=false`）；APK 缺失 / 非正交 / 不可读时告警并回退 `builtin_fallback`
+  37.5；旧 `scene.json` 缺 `gameFraming` 时 projector 仍写
+  `available:false/source:"pre_extracted_scene"` 与 `unit_scale.source:"legacy_default"`（30.0
+  仅向后兼容，非正确值）并告警，投影结果不变。
+- **`PIPELINE_VERSION` 未 bump**（仍 `p1.4`）：旧 `work/extracted` 缓存不会自动获得新
+  `gameFraming` / 推导单位 / `spineMix`，需要 `unpack --force`（或 `batch --refresh-extracted`）；
+  是否 bump 见 `docs/TODO.md` §1.8 待决策（bump 会改变全部 golden 配置）。
 
 ## Spine mix（spineMix，2026-12-27）
 
@@ -637,10 +665,11 @@ S9 产物：`build/wallpapers/Asuna_S9/`（含 `assets/`、`project_manifest.jso
   或 `anchor`（S8，贴主 Spine z + offset + step）；S8 的 `includeLimitLayers:false` 跳过 limit 层。
   所有皮肤默认使用 `draw_schedule`（按 prefab 的 `order`/`dfs`，粒子按完整 `path`
   映射避免同名节点互相覆盖）；只有显式写 `mode: "legacy"` 的 profile（如 S9）才走旧布局。
-  override 列表：Asuna_S9 / Asuna_S8 / Freesia_S6 / Colcher_S2（`Colcher_S2` 显式固定游戏 UI 画布
-  `uiCanvasInverseScale: 30.0` 以保持旧 Local 粒子尺寸，并带 `respectColorModuleEnabled: true`，
-  不再用 `particleOverrides` 手改动作粒子位置/尺寸/颜色；动作特效的挂载/缩放/渐变/形状全部走共享解码）。
-  2026-12-27 起推导值为 10（来自 `gameFraming`），见「游戏基线（gameFraming）来源与世界单位」。
+  override 列表：Asuna_S9 / Asuna_S8 / Freesia_S6 / Colcher_S2（`Colcher_S2` 已删除
+  `uiCanvasInverseScale: 30.0`，保留 `respectColorModuleEnabled: true`，不再用 `particleOverrides`
+  手改动作粒子位置/尺寸/颜色；动作特效的挂载/缩放/渐变/形状全部走共享解码）。
+  2026-12-27 逆向复查后 UI form 路径真值为 **37.5**（`base.apk` `level0/UICamera` ortho 10 +
+  `mainui.prefab` 750），见「游戏基线（gameFraming）来源与世界单位」。
 - Spine：`.skel` 原样拷贝（不转 JSON）；`.atlas` 行尾转 CRLF（与 golden 一致）；PMA 图集按顺序
   **V4.4 ETC2 净化 → 一次反预乘（`round(RGB*255/A)`，A=0 保留原值）→ 按 region 2px RGB alpha bleed**
   （与游戏 PMA 实现的差异见上节，未来排查务必注意）；骨架动画名用长度前缀字节检查（不依赖外部 Spine 工具），
@@ -649,9 +678,10 @@ S9 产物：`build/wallpapers/Asuna_S9/`（含 `assets/`、`project_manifest.jso
 - 粒子：`obj.read_typetree()` 读取并尊重模块 `enabled`；曲线 `mode/a/b/keysA/keysB`；单位 =
   `s(z)` + 有效 `localScale`（Unity `scalingMode=0/Hierarchy` 用 prefab 层级 `wsx`；
   `scalingMode=1/Local` 忽略父级/UI Canvas 缩放，取节点自身 `local_scale × design_px_per_world_unit`
-  ——2026-12-27 起由游戏基线推导为 10（旧 30 降为显式 profile 覆盖 / legacy 回退值），
-  `Colcher_S2` 的 override 固定 30，其蝴蝶外发光/闪点与光线路径光圈保持旧尺寸；节点自身缩放
-  `> localScaleUiPxHint (5.0)` 仍走 legacy UI 像素分支不乘系数）；`nodeRotZ` 取节点本地 z 旋转、`nodeQuat` 仅在 x/y 非零时写入、
+  ——2026-12-27 逆向复查后 UI form 真值为 **37.5**（`base.apk` `level0/UICamera` ortho 10 +
+  `mainui.prefab` 750；旧 30 已证伪，仅旧 `scene.json` 缓存 legacy 回退）；节点自身缩放
+  `> localScaleUiPxHint (5.0)` 只发 warning、不改写单位，`Benten_S4` `cahihonghuan` own 59.3
+  世界单位 ⇒ 2223.7 设计 px）；`nodeRotZ` 取节点本地 z 旋转、`nodeQuat` 仅在 x/y 非零时写入、
   `emitDir` = 节点本地 +Z 经**完整四元数**旋转后投影到屏幕 XY 并归一化（本地 +Z 落在景深方向时回退旧口径，
   保持 S6/S8/S9 golden 逐字节兼容；3D 倾斜节点如 Lilyiro_S5 `hudie` 不再用 Euler-Z 近似算错方向）；
   `VelocityModule.speedModifier` 不再只读 scalar：raw 为曲线（`minMaxState != 0` 或带 keys）时
@@ -691,7 +721,7 @@ S9 产物：`build/wallpapers/Asuna_S9/`（含 `assets/`、`project_manifest.jso
   （蓝↔白蝴蝶/光圈、动作粒子双色；mode=2 TwoColors 时引擎逐粒子首/末键二选一，不再做中间插值）；
   动作特效 prefab 默认全部挂到实体 `Point_Root` 变换（位置 × 实体全局缩放 + 全局平移；
   挂载 Z 旋角同步到 `nodeRotZ`/`nodeQuat`/`emitDir`；Hierarchy 粒子尺寸再乘挂载缩放均值，Local
-  按 `design_px_per_world_unit`（2026-12-27 起推导 10；显式覆盖 / legacy 为 30））；golden 需要保留原坐标的 prefab 在 profile 的 `actionEffectMountSkip` 显式列出（S6）；
+  按 `design_px_per_world_unit`（2026-12-27 起 UI form 真值 37.5；显式覆盖可改；旧缓存 legacy 为 30））；golden 需要保留原坐标的 prefab 在 profile 的 `actionEffectMountSkip` 显式列出（S6）；
   缺 `Point_Root` 时写 warning。动作特效 prefab 根 `RectTransform` 的 scale 只在检测为
   `1/ui_per_spine` 挂载伪影（如 Freesia_S5 `FX_Freesia_S5_Background_Touch01` 根 scale
   1.775=1/`ui_per_spine`）或 profile 显式 `normalizeActionRootScale: true` 时归一化为 1。
@@ -752,11 +782,12 @@ npm run typecheck                                                   # TS 类型�
 - S6/S8：`validate --golden --ts` PASS；S9 结构/TS 通过，golden 仅保留 P1 已知 Spine 差异。
 - `batch`：S6/S8/S9 均 `ok`（失败隔离与 state 已落盘）。
 
-2026-12-27 补充验证（游戏基线 / Spine mix / 默认 replace+game / 跨 SerializedFile 查找）：
-- 离线单测 **303 项 OK**（含 `test_game_framing.py` 16 项、`test_spine_mix.py` 18 项、
-  `test_spine_defaults.py` 6 项）；子模块 `spine_particle_decoder` 的 Python 单测 **9 项 OK**。
-- 相关 TS 回归：`_regress/144`（163 项）、`_regress/145`（62 项）、`_regress/146`（46 项）、
-  `_regress/147`（41 项）、`_regress/148`（64 项）均 0 FAIL。
+2026-12-27 补充验证（游戏基线 / Spine mix / 默认 replace+game / 跨 SerializedFile 查找 / UI 相机单位）：
+- 离线单测 **307 项 OK**（含 `test_game_framing.py` 20 项、`test_spine_mix.py` 18 项、
+  `test_spine_defaults.py` 6 项）；子模块 `spine_particle_decoder` 的 Python 单测 **11 项 OK**。
+- 相关 TS 回归：`_regress/122`（24 项，含 S6 重力 TwoConstants）、`_regress/144`（163 项）、
+  `_regress/145`（62 项）、`_regress/146`（46 项）、`_regress/147`（41 项）、`_regress/148`（64 项）
+  均 0 FAIL。
 
 ## 许可与素材红线
 

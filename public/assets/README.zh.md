@@ -166,6 +166,13 @@ or
 手工维护 / 未写该键的 `config.json` 缺省仍为 `"perspective"`（管线生成的工程若需透视，在
 profile 的 `config.projection` 显式写 `"perspective"`）。
 
+注：管线粒子的世界单位基线（UI form 路径）为 **37.5 设计 px / 世界单位**（`scalingMode=Local`
+的 `localScale` 与 `gravityUnitScale`），来源为 `base.apk` `level0/UICamera` 正交 size 10 +
+`mainui.prefab` CanvasScaler 750（`world_units_per_prefab_unit = 0.0266667`）；MainCity
+`Main Camera` 场景路径（`0.1 / 10`）仅场景世界层元数据，旧默认 30 已被证伪（仅旧缓存
+`scene.json` 兼容）。该基线与上方的引擎投影常数 `s` 相互独立；详见
+`docs/design/PLAN_基础设定与游戏对齐_2026-12-27.md` §4。
+
 修改 `config.json` 后重载生效（没有面板开关）。字段与数学：
 `docs/design/PLAN_基础设定与游戏对齐_2026-12-27.md`。
 
