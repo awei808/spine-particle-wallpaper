@@ -780,13 +780,14 @@ class P2ProjectionScheduleTest(unittest.TestCase):
                 base_dir=Path("."),
             )
         by_tex = {t["sprite_name"]: t for t in scene["textures"]}
-        # draw_schedule sorts slots by (order, dfs):
-        # Back(1,1) -> -1520, glow/A(1,2) -> -1510, glow/B(2,1) -> -1500, Front(3,1) -> -1490
-        self.assertEqual(by_tex["Back"]["position"]["z"], -1520.0)
-        self.assertEqual(by_tex["Front"]["position"]["z"], -1490.0)
+        # draw_schedule sorts slots by (order, dfs), starting from the neutral
+        # framework zBase (-1000):
+        # Back(1,1) -> -1000, glow/A(1,2) -> -990, glow/B(2,1) -> -980, Front(3,1) -> -970
+        self.assertEqual(by_tex["Back"]["position"]["z"], -1000.0)
+        self.assertEqual(by_tex["Front"]["position"]["z"], -970.0)
         # duplicate particle node names must keep distinct z values by path
         particle_z = sorted(p["model"]["position"]["z"] for p in scene["particles"])
-        self.assertEqual(particle_z, [-1510.0, -1500.0])
+        self.assertEqual(particle_z, [-990.0, -980.0])
 
     def test_entity_spine_uses_walk_order_unless_spine_order_override(self):
         raw = {
@@ -1013,7 +1014,7 @@ class P2ProjectionScheduleTest(unittest.TestCase):
             )
             self.assertEqual(copied, ["bubble_frame.png"])
             self.assertTrue((assets / "bubble_frame.png").is_file())
-            self.assertEqual(warnings, [])
+            self.assertTrue(any("demo fallback" in w for w in warnings))
 
     def test_validate_missing_subtitle_skin_image(self):
         with tempfile.TemporaryDirectory() as td:
@@ -1228,10 +1229,10 @@ class ScalingModeAndActionMountTest(unittest.TestCase):
         }
         disabled = {"enabled": False, "gradient": grad}
         enabled = {"enabled": True, "gradient": grad}
-        self.assertEqual(_color_module_cfg(disabled, False)["alphaSource"], "constant")
+        self.assertEqual(_color_module_cfg(disabled, False)["alphaSource"], "disabled")
         self.assertEqual(
-            _color_module_cfg(disabled, False, respect_disabled=True)["alphaSource"],
-            "disabled",
+            _color_module_cfg(disabled, False, respect_disabled=False)["alphaSource"],
+            "constant",
         )
         self.assertEqual(
             _color_module_cfg(enabled, False, respect_disabled=True)["alphaSource"],
@@ -1304,7 +1305,7 @@ class ScalingModeAndActionMountTest(unittest.TestCase):
         self.assertEqual(model["startColorGradient"]["colorKeys"][0], [0.0, [0.1, 0.3, 1.0]])
         self.assertEqual(model["startColorGradient"]["colorKeys"][1], [1.0, [1.0, 1.0, 1.0]])
         self.assertEqual(built["meta"]["scaling_mode"], 1)
-        self.assertEqual(model["colorModule"]["alphaSource"], "constant")
+        self.assertEqual(model["colorModule"]["alphaSource"], "disabled")
         self.assertEqual(built_resp["model"]["colorModule"]["alphaSource"], "disabled")
 
     def test_mount_action_particles_point_root(self):
@@ -1335,31 +1336,20 @@ class ScalingModeAndActionMountTest(unittest.TestCase):
         # Since 2026-12-19 in-frame action prefabs are mounted as well: the game
         # parents every action FX to the entity's Point_Root (Benten_S2: effect
         # root scale 9.879 x Point_Root 0.10122 == 1.0), so "already in frame"
-        # was never a reason to skip the mount.  The legacy heuristic stays
-        # selectable (S6's calibrated golden pins actionEffectMount).
+        # was never a reason to skip the mount.  Golden-pinned prefabs opt out
+        # explicitly via `actionEffectMountSkip` (per-prefab data).
         in_frame = [
             {
                 "model": {"localScale": 30.0},
                 "meta": {"ui_x": 129.0, "ui_y": 428.0, "scaling_mode": 0},
             }
         ]
-        legacy = [
-            {
-                "model": {"localScale": 30.0},
-                "meta": {"ui_x": 129.0, "ui_y": 428.0, "scaling_mode": 0},
-            }
-        ]
-        self.assertFalse(
-            _mount_action_particles(legacy, root, 1700.0, 750.0, mode="outOfFrameOnly")
-        )
-        self.assertEqual(legacy[0]["meta"]["ui_y"], 428.0)
         self.assertTrue(_mount_action_particles(in_frame, root, 1700.0, 750.0))
         self.assertAlmostEqual(in_frame[0]["meta"]["ui_x"], 191.689 + 129.0 * 0.0858727, places=2)
         self.assertAlmostEqual(in_frame[0]["meta"]["ui_y"], -720.942 + 428.0 * 0.0858727, places=2)
         self.assertAlmostEqual(in_frame[0]["model"]["localScale"], 30.0 * 0.0858727, places=6)
 
-        # outOfFrameOnly keeps the legacy per-effect_prefab group decision: a
-        # prefab is mounted only when its root sits outside the design frame
+        # explicit per-prefab skip keeps that prefab at its local coordinates
         mixed = [
             {
                 "model": {"localScale": 1.0},
@@ -1371,7 +1361,9 @@ class ScalingModeAndActionMountTest(unittest.TestCase):
             },
         ]
         self.assertTrue(
-            _mount_action_particles(mixed, root, 1700.0, 750.0, mode="outOfFrameOnly")
+            _mount_action_particles(
+                mixed, root, 1700.0, 750.0, skip_prefabs={"InFrame"}
+            )
         )
         self.assertEqual(mixed[0]["meta"]["ui_x"], 10.0)
         self.assertEqual(mixed[0]["meta"]["ui_y"], 20.0)

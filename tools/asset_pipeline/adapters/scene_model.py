@@ -67,18 +67,80 @@ def _candidates_for(selected: dict[str, Any]) -> list[str]:
     return out
 
 
-def _spine_is_main(sp_raw: dict[str, Any]) -> bool:
-    name = str(sp_raw.get("node_name") or "").lower()
-    path = str(sp_raw.get("path") or "").lower()
+def _spine_is_main_fallback(sp_raw: dict[str, Any]) -> bool:
+    """Last-resort main-spine guess when no event animation can decide.
+
+    The authoritative rule is "the skeleton that owns the action animations"
+    (see ``build_scene_model``); this fallback only looks at the entity
+    hierarchy (``Point_Root/SoulSpineCell/SpineRoot/<char>/<node>``) and the
+    character node name, never at arbitrary path keywords.
+    """
     if not sp_raw.get("from_entity"):
         return False
-    if "bg_" in name or "cloud" in name or "harmonious" in path:
-        return False
-    return "person" in name
+    path = str(sp_raw.get("path") or "")
+    parts = path.split("/")
+    if len(parts) == 5 and parts[:3] == ["Point_Root", "SoulSpineCell", "SpineRoot"]:
+        return str(sp_raw.get("node_name") or "").lower().endswith("_person")
+    return False
 
 
-ACTION_FX_MOUNT_ALWAYS = "always"
-ACTION_FX_MOUNT_OUT_OF_FRAME_ONLY = "outOfFrameOnly"
+def _select_main_spine(
+    spine_entries: list[dict[str, Any]],
+    skel_bytes_by_name: dict[str, bytes],
+    required_action_anims: list[str],
+    hint: str,
+    warnings: list[str],
+) -> None:
+    """Mark exactly one spine entry as the character (``is_main``).
+
+    Priority: explicit profile hint > skeleton owning the action animations >
+    entity-hierarchy fallback > first entity spine.  Never uses arbitrary path
+    keywords such as ``bg_``/``cloud``/``harmonious``.
+    """
+    if not spine_entries:
+        return
+    for entry in spine_entries:
+        entry["is_main"] = False
+    if hint:
+        for entry in spine_entries:
+            if hint in (
+                entry["skeleton_name"],
+                str(entry["raw"].get("node_name") or ""),
+            ):
+                entry["is_main"] = True
+                return
+    if required_action_anims:
+        scored = []
+        for entry in spine_entries:
+            raw_b = skel_bytes_by_name.get(entry["skeleton_name"], b"")
+            score = sum(
+                1 for n in required_action_anims if animation_exists(raw_b, str(n))
+            )
+            scored.append((score, bool(entry["raw"].get("from_entity")), entry))
+        best = max((x[0] for x in scored), default=0)
+        if best > 0:
+            winners = [e for sc, _fe, e in scored if sc == best]
+            fe_winners = [e for e in winners if e["raw"].get("from_entity")]
+            if fe_winners:
+                winners = fe_winners
+            winners[0]["is_main"] = True
+            if len(winners) > 1:
+                warnings.append(
+                    "multiple spines match the action animations ("
+                    + ", ".join(e["skeleton_name"] for e in winners)
+                    + f"); using {winners[0]['skeleton_name']}"
+                )
+            return
+    for entry in spine_entries:
+        if _spine_is_main_fallback(entry["raw"]):
+            entry["is_main"] = True
+            return
+    cand = next(
+        (e for e in spine_entries if e["raw"].get("from_entity")),
+        spine_entries[0],
+    )
+    cand["is_main"] = True
+    warnings.append(f"no main spine matched; falling back to {cand['skeleton_name']}")
 
 
 def _unresolvable_projections(
@@ -119,7 +181,7 @@ def _mount_action_particles(
     height: float,
     warnings: list[str] | None = None,
     *,
-    mode: str = ACTION_FX_MOUNT_ALWAYS,
+    skip_prefabs: set[str] | None = None,
 ) -> bool:
     """Mount action-FX prefabs under the entity's ``Point_Root``.
 
@@ -129,8 +191,9 @@ def _mount_action_particles(
     transform is what the prefab's local coordinates refer to (Colcher_S2
     ``Colcher_Dress02_Greet`` y≈8367, S8 touch FX y≈1829, Benten_S2 y≈5394 with an
     internal 9.879x container that exactly cancels the Point_Root scale 0.1012).
-    So every group is mounted by default; ``outOfFrameOnly`` keeps the older
-    heuristic (in-frame prefabs left untouched) for golden-pinned profiles.
+    So every group is mounted by default.  A golden-pinned profile that needs
+    to keep a prefab at its original local coordinates lists it explicitly in
+    ``actionEffectMountSkip`` (per-prefab data, never a screen-bounds guess).
 
     The anchor is the entity ``Point_Root`` (active or not). Entities without one
     fall back to the character spine transform, as the reference toolchain does
@@ -163,14 +226,8 @@ def _mount_action_particles(
         groups.setdefault(key, []).append(item)
     mounted_any = False
     for key, group in groups.items():
-        if mode == ACTION_FX_MOUNT_OUT_OF_FRAME_ONLY:
-            out_of_frame = any(
-                abs(float(item.get("meta", {}).get("ui_x", 0.0))) > width
-                or abs(float(item.get("meta", {}).get("ui_y", 0.0))) > height
-                for item in group
-            )
-            if not out_of_frame:
-                continue
+        if skip_prefabs and key in skip_prefabs:
+            continue
         mx = float(entity_point_root.get("x", 0.0))
         my = float(entity_point_root.get("y", 0.0))
         msx = float(entity_point_root.get("sx", 1.0))
@@ -614,12 +671,14 @@ def build_scene_model(
     *,
     base_dir: Path,
 ) -> dict[str, Any]:
-    canvas = dict(profile.get("canvas") or DEFAULT_PROFILE["canvas"])
-    calib = dict(profile.get("calibration") or DEFAULT_PROFILE["calibration"])
-    width = float(canvas.get("width", 1700))
-    height = float(canvas.get("height", 750))
-    fov = float(canvas.get("fov", 59.255924))
-    camera_x = float(canvas.get("cameraX", 0.0))
+    default_canvas = DEFAULT_PROFILE["canvas"]
+    default_calib = DEFAULT_PROFILE["calibration"]
+    canvas = dict(profile.get("canvas") or default_canvas)
+    calib = dict(profile.get("calibration") or default_calib)
+    width = float(canvas.get("width", default_canvas["width"]))
+    height = float(canvas.get("height", default_canvas["height"]))
+    fov = float(canvas.get("fov", default_canvas["fov"]))
+    camera_x = float(canvas.get("cameraX", default_canvas["cameraX"]))
     offset_x = float((calib.get("designOffset") or {}).get("x", 0.0))
     offset_y = float((calib.get("designOffset") or {}).get("y", 0.0))
     origin = calib.get("origin") or {}
@@ -642,11 +701,21 @@ def build_scene_model(
     particle_overrides = (
         calib.get("particleOverrides") if isinstance(calib.get("particleOverrides"), dict) else {}
     )
+    rotate_self_particles = {
+        str(x)
+        for x in (
+            profile.get("rotateSelfParticles", calib.get("rotateSelfParticles", [])) or []
+        )
+        if str(x)
+    }
     noise_curve_extended = profile.get(
         "noiseCurveExtended", calib.get("noiseCurveExtended", extended_particles)
     )
+    # Material `_UV_t` drift is a property of the material declaration
+    # (`uv_t_declared`), not of the particle schema version: default it on for
+    # every schema.  Golden profiles that need the old behaviour pin false.
     uv_drift_from_material = profile.get(
-        "uvDriftFromMaterial", calib.get("uvDriftFromMaterial", not extended_particles)
+        "uvDriftFromMaterial", calib.get("uvDriftFromMaterial", True)
     )
     omit_null_scene_mask = bool(
         profile.get("omitNullMaskScene", calib.get("omitNullMaskScene", False))
@@ -662,27 +731,38 @@ def build_scene_model(
             calib.get("uiCanvasInverseScale", 30.0),
         )
     )
+    local_scale_ui_px_hint = float(
+        profile.get(
+            "localScaleUiPxHint",
+            calib.get("localScaleUiPxHint", 5.0),
+        )
+    )
+    normalize_action_root_scale = bool(
+        profile.get(
+            "normalizeActionRootScale",
+            calib.get("normalizeActionRootScale", False),
+        )
+    )
+    # Unity semantics for every profile: a disabled ColorModule must not apply
+    # stale serialized alpha keys (Lilyiro_S4 fire / Freesia_S5 lizi flicker).
+    # Golden profiles that relied on the residual gradient pin false explicitly.
     respect_color_module_enabled = bool(
         profile.get(
             "respectColorModuleEnabled",
-            calib.get(
-                "respectColorModuleEnabled",
-                # Unity semantics for newly generated candidates: a disabled
-                # ColorModule must not apply stale serialized alpha keys
-                # (Lilyiro_S4 fire / Freesia_S5 lizi flicker). Manual/golden
-                # profiles keep the legacy false default unless they opt in.
-                profile.get("_profile_source") == "generated_candidate",
-            ),
+            calib.get("respectColorModuleEnabled", True),
         )
     )
     # Material colour multiplier (Unity `_TintColor` etc.) -> engine `tint`.
     # On by default (Unity semantics); golden-pinned profiles turn it off.
     material_tint = bool(profile.get("materialTint", calib.get("materialTint", True)))
-    # Where action FX prefabs are parented: "always" (game behaviour) or the older
-    # "outOfFrameOnly" heuristic kept for the S6 golden.
-    action_fx_mount = str(
-        profile.get("actionEffectMount", calib.get("actionEffectMount", ACTION_FX_MOUNT_ALWAYS))
+    # Explicit per-prefab opt-out from Point_Root mounting (golden-pinned
+    # prefabs only; the game always parents action FX to Point_Root).
+    action_fx_mount_skip_raw = profile.get(
+        "actionEffectMountSkip", calib.get("actionEffectMountSkip", [])
     )
+    if isinstance(action_fx_mount_skip_raw, str):
+        action_fx_mount_skip_raw = [action_fx_mount_skip_raw]
+    action_fx_mount_skip = {str(x) for x in (action_fx_mount_skip_raw or [])}
     # Emitter orientation: the node's world rotation (Unity semantics) or the
     # older local Z angle (pinned by the S9 demo golden).
     node_rotation = str(profile.get("particleNodeRotation", calib.get("particleNodeRotation", "world")))
@@ -811,12 +891,19 @@ def build_scene_model(
                 "skeleton_name": skel_name,
                 "atlas_name": atlas_name,
                 "animation": animation,
-                "is_main": _spine_is_main(sp_raw),
+                "is_main": False,
             }
         )
-    if not any(s["is_main"] for s in spine_entries) and spine_entries:
-        cand = next((s for s in spine_entries if s["raw"].get("from_entity")), spine_entries[0])
-        cand["is_main"] = True
+    # Main spine = the skeleton that owns the action animations (the character
+    # skeleton); accessory skeletons only carry idle/animation.  A profile may
+    # pin it explicitly via ``calibration.mainSpine`` (skeleton or node name).
+    _select_main_spine(
+        spine_entries,
+        skel_bytes_by_name,
+        collect_animation_names(events_doc.get("events") or []),
+        str(calib.get("mainSpine") or profile.get("mainSpine") or ""),
+        warnings,
+    )
 
     # A synthesized action family is only real when the main skeleton ships the
     # corresponding animation set: with no `<suffix>` animation at all the
@@ -919,11 +1006,21 @@ def build_scene_model(
                 )
 
     # ---------------- z scheduling / textures --------------------------
+    limit_layer_paths = [
+        str(x).lower() for x in (calib.get("limitLayerPaths") or []) if str(x)
+    ]
+    limit_layer_nodes = {
+        str(x).lower() for x in (calib.get("limitLayerNodes") or []) if str(x)
+    }
+
     def _is_limit_image(im: dict[str, Any]) -> bool:
+        node_low = str(im.get("node_name") or "").lower()
+        path_low = str(im.get("path") or "").lower()
         return (
             bool(im.get("limit_edge"))
-            or "layer_05_limit" in str(im.get("path") or "").lower()
-            or str(im.get("node_name") or "").lower() in _SKIP_IMAGE_NAMES
+            or node_low in _SKIP_IMAGE_NAMES
+            or node_low in limit_layer_nodes
+            or any(p in path_low for p in limit_layer_paths)
         )
 
     def _texture_model(im: dict[str, Any], z: float) -> dict[str, Any] | None:
@@ -1046,15 +1143,14 @@ def build_scene_model(
     raw_images = sorted(
         raw_prefab.get("images") or [], key=lambda im: (im.get("order", 0), im.get("dfs", 0))
     )
-    mode = z_layout.get("mode")
-    if not mode:
-        # Uncalibrated skins (empty zLayout) use the prefab's own SortedComponentOrder
-        # `order`/`dfs` draw sequence across textures/spines/particles. The legacy
-        # fallback below interleaves particles inside background texture z slots
-        # (hiding foreground flowers / butterfly glow); keep it only for explicit
-        # per-skin zLayout overrides such as S9's spine/particleGroups map.
-        mode = "legacy" if z_layout else "draw_schedule"
-    mode = str(mode)
+    # Always use the prefab's own SortedComponentOrder `order`/`dfs` draw
+    # sequence unless a profile explicitly asks for the legacy layout.  Adding
+    # any zLayout key (e.g. a spine map) must not silently switch the whole
+    # scene to the old S9 algorithm.
+    mode = str(z_layout.get("mode") or "draw_schedule")
+    if mode not in ("draw_schedule", "legacy"):
+        warnings.append(f"unknown zLayout.mode {mode!r}; using draw_schedule")
+        mode = "draw_schedule"
     textures: list[dict[str, Any]] = []
     spine_z_by_node: dict[str, float] = {}
     particle_z_by_slot: dict[str, float] = {}
@@ -1140,8 +1236,8 @@ def build_scene_model(
         slots.sort(key=lambda x: (x["order"], x["dfs"]))
         # When draw_schedule is selected implicitly for an uncalibrated skin,
         # honour legacy calibration.zBase/zStep if a profile customised them.
-        start = float(z_layout.get("start", calib.get("zBase", -1520.0)))
-        step = float(z_layout.get("step", calib.get("zStep", 10.0)))
+        start = float(z_layout.get("start", calib.get("zBase", default_calib["zBase"])))
+        step = float(z_layout.get("step", calib.get("zStep", default_calib["zStep"])))
         fixed_z = z_layout.get("fixedZ") if isinstance(z_layout.get("fixedZ"), dict) else {}
         fixed_ids = set(str(x) for x in (z_layout.get("fixedIds") or []))
         rank = 0
@@ -1187,8 +1283,8 @@ def build_scene_model(
             ((int(s["order"]), float(s["z"])) for s in final_seq), key=lambda t: t[1]
         )
     else:
-        texture_z_base = float(calib.get("zBase", -1520.0))
-        texture_z_step = float(calib.get("zStep", 10.0))
+        texture_z_base = float(calib.get("zBase", default_calib["zBase"]))
+        texture_z_step = float(calib.get("zStep", default_calib["zStep"]))
         draw_schedule_slots = []
         for im in raw_images:
             sp_name = str((im.get("sprite") or {}).get("name") or "")
@@ -1214,7 +1310,7 @@ def build_scene_model(
     if not textures:
         warnings.append("no texture layers were extracted")
     last_texture_z = min(
-        (t["position"]["z"] for t in textures), default=float(calib.get("zBase", -1520.0))
+        (t["position"]["z"] for t in textures), default=float(calib.get("zBase", default_calib["zBase"]))
     )
 
     # ---------------- build final spines -------------------------------
@@ -1228,8 +1324,8 @@ def build_scene_model(
             spine_z_map = z_layout.get("spine") if isinstance(z_layout.get("spine"), dict) else {}
             z = _slot_matches(spine_z_map, [skel_name, str(sp_raw.get("node_name") or "")])
             if z is None:
-                z = float(calib.get("mainSpineZ", -1000.0)) if entry["is_main"] else float(
-                    calib.get("bgSpineZ", -1455.0)
+                z = float(calib.get("mainSpineZ", default_calib["mainSpineZ"])) if entry["is_main"] else float(
+                    calib.get("bgSpineZ", default_calib["bgSpineZ"])
                 )
         z = float(z)
         s = _s_at(z, fov, height)
@@ -1306,7 +1402,7 @@ def build_scene_model(
         for anim_path, _node, deg in anim_node_paths:
             if p_path == anim_path or p_path.startswith(anim_path + "/"):
                 gr: dict[str, Any] = {"pivotX": 0.0, "pivotY": 0.0, "degPerSec": round(deg, 6)}
-                if int((model.get("renderer") or {}).get("alignment", 0)) == 2:
+                if str(model.get("name") or "") in rotate_self_particles:
                     gr["rotateSelf"] = True
                 model["groupRotation"] = gr
                 break
@@ -1343,6 +1439,7 @@ def build_scene_model(
                 emit_trail_field=emit_trail_field,
                 shape_box_fields_all=shape_box_fields_all,
                 ui_canvas_inverse_scale=ui_canvas_inverse_scale,
+                local_scale_ui_px_hint=local_scale_ui_px_hint,
                 respect_color_module_enabled=respect_color_module_enabled,
                 material_tint=material_tint,
                 node_rotation=node_rotation,
@@ -1382,13 +1479,26 @@ def build_scene_model(
             idx = group_counts.get(order_key, 0)
             group_counts[order_key] = idx + 1
             layout = particle_group_layout.get(order_key)
-            if isinstance(layout, dict):
-                z = float(layout.get("start", -1450.0)) + float(layout.get("step", 0.5)) * idx
+            if isinstance(layout, dict) and "start" in layout and "step" in layout:
+                z = float(layout["start"]) + float(layout["step"]) * idx
             else:
+                if isinstance(layout, dict):
+                    warnings.append(
+                        f"particleGroups[{order_key!r}] needs explicit start and step; "
+                        "using last texture z + 1"
+                    )
                 z = last_texture_z + 1.0 + idx
         particle_models.append(_finalize_particle(model, meta, float(z), pt_raw))
 
     # ---------------- action effects -----------------------------------
+    main_spine_for_fx = next(
+        (sp for sp in spines if sp.get("is_main")), spines[0] if spines else None
+    )
+    main_ui_per_spine = (
+        abs(float(main_spine_for_fx.get("ui_per_spine") or 0.0))
+        if main_spine_for_fx is not None
+        else None
+    )
     action_info = build_action_effects(
         store,
         catalog,
@@ -1401,9 +1511,12 @@ def build_scene_model(
         noise_curve_extended=noise_curve_extended,
         uv_drift_from_material=uv_drift_from_material,
         ui_canvas_inverse_scale=ui_canvas_inverse_scale,
+        local_scale_ui_px_hint=local_scale_ui_px_hint,
         respect_color_module_enabled=respect_color_module_enabled,
         material_tint=material_tint,
         node_rotation=node_rotation,
+        normalize_root_scale=normalize_action_root_scale,
+        normalize_root_scale_if_inverse_of=main_ui_per_spine,
     )
     warnings.extend(action_info.get("warnings") or [])
     action_particles = action_info.get("particles") or []
@@ -1433,7 +1546,7 @@ def build_scene_model(
         width,
         height,
         warnings,
-        mode=action_fx_mount,
+        skip_prefabs=action_fx_mount_skip,
     )
     for item in action_particles:
         if item["model"].get("maskFileName") is None:
@@ -1475,7 +1588,7 @@ def build_scene_model(
                     base_z = sp["position"]["z"]
                     break
             if base_z is None:
-                base_z = float(calib.get("mainSpineZ", -1000.0))
+                base_z = float(calib.get("mainSpineZ", default_calib["mainSpineZ"]))
             off = float(ap_cfg.get("offset", 1.0))
             step = float(ap_cfg.get("step", 0.1))
             for idx, item in enumerate(ordered):
@@ -1488,7 +1601,7 @@ def build_scene_model(
             # layer with a higher order — so an FX of order 2 sits BEHIND the
             # character (order 3) instead of on top of the whole scene, and an
             # FX of order 4 stays under order-5 foreground layers. 0 ⇒ front.
-            fx_step = float(z_layout.get("step", calib.get("zStep", 10.0)))
+            fx_step = float(z_layout.get("step", calib.get("zStep", default_calib["zStep"])))
             by_order: dict[int, list[dict[str, Any]]] = {}
             for item in ordered:
                 by_order.setdefault(int(item["meta"].get("effect_order", 0) or 0), []).append(item)

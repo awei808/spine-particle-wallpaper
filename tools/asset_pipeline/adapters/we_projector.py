@@ -245,9 +245,13 @@ def _copy_ui_theme_assets(
         if (assets_dir / name).is_file():
             copied.append(name)
             continue
-        for r in roots:
+        for idx, r in enumerate(roots):
             src = r / name
             if src.is_file():
+                if idx > 0:
+                    warnings.append(
+                        f"framework UI asset {name} copied from demo fallback {r}"
+                    )
                 shutil.copy2(src, assets_dir / name)
                 copied.append(name)
                 break
@@ -391,15 +395,12 @@ def build_config_document(
     cfg = _deep_merge(template, config_override)
     canvas = scene.get("canvas") or {}
     profile_canvas = profile.get("canvas") if isinstance(profile.get("canvas"), dict) else {}
-    # Migrated canonical generated candidates are adaptive width: an old
-    # extracted scene.json still carries the legacy candidate's fitAdaptive=false.
-    # Do not let that stale scene field override the migrated profile; an
-    # explicitly edited candidate (which writes fitAdaptive in profile canvas)
-    # or a manual profile keeps its own framing.
-    skip_stale_candidate_fit_adaptive = (
-        profile.get("_profile_source") == "generated_candidate"
-        and "fitAdaptive" not in profile_canvas
-    )
+    # Geometry keys (fov/cameraX/width/height...) are baked into the extracted
+    # scene's mesh positions/scales, so the scene canvas stays authoritative
+    # until the package is re-extracted with the new profile.  Only the
+    # framing switches (fitAdaptive/frameFill) are pure runtime choices and may
+    # be overridden by the profile canvas (e.g. the migrated candidate's
+    # explicit fitAdaptive:true replacing a stale scene fitAdaptive:false).
     for k in (
         "width",
         "height",
@@ -412,15 +413,11 @@ def build_config_document(
         "fitAdaptive",
         "frameFill",
     ):
-        if k == "fitAdaptive" and skip_stale_candidate_fit_adaptive:
-            continue
-        if k in canvas:
+        if k in ("fitAdaptive", "frameFill") and k in profile_canvas:
+            cfg[k] = profile_canvas[k]
+        elif k in canvas:
             cfg[k] = canvas[k]
-        elif k in ("fitAdaptive", "frameFill") and k in profile_canvas:
-            # Legacy raw scene.json (extracted before profile canvas gained the
-            # free-framing switches) lacks these keys.  The profile's canvas is
-            # still the framing truth; honor it instead of silently reverting to
-            # runtime defaults (fitAdaptive=true) while warnings claim free framing.
+        elif k in profile_canvas:
             cfg[k] = profile_canvas[k]
     # frameRect is only emitted when explicitly provided (config or canvas);
     # the runtime computes the default free-framing rect from the generated
@@ -475,20 +472,26 @@ def build_config_document(
     # 的 S9 常量，会让未校准皮肤（Colcher_S2）气泡横向偏移约 125 设计像素。
     sub = cfg.get("subtitle")
     cv = scene.get("cv_point")
-    if (
-        isinstance(sub, dict)
-        and isinstance(cv, dict)
-        and str(sub.get("position") or "game") == "game"
-        and "charAnchor" not in sub
-        and "gameOffset" not in sub
-        and isinstance(cv.get("x"), (int, float))
-        and isinstance(cv.get("y"), (int, float))
-    ):
-        sub["charAnchor"] = {
-            "u": round(0.5 + float(cv["x"]) / width, 6),
-            "v": round(0.5 + float(cv["y"]) / height, 6),
-        }
-        sub["gameOffset"] = {"x": 0, "y": 0}
+    if isinstance(sub, dict) and str(sub.get("position") or "game") == "game":
+        cv_ok = (
+            isinstance(cv, dict)
+            and isinstance(cv.get("x"), (int, float))
+            and isinstance(cv.get("y"), (int, float))
+        )
+        if cv_ok:
+            if "charAnchor" not in sub:
+                sub["charAnchor"] = {
+                    "u": round(0.5 + float(cv["x"]) / width, 6),
+                    "v": round(0.5 + float(cv["y"]) / height, 6),
+                }
+            if "gameOffset" not in sub:
+                sub["gameOffset"] = {"x": 0, "y": 0}
+        if "charAnchor" not in sub or "gameOffset" not in sub:
+            warnings.append(
+                "subtitle.position='game' has no explicit charAnchor/gameOffset "
+                "and no usable Cv_Point; degrading to position='bottom'"
+            )
+            sub["position"] = "bottom"
 
     # touch: always design-pixel zones
     touch = dict(cfg.get("touch") or {})

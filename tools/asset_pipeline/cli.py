@@ -786,6 +786,7 @@ def _select_prefab_paths(
     selected: dict,
     catalog: Optional[dict] = None,
     repo: Any = None,
+    warnings: Optional[list[str]] = None,
 ) -> tuple[Optional[str], Optional[str]]:
     prefabs = selected.get("prefabs") or []
     bg_asset = None
@@ -814,6 +815,11 @@ def _select_prefab_paths(
         if any(tok in base for tok in ("_person", "_ui", "_bg_", "_bg.", "_unlock", "_tree", "_prop", "_fx", "hitarea")):
             continue
         ent_asset = a
+        if warnings is not None:
+            warnings.append(
+                f"entity prefab {ent_asset!r} resolved by souldress_ name heuristic "
+                "(CfgElementEntityTable had no PrefabName)"
+            )
         break
     return bg_asset, ent_asset
 
@@ -881,17 +887,24 @@ def cmd_extract(args: argparse.Namespace) -> int:
     repo = _make_repo(root, args)
     slug = _skin_slug(selected)
     profile = _load_profile_for(args, slug)
-    bg_asset, ent_asset = _select_prefab_paths(selected, catalog, repo)
+    prefab_warnings: list[str] = []
+    bg_asset, ent_asset = _select_prefab_paths(
+        selected, catalog, repo, warnings=prefab_warnings
+    )
     if not bg_asset:
         raise PipelineError(f"catalog selected 缺少 MainCity_Dress_BG prefab: {slug}")
     store = _make_store(root)
     extracted_meta: Optional[dict[str, Any]] = None
     try:
+        calib = profile.get("calibration") if isinstance(profile.get("calibration"), dict) else {}
         raw_scene = walk_prefab_scene(
             store,
             bg_asset_path=bg_asset,
             entity_asset_path=ent_asset,
             candidates=_candidates_for(selected),
+            point_root_name=str(calib.get("pointRootName") or "Point_Root"),
+            spine_scale_name=str(calib.get("spineScaleName") or "Spine_Scale"),
+            cv_point_name=str(calib.get("cvPointName") or "Cv_Point"),
         )
         scene = build_scene_model(
             store,
@@ -902,6 +915,8 @@ def cmd_extract(args: argparse.Namespace) -> int:
             profile,
             base_dir=REPO_ROOT,
         )
+        if prefab_warnings:
+            scene.setdefault("warnings", []).extend(prefab_warnings)
         if not getattr(args, "no_festival", False) and not getattr(args, "no_audio", False):
             try:
                 festival_mod.ensure_festival_manifest(

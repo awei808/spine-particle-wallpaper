@@ -1,7 +1,11 @@
 {
-  "_note_flags": "materialTint off (golden folded the tint into startColor by hand); actionEffectMount outOfFrameOnly keeps the calibrated placement of S6's in-frame action prefabs.",
+  "_note_flags": "materialTint off (golden folded the tint into startColor by hand); actionEffectMountSkip keeps the calibrated placement of S6's in-frame action prefabs explicitly (no screen-bounds heuristic).",
   "materialTint": false,
-  "actionEffectMount": "outOfFrameOnly",
+  "respectColorModuleEnabled": false,
+  "actionEffectMountSkip": [
+    "FX_UI/FX_Freesia_S6_Background_chat",
+    "FX_UI/FX_Freesia_S6_Background_touch2"
+  ],
   "skin": "Freesia_S6",
   "canvas": {
     "width": 1700,

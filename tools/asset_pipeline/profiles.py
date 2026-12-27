@@ -40,11 +40,17 @@ DEFAULT_GENERATED_PROFILES_DIR = REPO_ROOT / "work" / "generated-profiles"
 CANDIDATE_PROVENANCE_KIND = "generated_candidate"
 PROFILE_FINGERPRINT_VERSION = "profile-v1"
 
+# Neutral framework defaults.  These are deliberately NOT any skin's measured
+# calibration: per-skin camera FOV / depth layout belongs in
+# ``profiles/overrides/<slug>.json`` (Asuna_S9's fov=59.255924, zBase=-1520,
+# mainSpineZ=-1000, bgSpineZ=-1455 live there).  The neutral fov matches the
+# engine/frameGeometry fallback (75) so an uncalibrated candidate never
+# silently inherits another skin's camera.
 DEFAULT_PROFILE = {
     "canvas": {
         "width": 1700,
         "height": 750,
-        "fov": 59.255924,
+        "fov": 75.0,
         "dpr": "auto",
         "antialias": False,
         "maxFps": 60,
@@ -52,7 +58,7 @@ DEFAULT_PROFILE = {
         "cameraX": 0.0,
     },
     "calibration": {
-        "zBase": -1520.0,
+        "zBase": -1000.0,
         "zStep": 10.0,
         "designOffset": {"x": 0.0, "y": 0.0},
         "origin": {"x": 0.0, "y": 0.0},
@@ -60,8 +66,8 @@ DEFAULT_PROFILE = {
         "excludeSprites": [],
         "includeLimitLayers": False,
         "zLayout": {},
-        "mainSpineZ": -1000.0,
-        "bgSpineZ": -1455.0,
+        "mainSpineZ": -500.0,
+        "bgSpineZ": -900.0,
     },
 }
 
@@ -99,20 +105,6 @@ def generated_profile_path(
     return root / "overrides" / f"{slug}.json"
 
 
-# Per-skin deterministic particle overrides for generated candidate profiles.
-# Asuna_S6 `particle2_2` (`FX_Model_smoke09`) binds a scrolling U-repeat texture whose
-# source mesh stops hard at U=1, leaving a diagonal cut on screen right; extending the
-# mesh U by half a tile continues the scrolling smoke into the off-screen margin.
-GENERATED_CANDIDATE_PARTICLE_OVERRIDES: dict[str, dict[str, dict[str, Any]]] = {
-    "Asuna_S6": {
-        "particle2_2": {
-            "meshExtendU": 0.5,
-            "_note": "FX_Model_smoke09 finite mesh ends at U=1; extend the scrolling smoke sheet by 0.5 U to remove the hard diagonal cut.",
-        }
-    }
-}
-
-
 def candidate_profile_document(slug: str) -> dict[str, Any]:
     """Deterministic uncalibrated defaults for skins without a manual profile.
 
@@ -124,9 +116,6 @@ def candidate_profile_document(slug: str) -> dict[str, Any]:
     framing is opt-in via the settings panel or a manual profile.
     """
     calibration = json.loads(json.dumps(DEFAULT_PROFILE["calibration"]))
-    ov = GENERATED_CANDIDATE_PARTICLE_OVERRIDES.get(slug)
-    if ov:
-        calibration["particleOverrides"] = json.loads(json.dumps(ov))
     return {
         "skin": slug,
         "canvas": {
@@ -137,6 +126,9 @@ def candidate_profile_document(slug: str) -> dict[str, Any]:
             "antialias": DEFAULT_PROFILE["canvas"]["antialias"],
             "maxFps": DEFAULT_PROFILE["canvas"]["maxFps"],
             "fitAspect": "width",
+            # Explicit adaptive-width framing: the projector must not need a
+            # profile-source branch to ignore a stale scene.json fitAdaptive.
+            "fitAdaptive": True,
         },
         # New uncalibrated skins have no golden byte-identity constraint:
         # use the full modern particle schema so curves keep Unity endpoint
@@ -200,9 +192,26 @@ def _write_bytes_atomic(path: Path, data: bytes) -> None:
         raise
 
 
+# Pre-2026-12-27 framework defaults (S9-derived values that used to be baked
+# into every generated candidate).  Only used to recognise and migrate old
+# canonical candidate files; new candidates use the neutral DEFAULT_PROFILE.
+_LEGACY_DEFAULT_CANVAS = {"fov": 59.255924}
+_LEGACY_DEFAULT_CALIBRATION = {
+    "zBase": -1520.0,
+    "mainSpineZ": -1000.0,
+    "bgSpineZ": -1455.0,
+}
+
+
+def _apply_legacy_defaults(doc: dict[str, Any]) -> dict[str, Any]:
+    doc["canvas"].update(_LEGACY_DEFAULT_CANVAS)
+    doc["calibration"].update(_LEGACY_DEFAULT_CALIBRATION)
+    return doc
+
+
 def _legacy_free_candidate_document(slug: str) -> dict[str, Any]:
     """Exact pre-2026-12-23 canonical candidate document (for migration only)."""
-    doc = candidate_profile_document(slug)
+    doc = _apply_legacy_defaults(candidate_profile_document(slug))
     canvas = dict(doc["canvas"])
     canvas.pop("fitAspect", None)
     canvas["fitAdaptive"] = False
@@ -225,6 +234,34 @@ def _legacy_free_candidate_document(slug: str) -> dict[str, Any]:
         "FOV is not invented/measured for this skin; framework default is inherited.",
     ]
     return doc
+
+
+def _legacy_adaptive_candidate_document(slug: str) -> dict[str, Any]:
+    """Exact pre-2026-12-27 adaptive-width candidate document (for migration only).
+
+    The old canonical candidate omitted ``canvas.fitAdaptive`` and relied on a
+    projector branch keyed on ``_profile_source`` to ignore a stale
+    ``fitAdaptive:false`` in an extracted scene.json.  The new canonical
+    document writes ``fitAdaptive:true`` explicitly, so the branch can go away.
+    """
+    doc = _apply_legacy_defaults(candidate_profile_document(slug))
+    doc["canvas"].pop("fitAdaptive", None)
+    return doc
+
+
+def _is_legacy_adaptive_candidate(data: dict[str, Any]) -> bool:
+    if not isinstance(data, dict):
+        return False
+    slug = data.get("skin")
+    if not isinstance(slug, str) or not slug:
+        return False
+    expected = _legacy_adaptive_candidate_document(slug)
+    actual = json.loads(json.dumps(data))
+    for doc in (actual, expected):
+        prov = doc.get("_provenance")
+        if isinstance(prov, dict):
+            prov.pop("pipeline_version", None)
+    return actual == expected
 
 
 def _is_legacy_free_candidate(data: dict[str, Any]) -> bool:
@@ -267,7 +304,11 @@ def ensure_generated_candidate(
     if path.is_file():
         try:
             data = json.loads(path.read_text(encoding="utf-8-sig"))
-            if isinstance(data, dict) and not _is_legacy_free_candidate(data):
+            if (
+                isinstance(data, dict)
+                and not _is_legacy_free_candidate(data)
+                and not _is_legacy_adaptive_candidate(data)
+            ):
                 return data
         except Exception:
             pass
@@ -429,10 +470,12 @@ def profile_fingerprint(
                 data = parsed if isinstance(parsed, dict) else None
             except Exception:
                 data = None
-            if isinstance(data, dict) and _is_legacy_free_candidate(data):
+            if isinstance(data, dict) and (
+                _is_legacy_free_candidate(data) or _is_legacy_adaptive_candidate(data)
+            ):
                 # Migrate the fingerprint to the new canonical bytes so an old
-                # extracted package built with the legacy free-framing default
-                # is invalidated even before ensure_generated_candidate rewrites
+                # extracted package built with a legacy candidate default is
+                # invalidated even before ensure_generated_candidate rewrites
                 # the file.
                 h.update(b"generated_candidate\0")
                 _hash_bytes_into(h, candidate_profile_bytes(slug), path.name)

@@ -42,6 +42,16 @@ import { Configs, FrameFillMode, FrameRect } from './config.type';
 /** 测试/缺省场景（读不到 config 尺寸时）使用的设计画布尺寸 */
 export const DEFAULT_FRAME_DESIGN_SIZE = { width: 1700, height: 750 };
 
+/**
+ * Single source of truth for the effective fit-aspect alignment.
+ * Only an explicit `'height'` selects height; missing/unknown values fall back
+ * to the desktop default `'width'` (same rule in initScene, readView and the
+ * limitEdge stripping in index.ts).
+ */
+export const resolveFitAspect = (cfg: {
+  fitAspect?: string;
+}): 'width' | 'height' => (cfg.fitAspect === 'height' ? 'height' : 'width');
+
 const isFiniteNum = (v: unknown): v is number =>
   typeof v === 'number' && isFinite(v);
 

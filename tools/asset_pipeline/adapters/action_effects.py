@@ -90,9 +90,12 @@ def build_action_effects(
     noise_curve_extended: bool | None = None,
     uv_drift_from_material: bool | None = None,
     ui_canvas_inverse_scale: float = 30.0,
-    respect_color_module_enabled: bool = False,
+    local_scale_ui_px_hint: float | None = None,
+    respect_color_module_enabled: bool = True,
     material_tint: bool = True,
     node_rotation: str = "world",
+    normalize_root_scale: bool = False,
+    normalize_root_scale_if_inverse_of: float | None = None,
 ) -> dict[str, Any]:
     """Return ``{actionEffects, particles, bindings, effectOrders, warnings}`` for a controller."""
     warnings: list[str] = []
@@ -178,7 +181,8 @@ def build_action_effects(
                 bg_asset_path=asset_path,
                 entity_asset_path=None,
                 candidates=all_cands,
-                normalize_root_scale=True,
+                normalize_root_scale=normalize_root_scale,
+                normalize_root_scale_if_inverse_of=normalize_root_scale_if_inverse_of,
             )
         except Exception as exc:
             warnings.append(
@@ -205,6 +209,7 @@ def build_action_effects(
                     noise_curve_extended=noise_curve_extended,
                     uv_drift_from_material=uv_drift_from_material,
                     ui_canvas_inverse_scale=ui_canvas_inverse_scale,
+                    local_scale_ui_px_hint=local_scale_ui_px_hint,
                     respect_color_module_enabled=respect_color_module_enabled,
                     material_tint=material_tint,
                     node_rotation=node_rotation,

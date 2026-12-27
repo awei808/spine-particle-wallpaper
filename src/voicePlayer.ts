@@ -637,8 +637,12 @@ export const createVoicePlayer = (
       return;
     }
 
-    // ③ 能力探测：跳过硬不支持的格式
+    // ③ 能力探测：只用于排序，不彻底删除候选。
+    // canPlayType 可能误报（例如说 ogg 支持但文件不存在，或把可解码的 m4a
+    // 判成不支持）；把探测为支持的放前面、不支持的放后面，前面的都失败时
+    // 仍会实测后面的格式，避免把唯一可用的格式剪掉。
     const usable = chain.filter((c) => canPlay(audio, c.ext));
+    const rejected = chain.filter((c) => !canPlay(audio, c.ext));
     if (usable.length === 0) {
       // fail-safe：探测说全都不支持时不信它，按原顺序实测（WE CEF 的 m4a 已实测不支持，见文件头）
       if (!warnedProbe && chain.length > 1) {
@@ -649,8 +653,8 @@ export const createVoicePlayer = (
           chain.map((c) => c.ext).join(' / ')
         );
       }
-    } else {
-      chain = usable;
+    } else if (rejected.length) {
+      chain = usable.concat(rejected);
     }
 
     // ④ 命中记忆：同词干上次成功的扩展名提到最前

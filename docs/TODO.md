@@ -1,6 +1,6 @@
 # TODO
 
-> 最后更新：2026-12-25
+> 最后更新：2026-12-27
 > 本文件只保留**尚未完成 / 未优先处理**的事项；已完成的审查修复与落地记录已从本文件移除
 > （历史见 git；自定义事件系统、事件文件化等旧记录归档在
 > `docs/archive/2026-10/TODO_落地记录_2026-10-21.md`）。
@@ -101,6 +101,34 @@
 
 - 本地环境：`public/assets/` 为本地开发素材（gitignored）；`demo/S9_盛夏游乐场/` 为唯一入库演示工程；
   原外置生成器/录制脚本所在素材目录清理后已丢失。
+
+### 1.8 基础设定与游戏对齐（2026-12-27 审计）
+
+> 背景：游戏 `MainCity` 场景 `Main Camera` 是正交相机（orthographic size 37.5），
+> `mainui.prefab` CanvasScaler 为 1334×750 / match height；引擎当前是透视相机 + 合成 z +
+> 1700×750 设计画布。完整审计见
+> `docs/reports/REPORT_引擎与游戏基础设定差异审计_2026-12-27.md`
+> （另见 `docs/reports/REPORT_非通用兼容逻辑审查_2026-12-26.md`）。
+
+**必须改**
+
+| # | 项 | 现状 / 目标 |
+|---|---|---|
+| 1 | 投影模型 | 引擎 `PerspectiveCamera` + fov + 合成 z；游戏是正交 UI 相机。目标：增加正交投影模式（保留透视 legacy 兼容），2D 层用常数 `s`，3D 粒子按正交投影。 |
+| 2 | 世界单位 / 缩放 / 重力 | 引擎 `s(z)` 按 fov/z 反推、Local scaling 用 `30.0`/`5.0` 魔法数、重力乘 `unitScale`；游戏 1 设计 px = 0.1 世界单位（750px ↔ 75 世界单位）。目标：统一 `worldUnitsPerPrefabUnit`，从 CanvasScaler/Transform 推导。 |
+| 3 | CanvasScaler 来源 | 管线只走皮肤 prefab，读不到 CanvasScaler（`gameFraming.available=false`）；真实 CanvasScaler 在 `03_prefabs/ui.ab` 的 `mainui.prefab`（1334×750、match height），相机在 `01_scenes/maincity.ab` 的 `buildplayer-maincity` SerializedFile。目标：读这两个来源并写入 `gameFraming`。 |
+| 4 | Spine 轨道 / 混合 | 引擎 track 0 idle + track 2 触摸叠加，`0.25s` mix 硬编码；游戏单角色骨架，动作由 `CfgSoulSpineActionTable` 驱动，mix 应来自骨架 `defaultMix`/动画数据。目标：mix 可配置/读骨架，轨道模型与游戏对齐（叠加可保留为 opt-in）。 |
+| 5 | 粒子投影 / 深度 | 引擎透视 fov + 合成 z，粒子顶点 z=0、3D 方向正交投影；游戏正交相机下 z 不改变屏幕尺寸。目标：随投影模型一起改，粒子 z/3D 形状/旋转/排序按正交语义。 |
+
+**可以改**
+
+| # | 项 | 现状 / 目标 |
+|---|---|---|
+| 1 | 输入 / 热区 | 引擎按 1700 宽设计空间 + 宽适配投影；游戏按 1334×750 按高 Canvas + GraphicRaycaster。目标：热区在游戏 CanvasScaler 空间定义，用同一投影源映射到视口。 |
+| 2 | 指针拖尾 / 骨骼跟随 | `pointerTrail.planeZ=-100`、`unproject` 依赖透视相机；游戏无此透视平面语义（桌面扩展）。目标：正交分支/配置化，去 S9 常量。 |
+| 3 | 待机 / 问候 / 冷却时间 | 引擎 25s/3s/15s/5s 等自定，cooldown/quota/priority 是扩展；游戏表只有问候时段/StandbyAction/TouchFeedback/MarryAction。目标：写入 config 并标注扩展来源，事件时序与暂停恢复一起测试。 |
+
+> 2026-12-27 子代理调查结论：Spine PMA/straight alpha **保留当前直通 alpha 管线**（V4.4 ETC2 净化 → 反预乘 → 2px RGB bleed），不整体切 PMA；待补 `Screen` 混合预乘的防御性修复（当前游戏 361 个骨骼中 0 个 Screen 槽，属潜在 bug）。
 
 ## 2. 已知限制
 

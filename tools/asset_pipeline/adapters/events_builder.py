@@ -154,7 +154,20 @@ def build_builtin_events(
         if aid is not None
     }
     if not has_action_family and marry_ids:
-        action_family = {"id": "postMarry", "matchSuffix": "_marry"}
+        # Defaults preserve the historical postMarry/_marry synthesis; a
+        # profile can override id/suffix/labels via events.synthesizedFamily.
+        synth_cfg = (
+            ev_cfg.get("synthesizedFamily")
+            if isinstance(ev_cfg.get("synthesizedFamily"), dict)
+            else {}
+        )
+        action_family = {
+            "id": str(synth_cfg.get("id") or "postMarry"),
+            "matchSuffix": str(synth_cfg.get("matchSuffix") or "_marry"),
+        }
+        for key in ("label", "actionLabel"):
+            if isinstance(synth_cfg.get(key), str) and synth_cfg[key]:
+                action_family[key] = synth_cfg[key]
         has_action_family = True
         meta["synthesizedFamily"] = dict(action_family)
 

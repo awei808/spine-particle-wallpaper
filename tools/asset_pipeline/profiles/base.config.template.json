@@ -1,7 +1,7 @@
 {
   "width": 1700,
   "height": 750,
-  "fov": 59.255924,
+  "fov": 75.0,
   "dpr": "auto",
   "antialias": false,
   "maxFps": 60,

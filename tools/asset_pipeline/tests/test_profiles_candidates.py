@@ -212,7 +212,7 @@ class CandidateProfileTest(unittest.TestCase):
             self.assertEqual(prov["framing"]["mode"], "adaptive_width")
             self.assertEqual(prov["framing"]["fitAdaptive"], True)
             self.assertEqual(prov["framing"]["fitAspect"], "width")
-            self.assertNotIn("fitAdaptive", raw["canvas"])
+            self.assertIs(raw["canvas"]["fitAdaptive"], True)
             self.assertEqual(raw["canvas"]["fitAspect"], "width")
             self.assertNotIn("frameRect", raw["canvas"])
             # FOV is inherited framework default, not measured/invented here.
@@ -222,8 +222,8 @@ class CandidateProfileTest(unittest.TestCase):
             # tangents survive; material _UV_t drift remains enabled.
             self.assertEqual(raw["particleSchema"], "extended")
             self.assertIs(raw["uvDriftFromMaterial"], True)
-            # merged profile still gets the framework default canvas/fov
-            self.assertEqual(prof["canvas"]["fov"], 59.255924)
+            # merged profile still gets the neutral framework default canvas/fov
+            self.assertEqual(prof["canvas"]["fov"], 75.0)
             self.assertEqual(cand.read_bytes(), candidate_profile_bytes("T_S1"))
 
             stat1 = cand.stat()
@@ -363,8 +363,8 @@ class CandidateProfileTest(unittest.TestCase):
                     base_dir=Path("."),
                 )
             self.assertEqual(seen, [True])
-            # Manual profiles without an explicit flag keep the legacy false
-            # default so golden-pinned skins stay byte-identical.
+            # Manual profiles follow the same Unity semantics by default;
+            # golden-pinned profiles opt out explicitly with false.
             manual = profiles / "overrides" / "T_S1.json"
             manual.write_text(
                 json.dumps({"skin": "T_S1", "canvas": {"fitAspect": "width"}}),
@@ -387,7 +387,7 @@ class CandidateProfileTest(unittest.TestCase):
                     prof_manual,
                     base_dir=Path("."),
                 )
-            self.assertEqual(seen, [False])
+            self.assertEqual(seen, [True])
 
     def test_candidate_scene_config_is_adaptive_width_without_invented_fov_or_frame_rect(self):
         with tempfile.TemporaryDirectory() as td:
@@ -411,10 +411,10 @@ class CandidateProfileTest(unittest.TestCase):
                 prof,
                 base_dir=Path("."),
             )
-            self.assertNotIn("fitAdaptive", scene["canvas"])
+            self.assertIs(scene["canvas"]["fitAdaptive"], True)
             self.assertEqual(scene["canvas"]["fitAspect"], "width")
             self.assertNotIn("frameRect", scene["canvas"])
-            self.assertEqual(scene["canvas"]["fov"], 59.255924)
+            self.assertEqual(scene["canvas"]["fov"], 75.0)
             self.assertEqual(scene["profile_provenance"]["source"], "generated_candidate")
             self.assertFalse(scene["profile_provenance"]["calibrated"])
             self.assertEqual(scene["unsupported"], [])
@@ -437,12 +437,12 @@ class CandidateProfileTest(unittest.TestCase):
                 ),
                 1,
             )
-            self.assertNotIn("fitAdaptive", cfg)
+            self.assertIs(cfg["fitAdaptive"], True)
             self.assertEqual(cfg["fitAspect"], "width")
             self.assertNotIn("frameRect", cfg)
             self.assertNotIn("minAspect", cfg)
             self.assertNotIn("maxAspect", cfg)
-            self.assertEqual(cfg["fov"], 59.255924)
+            self.assertEqual(cfg["fov"], 75.0)
             self.assertIn("generated uncalibrated candidate profile", " ".join(warnings))
 
             # manual profile wins: no candidate warning + no candidate provenance
@@ -549,7 +549,7 @@ class CandidateProfileTest(unittest.TestCase):
                 resolve_audio=False,
             )
             cfg = json.loads((out / "assets" / "config.json").read_text(encoding="utf-8"))
-            self.assertNotIn("fitAdaptive", cfg)
+            self.assertIs(cfg["fitAdaptive"], True)
             self.assertEqual(cfg["fitAspect"], "width")
             self.assertNotIn("frameRect", cfg)
             saved = json.loads((out / "project_manifest.json").read_text(encoding="utf-8"))
@@ -928,7 +928,7 @@ class BatchStateProvenanceTest(unittest.TestCase):
             )
             self.assertEqual(project_manifest["profile"]["source"], "generated_candidate")
             cfg = json.loads((out / "T_S1" / "assets" / "config.json").read_text(encoding="utf-8"))
-            self.assertNotIn("fitAdaptive", cfg)
+            self.assertIs(cfg["fitAdaptive"], True)
             self.assertEqual(cfg["fitAspect"], "width")
             self.assertNotIn("frameRect", cfg)
             # candidate persisted only in the generated store
@@ -1151,9 +1151,12 @@ class ReviewFollowupTest(unittest.TestCase):
 
 
 class GeneratedCandidateParticleOverrideTest(unittest.TestCase):
-    def test_asuna_s6_candidate_extends_smoke_mesh_u(self):
+    def test_asuna_s6_override_lives_in_manual_profile_not_candidate_generator(self):
         doc = candidate_profile_document("Asuna_S6")
-        po = doc["calibration"].get("particleOverrides") or {}
+        self.assertNotIn("particleOverrides", doc["calibration"])
+        manual = Path(__file__).resolve().parents[1] / "profiles" / "overrides" / "Asuna_S6.json"
+        data = json.loads(manual.read_text(encoding="utf-8"))
+        po = data["calibration"].get("particleOverrides") or {}
         self.assertEqual(po["particle2_2"]["meshExtendU"], 0.5)
         self.assertNotIn("particleOverrides", candidate_profile_document("T_S1")["calibration"])
 

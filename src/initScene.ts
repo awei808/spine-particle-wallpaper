@@ -38,6 +38,7 @@ import {
   resolveFrameRectForViewport,
   scaleFrameRect,
   sameFrameRect,
+  resolveFitAspect,
 } from './frameGeometry';
 
 /**
@@ -813,8 +814,7 @@ export const initScene = (configs: Configs) => {
      *   时都回落到缺省的宽对齐，与 `settingsStore.readView` 的解析口径**完全一致**
      *   （两处必须同向，否则会出现"面板显示按宽、实际按高渲染"的假象）。
      */
-    const fitAspect: 'width' | 'height' =
-      configs.fitAspect === 'height' ? 'height' : 'width';
+    const fitAspect: 'width' | 'height' = resolveFitAspect(configs);
     /** 设计态的半高正切（= tan(fovDesign/2)），`'height'` 基准下就是实际值 */
     const tanHalfDesign = Math.tan((fovDesign * Math.PI) / 360);
 

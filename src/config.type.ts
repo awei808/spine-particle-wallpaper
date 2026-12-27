@@ -423,7 +423,7 @@ export type FerrisWheelConfig = {
   /** 轿厢姿态角模式。缺省 `gravity` */
   cabinMode?: 'gravity' | 'game';
   /**
-   * 哪些粒子组算"轿厢"。缺省用 `DEFAULT_CABIN_GROUPS`。
+   * 哪些粒子组算"轿厢"。必须由配置显式声明；缺省 `[]`（不干预任何粒子）。
    *
    * ★ 显式名单而不是代码里 `/^chexiang/` 硬匹配：换皮肤后组名会变，
    *   名单放在 config 里改一行即可（`nodeRotZ` 那 16° 的相位差也在这个命名体系里）。
@@ -432,7 +432,7 @@ export type FerrisWheelConfig = {
   /**
    * **轿厢图元自带的重力倾角（度）**，用于抵消素材里那一份（见本类型顶部 2026-10-11 修正）。
    *
-   * 缺省 **15**（= 本项目实测：图元按画面重力画，相对画布歪约 15°）。
+   * 必须由配置显式声明；缺省 **0**（不补偿）。S9 实测值为 15°。
    * 语义：轿厢出生朝向 = `cabinMode` 给的角度 **+ 本值** ⇒ 补偿后 `startRotation`
    * 的面值就是画布坐标下的真实渲染角。
    *
@@ -441,12 +441,6 @@ export type FerrisWheelConfig = {
    */
   spriteTiltDeg?: number;
 };
-
-/** `FerrisWheelConfig.cabinGroups` 的缺省值（解包命名：`chexiang` / `chexiang (1)`） */
-export const DEFAULT_CABIN_GROUPS: readonly string[] = [
-  'chexiang',
-  'chexiang (1)',
-];
 
 /**
  * 「壁纸独立设置」页里**面板认得并能渲染**的设置项。

@@ -158,7 +158,9 @@ class ColorModuleRgbTest(unittest.TestCase):
         }
         out = _color_module_cfg(col, False)
         self.assertNotIn("colorKeys", out)
-        self.assertEqual(out["alphaSource"], "constant")
+        self.assertEqual(out["alphaSource"], "disabled")
+        legacy = _color_module_cfg(col, False, respect_disabled=False)
+        self.assertEqual(legacy["alphaSource"], "constant")
 
     def test_color_and_alpha_key_times_are_independent(self):
         # Color keys use slots 0..1 at ctime; alpha keys use slots 0..2 at atime.
@@ -196,7 +198,7 @@ class ColorModuleRgbTest(unittest.TestCase):
                 mode=3,
             ),
         }
-        legacy = _color_module_cfg(col, False)
+        legacy = _color_module_cfg(col, False, respect_disabled=False)
         self.assertEqual(legacy["alphaSource"], "constant")
         self.assertNotIn("alphaKeysMin", legacy)
         self.assertNotIn("alphaMix", legacy)

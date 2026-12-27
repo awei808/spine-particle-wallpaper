@@ -97,7 +97,11 @@
   },
   "ferrisWheel": {
     "cabinMode": "gravity",
-    "spriteTiltDeg": -15
+    "cabinGroups": [
+      "chexiang",
+      "chexiang (1)"
+    ],
+    "spriteTiltDeg": 15
   },
   "wallpaperSettings": {
     "label": "盛夏游乐场",

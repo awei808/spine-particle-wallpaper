@@ -123,10 +123,11 @@ work/extracted/<slug>/
 - **优先级**：显式 `--override <path>`（只允许单目标）> 手动 slug profile >
   生成候选 > 框架默认。`batch` / `unpack` 匹配到多个目标时再传单个 `--override` 会直接报错
   （提示改用 `profiles/overrides/<slug>.json` 或 `--only` 单目标），避免误复用。
-- **候选默认 = 自适应按宽 + 扩展粒子 schema**：候选显式 `canvas.fitAspect: "width"`，**省略
-  `fitAdaptive`**（运行时缺省 `true`，即自适应按宽，适配桌面 16:9/16:10；手机 20:9 / 与游戏内
+- **候选默认 = 自适应按宽 + 扩展粒子 schema**：候选显式 `canvas.fitAspect: "width"` 与
+  `canvas.fitAdaptive: true`（自适应按宽，适配桌面 16:9/16:10；手机 20:9 / 与游戏内
   按高一致由手动 profile 显式写 `fitAspect: "height"`），也省略 `frameRect`（自适应模式不需要）。
-  不发明/测量 FOV（候选文件不写 `fov`，沿用框架默认并用同一值做 mesh 投影）。若作者在
+  不发明/测量 FOV（候选文件不写 `fov`，沿用中性框架默认 `75` 并用同一值做 mesh 投影；S9 的
+  `59.255924` 等实测值只留在各自 profile）。若作者在
   `profile.config.frameRect` 显式写了合法矩形则保留（自由取景用）；`scene.canvas.frameRect` 优先于
   config；非法/非有限/正宽高规则见 `tools/asset_pipeline/framing.py`。旧版遗留的规范自由取景候选
   （`_provenance.framing.mode:"free"` 且未被人为修改）会在下次加载时自动迁移，编辑过的候选不覆盖。
@@ -349,10 +350,16 @@ profile 开关（`profiles/overrides/<slug>.json` 顶层，或 `calibration` 下
 | --- | --- | --- | --- |
 | `materialTint` | `true` | 解析并写出材质颜色乘子 `tint` | S6 / S8 / S9：`false`（golden 把 `2×_TintColor` 手工折进了 `startColor`） |
 | `emitIsCharacter` | `true` | 写出 `isCharacter` | S9：`false`（demo golden 早于该字段） |
-| `actionEffectMount` | `"always"` | 动作特效挂到 `Point_Root` | S6：`"outOfFrameOnly"`（保留其帧内特效的校准位置） |
+| `respectColorModuleEnabled` | `true` | 关闭的 ColorModule 输出 `alphaSource:"disabled"`（Unity 语义） | S6 / S8 / S9：`false`（golden 依赖残留 alphaKeys） |
+| `actionEffectMountSkip` | `[]` | 显式列出不挂到 `Point_Root` 的动作特效 prefab | S6：`FX_UI/FX_Freesia_S6_Background_chat`、`..._touch2` |
+| `rotateSelfParticles` | `[]` | 显式列出绕枢轴自转的粒子（不再由 `renderer.alignment==2` 推断） | S9：`["motianl"]` |
 | `particleNodeRotation` | `"world"` | 发射器朝向用世界旋转 | S9：`"local"`（demo 的游乐设施粒子挂在旋转父节点下，两者只是不同时刻的快照） |
+| `normalizeActionRootScale` | `false` | 强制把动作 prefab 根缩放归一为 1；默认只归一化 `root scale ≈ 1/ui_per_spine` 的挂载伪影 | Freesia_S5 走自动检测 |
+| `localScaleUiPxHint` | `5.0` | Local scaling 节点自身缩放超过该值视为已是 UI 像素 | 可按皮肤覆盖 |
+| `mainSpine` | 自动 | 显式指定主骨架（骨架名或节点名）；默认取拥有动作动画的骨架 | 可按皮肤覆盖 |
+| `limitLayerPaths` / `limitLayerNodes` | `[]` | 额外限制层路径子串 / 节点名（替代 `layer_05_limit` 硬编码） | 可按皮肤覆盖 |
 
-验证：`python -m unittest discover -s tools/asset_pipeline/tests -t .`（84 个）；golden：S6 / S8 PASS，
+验证：`python -m unittest discover -s tools/asset_pipeline/tests -t .`（255 个）；golden：S6 / S8 PASS，
 S9 仅剩下文「P1 验证结果」列出的两处已知 spine 差异。修复明细与前后对比见
 `docs/reports/REPORT_批量管线审查修复_2026-12-19.md`。
 
@@ -494,8 +501,8 @@ S9 产物：`build/wallpapers/Asuna_S9/`（含 `assets/`、`project_manifest.jso
   `mode: draw_schedule`：images/spines/particles 按 `(order, dfs)` 排序从 `start` 起 `step` 递推，
   支持 `fixedZ` 钉死、`spineOrder` 给 entity 多层 Spine 排序、`actionParticles` 的 `append`（S6）
   或 `anchor`（S8，贴主 Spine z + offset + step）；S8 的 `includeLimitLayers:false` 跳过 limit 层。
-  未校准皮肤（空 `zLayout`）默认使用 `draw_schedule`（按 prefab 的 `order`/`dfs`，粒子按完整 `path`
-  映射避免同名节点互相覆盖）；只有显式写了 `zLayout` 但没写 `mode` 的旧配置才回退 `legacy`。
+  所有皮肤默认使用 `draw_schedule`（按 prefab 的 `order`/`dfs`，粒子按完整 `path`
+  映射避免同名节点互相覆盖）；只有显式写 `mode: "legacy"` 的 profile（如 S9）才走旧布局。
   override 列表：Asuna_S9 / Asuna_S8 / Freesia_S6 / Colcher_S2（`Colcher_S2` 仅记录游戏 UI 画布
   `uiCanvasInverseScale: 30.0` 与 `respectColorModuleEnabled: true`，不再用 `particleOverrides`
   手改动作粒子位置/尺寸/颜色；动作特效的挂载/缩放/渐变/形状全部走共享解码）。
@@ -534,24 +541,24 @@ S9 产物：`build/wallpapers/Asuna_S9/`（含 `assets/`、`project_manifest.jso
   Asuna_S9 `yun` 云层在 `profiles/overrides/Asuna_S9.json` 的 `calibration.particleOverrides` 中显式开启）；
   2026-12-26 起材质解码补上 `_mask02` 第二遮罩槽（`UVliudong` / `UVliudong_Blended02`）：输出
   `mask02FileName` / `mask02UvScale` / `mask02UvOffset` / `mask02Wrap` / `mask02DriftX/Y`，meta 带
-  `mask02_texture` 供 projector 导出 PNG；生成候选 profile 可为指定粒子写 `calibration.particleOverrides`
-  （如 Asuna_S6 `particle2_2.meshExtendU=0.5`，在引擎端沿规则 UV 网格 U 方向外推可 repeat 滚动烟雾，
-  消除源网格 U=1 的直切边；去重后缀 `_2` 之后会再次应用 override）；
+  `mask02_texture` 供 projector 导出 PNG；profile 可为指定粒子写 `calibration.particleOverrides`
+  （如 `profiles/overrides/Asuna_S6.json` 的 `particle2_2.meshExtendU=0.5`，在引擎端沿规则 UV 网格 U
+  方向外推可 repeat 滚动烟雾，消除源网格 U=1 的直切边；去重后缀 `_2` 之后会再次应用 override）；
   `renderMode=1` (Stretched) 额外输出
   `velocityScale`/`lengthScale`（缺省会让粒子长度为 0 不可见；仅 Stretched 输出，保持 S6/S8/S9 golden 逐字节兼容）；
-  `_UV_t` 漂移仅在 Shader `m_PropInfo.m_Props` 声明 `_UV_t` 时启用；legacy Animation 旋转曲线→`groupRotation`
-  （`alignment==2` 追加 `rotateSelf`）；`unsupported/warnings` 写入 scene_model。
+  `_UV_t` 漂移仅在 Shader `m_PropInfo.m_Props` 声明 `_UV_t` 时启用（默认开启，与 particleSchema 解耦）；
+  legacy Animation 旋转曲线→`groupRotation`（`rotateSelf` 由 profile `rotateSelfParticles` 显式声明）；
+  `unsupported/warnings` 写入 scene_model。
   形状 `m_Scale` → `shape.boxX/boxY`：legacy 也会对 Box(5)/ConeVolume(8) 或非 (1,1) 缩放输出
   （Colcher 光圈 Box(42,15)、内层闪点 Cone(1.5,1.5)、动作烟雾 Box(0,2)、Akaset 大型发射盒）；
   `startColor` 的 TwoColors/梯度（`minMaxState != 0`）在 legacy schema 也输出 `startColorGradient`
   （蓝↔白蝴蝶/光圈、动作粒子双色；mode=2 TwoColors 时引擎逐粒子首/末键二选一，不再做中间插值）；
-  动作特效 prefab 按 `effect_prefab` 分组判断是否位于本地坐标（`|x|>width` 或 `|y|>height`，如
-  Colcher y≈8367、S8 y≈1829），越界组挂到实体 `Point_Root` 变换（位置 × 实体全局缩放 + 全局平移；
+  动作特效 prefab 默认全部挂到实体 `Point_Root` 变换（位置 × 实体全局缩放 + 全局平移；
   挂载 Z 旋角同步到 `nodeRotZ`/`nodeQuat`/`emitDir`；Hierarchy 粒子尺寸再乘挂载缩放均值，Local
-  保持 30×）；S6 画面内 prefab（|x|≤width, |y|≤height）保持原样；越界但缺 `Point_Root` 时写 warning。
-  动作特效 prefab 根 `RectTransform` 的 scale 在走树前归一化为 1（根缩放是挂载/作者态产物，
-  如 Freesia_S5 `FX_Freesia_S5_Background_Touch01` 根 scale 1.775=1/`ui_per_spine`；不再把子粒子
-  位置/localScale 放大 1.775 倍推出画面，2026-12-23）。
+  保持 30×）；golden 需要保留原坐标的 prefab 在 profile 的 `actionEffectMountSkip` 显式列出（S6）；
+  缺 `Point_Root` 时写 warning。动作特效 prefab 根 `RectTransform` 的 scale 只在检测为
+  `1/ui_per_spine` 挂载伪影（如 Freesia_S5 `FX_Freesia_S5_Background_Touch01` 根 scale
+  1.775=1/`ui_per_spine`）或 profile 显式 `normalizeActionRootScale: true` 时归一化为 1。
   贴图层节点支持 Unity UI `Mask` / `RectMask2D` 裁剪（子层输出世界单位 `clipRect`，跳过
   `m_ShowMaskGraphic=0` 的遮罩图形层）与 NGUI `TweenPosition`（子层输出 `motion`/`motions`：
   `dx/dy/duration/style/delay`，循环/往返/单次）；引擎 `TextureAnimator` 注入片元裁剪并按
@@ -559,13 +566,10 @@ S9 产物：`build/wallpapers/Asuna_S9/`（含 `assets/`、`project_manifest.jso
   粒子 `startRotation3D` + `nodeQuat` + `RenderAlignment=Local` 按 Unity 2022.3 BakeMesh 实测
   在节点本地系合成 `Ry(-ry)·Rx(-rx)·Rz(rot)` 后再经完整四元数投影（Freesia_S5 `yumao` 的
   `startRotationX=90°` 不再被压成零面积；未开启 nodeQuat/View 对齐仍走旧 2D 投影口径）。
-  `ColorModule.enabled=false` 默认仍保留旧 golden 的残留 alphaKeys 近似（`alphaSource: constant`）；
-  profile/calibration 打开 `respectColorModuleEnabled: true` 时解码器输出 `alphaSource: disabled`，
-  引擎对该标记强制 alpha 恒定（Colcher_S2 楼梯花不再闪；S9/S6/Akaset 既有粒子渲染不变）。
-  **生成的候选 profile（`_profile_source=generated_candidate`）默认按 Unity 语义启用
-  `respectColorModuleEnabled=true`**（未显式写该键时）——关闭的 ColorModule 不得套用残留 alphaKeys
-  （Lilyiro_S4 蜡烛火苗 / Freesia_S5 `lizi` 等不再周期性闪烁）；手工/golden profile 未写该键仍保持
-  旧默认 false，保证已校准工程逐位不变。改动解码器后对已有 `work/extracted/` 需 `--refresh-extracted`
+  `ColorModule.enabled=false` 默认按 Unity 语义输出 `alphaSource: disabled`（不套用残留 alphaKeys；
+  Lilyiro_S4 蜡烛火苗 / Freesia_S5 `lizi` 等不再周期性闪烁），引擎对该标记强制 alpha 恒定；
+  依赖旧残留梯度近似的 golden profile（S6/S8/S9）显式写 `respectColorModuleEnabled: false`。
+  改动解码器后对已有 `work/extracted/` 需 `--refresh-extracted`
   （或 `unpack --force`）才会重新生成 `alphaSource` / `emitDir`。
   P2 增加 `particleSchema: extended`（梯度/预乘后斜率/3D/噪声扩展字段）、按节点 `particleSchemaOverrides`、
   `particleRendererStyle`（S8 为 `alignment_only`）、`particleTrailField`、`shapeBoxFieldsAll`、

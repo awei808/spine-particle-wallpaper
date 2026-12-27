@@ -52,7 +52,6 @@ import {
   TriggerPhase,
   ActionEffectConfig,
   ActionEffectsConfig,
-  DEFAULT_CABIN_GROUPS,
 } from './config.type';
 import {
   buildFamilyRegistry,
@@ -112,7 +111,7 @@ import {
   IdleSequenceController,
 } from './idleSequence';
 import { createSettingsPanel, SettingsPanel } from './settingsPanel';
-import { maxFrameRectOf } from './frameGeometry';
+import { maxFrameRectOf, resolveFitAspect } from './frameGeometry';
 import { createDisclaimer, DisclaimerModal } from './disclaimer';
 import { createArchive, ArchivePanel } from './archive';
 import {
@@ -427,7 +426,7 @@ const main = async () => {
     readOverrides(),
     buildFamilyRegistry(rawConfigs.subtitle?.eventFamilies)
   );
-  const configs: Configs = applyOverrides(rawConfigs, storedOverrides);
+  let configs: Configs = applyOverrides(rawConfigs, storedOverrides);
   /**
    * ★ 子发射器配置校验接入（2026-12-18，P1 #25 死代码清理）。
    *
@@ -492,10 +491,11 @@ const main = async () => {
    * 放在这里（`Scene.initScene` 之前）是为了让它们连**露黑检测**也不参与 ——
    * 否则遮幅会以"自己盖黑了自己"的方式把 `detectLeak` 骗过去，报"未露黑"。
    *
-   * 详见 `config.type.ts` 的 `limitEdge`。缺省（`'height'` 且自适应）与老工程不受影响。
+   * 详见 `config.type.ts` 的 `limitEdge`。缺省按宽（`resolveFitAspect`）同样剔除。
    */
+  const effectiveFitAspect = resolveFitAspect(configs);
   if (
-    (configs.fitAspect === 'width' || configs.fitAdaptive === false) &&
+    (effectiveFitAspect === 'width' || configs.fitAdaptive === false) &&
     configs.meshes
   ) {
     const kept = configs.meshes.filter(
@@ -507,7 +507,9 @@ const main = async () => {
         configs.fitAdaptive === false ? '自由取景' : '按宽基准',
         configs.meshes.length - kept.length
       );
-      configs.meshes = kept;
+      // Build a new config object instead of mutating the shared rawConfigs
+      // meshes array (default view / probes still read rawConfigs).
+      configs = { ...configs, meshes: kept };
     }
   }
   const fitApi = Scene.initScene(configs);
@@ -797,6 +799,7 @@ const main = async () => {
      * 只有自由取景（`freeFrame=true`）的 `game` 预设降级为底部字幕条。
      */
     getAnchorFit: () => designFitOf(),
+    canvas: { width: configs.width, height: configs.height },
   });
   /**
    * 语音播放器。未启用（`subtitle.audio.enabled:false`）时为 `null` ⇒ 静音播放。
@@ -2078,8 +2081,22 @@ const main = async () => {
    * ★ 只给"轿厢组"传，其余粒子系统一律 `undefined` ⇒ `ParticleAnimator` 不干预
    *   它们的出生朝向（飞鸟/气球/云各有各的 `startRotation`，不能被误伤）。
    */
-  const cabinMode = configs.ferrisWheel?.cabinMode ?? 'gravity';
-  const cabinGroups = configs.ferrisWheel?.cabinGroups ?? DEFAULT_CABIN_GROUPS;
+  const ferrisWheel = configs.ferrisWheel;
+  const cabinMode =
+    ferrisWheel?.cabinMode ?? (ferrisWheel ? 'gravity' : undefined);
+  const cabinGroups =
+    ferrisWheel?.cabinGroups ??
+    (ferrisWheel ? ['chexiang', 'chexiang (1)'] : []);
+  if (
+    ferrisWheel &&
+    (!ferrisWheel.cabinMode ||
+      !ferrisWheel.cabinGroups ||
+      ferrisWheel.spriteTiltDeg === undefined)
+  ) {
+    console.warn(
+      '[ferrisWheel] cabinMode/cabinGroups/spriteTiltDeg 未完整声明，使用旧 S9 缺省值；请在 config 中显式声明'
+    );
+  }
   /**
    * 轿厢**图元自带**的重力倾角（度）：抵消素材里那一份（2026-10-11 修正的远古 bug）。
    *
@@ -2089,11 +2106,13 @@ const main = async () => {
    *   一律传 0（`ParticleAnimator` 里也按 0 兜底）⇒ 解包原样不动。
    * ★ 取值理由与量法见 `config.type.ts` 的 `FerrisWheelConfig.spriteTiltDeg`。
    */
-  const cabinSpriteTiltDeg = configs.ferrisWheel?.spriteTiltDeg ?? 15;
+  const cabinSpriteTiltDeg =
+    ferrisWheel?.spriteTiltDeg ?? (ferrisWheel ? 15 : 0);
 
   /**
    * loader
    */
+  let characterSpineCount = 0;
   configs?.meshes?.forEach((meshConfig) => {
     switch (meshConfig?.type) {
       case 'spine': {
@@ -2381,8 +2400,22 @@ const main = async () => {
               typeof meshConfig.isCharacter === 'boolean'
                 ? meshConfig.isCharacter
                 : touchNames.length > 0;
+            if (typeof meshConfig.isCharacter !== 'boolean') {
+              console.warn(
+                '[subtitle] spine %s 未声明 isCharacter，按动画数量回退判定为 %s（请显式声明）',
+                skeletonFile,
+                isCharacter
+              );
+            }
 
             if (isCharacter) {
+              characterSpineCount += 1;
+              if (characterSpineCount > 1) {
+                console.warn(
+                  '[subtitle] 多个 spine 被判定为角色（当前 %s）；只有最后一个会接管触摸/待机',
+                  skeletonFile
+                );
+              }
               /**
                * 只有角色骨架往 `animationDurations` 里写（见该变量的声明处注释）。
                * 必须在挂控制器之前填好 —— `onAction` 回调里会立刻查这张表算字幕时长。
@@ -2596,7 +2629,7 @@ const main = async () => {
                     queueTrack: idleSequence ? IDLE_TRACK : undefined,
                     /**
                      * ★ 正在播动作时点击该怎么处理（`config.subtitle.touchFeedbackMode`，
-                     *   缺省 `'immediate'` = 打断并立刻播新的）。三档语义见该类型的注释，
+                     *   缺省 `'legacy'`，与 touch.ts/settingsStore 一致）。三档语义见该类型的注释，
                      *   用户在「设置 → 事件触发」页可随时改。
                      */
                     touchFeedbackMode: subtitleCfg?.touchFeedbackMode,

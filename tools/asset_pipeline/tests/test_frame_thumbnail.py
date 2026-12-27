@@ -443,11 +443,11 @@ class GameFramingMetadataTest(unittest.TestCase):
         }
         profile = {
             "template": {},
-            "canvas": {"fitAspect": "width"},
+            "canvas": {"fitAspect": "width", "fitAdaptive": True},
             "_profile_source": "generated_candidate",
         }
         cfg, _ = build_config_document(legacy_scene, profile, [])
-        self.assertNotIn("fitAdaptive", cfg)
+        self.assertIs(cfg["fitAdaptive"], True)
         self.assertEqual(cfg["fitAspect"], "width")
         # an explicitly edited candidate keeps its free-framing choice
         profile2 = {
@@ -573,11 +573,11 @@ class LegacyCandidateMigrationTest(unittest.TestCase):
                 encoding="utf-8",
             )
             prof = load_profile("T_S1", profiles_dir=profiles, generated_profiles_dir=gen, repo_root=root)
-            self.assertNotIn("fitAdaptive", prof["canvas"])
+            self.assertIs(prof["canvas"]["fitAdaptive"], True)
             self.assertEqual(prof["canvas"]["fitAspect"], "width")
             raw = json.loads(cand.read_text(encoding="utf-8"))
             self.assertEqual(raw["_provenance"]["framing"]["mode"], "adaptive_width")
-            self.assertNotIn("fitAdaptive", raw["canvas"])
+            self.assertIs(raw["canvas"]["fitAdaptive"], True)
 
             # locally edited legacy candidate (non-canvas extra field) preserved
             edited = _legacy_free_candidate_document("T_S1")

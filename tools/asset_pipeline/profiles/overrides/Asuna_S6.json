@@ -1,0 +1,13 @@
+{
+  "_note": "Asuna_S6 particle2_2 (FX_Model_smoke09) binds a scrolling U-repeat texture whose source mesh stops hard at U=1, leaving a diagonal cut on screen right; extending the mesh U by half a tile continues the scrolling smoke into the off-screen margin. Kept as explicit per-skin data instead of a hardcoded slug branch in the generic candidate generator.",
+  "skin": "Asuna_S6",
+  "particleSchema": "extended",
+  "uvDriftFromMaterial": true,
+  "calibration": {
+    "particleOverrides": {
+      "particle2_2": {
+        "meshExtendU": 0.5
+      }
+    }
+  }
+}

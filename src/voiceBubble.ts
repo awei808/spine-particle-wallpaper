@@ -196,8 +196,9 @@ export const resolveAnchor = (
     anchorU: number;
     anchorV: number;
     bottomMargin: number;
-    gameOffset: { x: number; y: number };
-    charAnchor: { u: number; v: number };
+    gameOffset: { x: number; y: number } | null;
+    charAnchor: { u: number; v: number } | null;
+    canvas?: { w: number; h: number };
   },
   /**
    * 取景信息（可选）。缺省 ⇒ 逐位保持旧口径。
@@ -216,8 +217,17 @@ export const resolveAnchor = (
       // 自由取景：游戏位置无法应用 ⇒ 降级回退为底部字幕条
       return { u: 0.5, v: 1 - style.bottomMargin };
     }
-    const vFromBottom = style.charAnchor.v + style.gameOffset.y / GAME_CANVAS.h;
-    const uDesignFrac = style.charAnchor.u + style.gameOffset.x / GAME_CANVAS.w;
+    if (!style.charAnchor || !style.gameOffset) {
+      // No explicit anchor: never silently fall back to another skin's
+      // measured S9 constants.  Degrade to the bottom subtitle bar instead.
+      console.warn(
+        '[subtitle] position="game" 缺少 charAnchor/gameOffset，降级为底部字幕条'
+      );
+      return { u: 0.5, v: 1 - style.bottomMargin };
+    }
+    const canvas = style.canvas ?? GAME_CANVAS;
+    const vFromBottom = style.charAnchor.v + style.gameOffset.y / canvas.h;
+    const uDesignFrac = style.charAnchor.u + style.gameOffset.x / canvas.w;
     return {
       u: uDesignFrac,
       v: 1 - vFromBottom,
@@ -231,7 +241,10 @@ export const resolveAnchor = (
 };
 
 /** 把 config 里的可选项回填成完整样式 */
-const resolveStyle = (cfg?: SubtitleConfig) => ({
+const resolveStyle = (
+  cfg?: SubtitleConfig,
+  canvas?: { width?: number; height?: number }
+) => ({
   /**
    * 背景皮肤模式。缺省 `css-layered`（大视口/多行观感更好，性能与 PNG 版实测一致）。
    */
@@ -281,13 +294,15 @@ const resolveStyle = (cfg?: SubtitleConfig) => ({
   /** 位置预设：`game`（解包固定位置）/ `bottom`（底部居中）/ `custom`（anchorU/V）。
    *  缺省 `custom` = 旧行为；本包 config.json 显式配 `game`。 */
   position: (cfg?.position ?? 'custom') as 'game' | 'bottom' | 'custom',
-  gameOffset: {
-    x: cfg?.gameOffset?.x ?? DEFAULT_GAME_OFFSET.x,
-    y: cfg?.gameOffset?.y ?? DEFAULT_GAME_OFFSET.y,
-  },
-  charAnchor: {
-    u: cfg?.charAnchor?.u ?? DEFAULT_CHAR_ANCHOR.u,
-    v: cfg?.charAnchor?.v ?? DEFAULT_CHAR_ANCHOR.v,
+  gameOffset: cfg?.gameOffset
+    ? { x: cfg.gameOffset.x, y: cfg.gameOffset.y }
+    : null,
+  charAnchor: cfg?.charAnchor
+    ? { u: cfg.charAnchor.u, v: cfg.charAnchor.v }
+    : null,
+  canvas: {
+    w: canvas?.width && canvas.width > 0 ? canvas.width : GAME_CANVAS.w,
+    h: canvas?.height && canvas.height > 0 ? canvas.height : GAME_CANVAS.h,
   },
   /**
    * 换行阈值算法。`mode` 缺省 `viewport`（= 旧行为）。
@@ -332,9 +347,12 @@ export const createVoiceBubble = (
    * `position:'game'` 在自由取景（`freeFrame=true`）下会降级为底部字幕条（见 `resolveAnchor`）。
    * 缺省/返回 undefined ⇒ 保持旧行为（固定视口百分比）。
    */
-  opts?: { getAnchorFit?: () => DesignFit | undefined }
+  opts?: {
+    getAnchorFit?: () => DesignFit | undefined;
+    canvas?: { width?: number; height?: number };
+  }
 ): VoiceBubble | null => {
-  const style = resolveStyle(cfg);
+  const style = resolveStyle(cfg, opts?.canvas);
 
   if (cfg?.enabled === false) {
     return null;

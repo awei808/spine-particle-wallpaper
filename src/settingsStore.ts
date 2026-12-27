@@ -62,6 +62,7 @@ import {
   maxFrameRectOf,
   normalizeFrameRect,
   sameFrameRect,
+  resolveFitAspect,
 } from './frameGeometry';
 // 只为读"探针当前生效值"的缺省（见 readView）——probe 不反向依赖本模块，无循环
 import { PROBE_OPTS } from './probe';
@@ -1229,7 +1230,7 @@ export const readView = (cfg: Configs): SettingsView => ({
    * 都回落到缺省的宽对齐，与 `initScene` 的解析口径**完全一致**（两处必须同向，
    * 否则会出现"面板显示按宽、实际按高渲染"的假象）。
    */
-  fitAspect: cfg.fitAspect === 'height' ? 'height' : 'width',
+  fitAspect: resolveFitAspect(cfg),
   /** ★ 缺省 true（= 现有自适应取景，不改变任何现有效果） */
   fitAdaptive: cfg.fitAdaptive !== false,
   /** ★ 缺省 `'contain'`（留边完整显示；仅关闭自适应后生效） */

@@ -97,7 +97,12 @@ def _link(env: FakeEnv, parent_rt: FakeObj, child_rt: FakeObj) -> None:
     env.rt_children[parent_rt.path_id].append(child_rt)
 
 
-def _build_scene(*, root_scale=(2.0, 2.0, 1.0), normalize_root_scale=True):
+def _build_scene(
+    *,
+    root_scale=(2.0, 2.0, 1.0),
+    normalize_root_scale=True,
+    normalize_root_scale_if_inverse_of=None,
+):
     env = FakeEnv()
     script_image = env.add("Image", "MonoScript", {"m_Name": "Image"})
     script_mask = env.add("Mask", "MonoScript", {"m_Name": "Mask"})
@@ -185,6 +190,7 @@ def _build_scene(*, root_scale=(2.0, 2.0, 1.0), normalize_root_scale=True):
         env,  # type: ignore[arg-type]
         [],
         normalize_root_scale=normalize_root_scale,
+        normalize_root_scale_if_inverse_of=normalize_root_scale_if_inverse_of,
     )
     ctx.walk(
         root_go.path_id,
@@ -230,6 +236,20 @@ class PrefabWalkUiTest(unittest.TestCase):
         self.assertAlmostEqual(im["mask_rect"]["half_w"], 200.0, places=5)
         self.assertAlmostEqual(im["motions"][0]["dx"], 200.0, places=5)
         self.assertFalse(any("root scale" in w for w in ctx.warnings))
+
+    def test_root_scale_normalized_only_when_inverse_of_spine_scale(self):
+        # root scale 2.0 == 1 / 0.5: the known mounting artifact (Freesia_S5)
+        ctx = _build_scene(
+            normalize_root_scale=False, normalize_root_scale_if_inverse_of=0.5
+        )
+        self.assertAlmostEqual(ctx.images[0]["ui_x"], 10.0, places=5)
+        self.assertTrue(any("root scale" in w for w in ctx.warnings))
+        # an intentional root scale unrelated to the spine scale is preserved
+        ctx2 = _build_scene(
+            normalize_root_scale=False, normalize_root_scale_if_inverse_of=0.3
+        )
+        self.assertAlmostEqual(ctx2.images[0]["ui_x"], 20.0, places=5)
+        self.assertFalse(any("root scale" in w for w in ctx2.warnings))
 
 
 class PrefabWalkGlobalOrderTest(unittest.TestCase):

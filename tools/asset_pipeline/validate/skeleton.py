@@ -127,6 +127,7 @@ def validate_project(project_dir: Path | str, *, audio_resolved: bool | None = N
     # unknown name throws inside the runtime instead of failing softly.
     bad_idle: list[dict[str, str]] = []
     character_skels: list[str] = []
+    declared_character_skels: list[str] = []
     declared_character = False
     spine_meshes = [m for m in cfg.get("meshes") or [] if m.get("type") == "spine"]
     for m in spine_meshes:
@@ -139,6 +140,7 @@ def validate_project(project_dir: Path | str, *, audio_resolved: bool | None = N
             declared_character = True
             if m["isCharacter"]:
                 character_skels.append(str(skel))
+                declared_character_skels.append(str(skel))
     if bad_idle:
         errors.append(
             "spine animationName not found in its own skeleton: "
@@ -149,6 +151,12 @@ def validate_project(project_dir: Path | str, *, audio_resolved: bool | None = N
         character_skels = list(skel_bytes)
     if declared_character and spine_meshes and not any(m.get("isCharacter") for m in spine_meshes):
         errors.append("no spine mesh is the character (isCharacter): touch/greet/standby would never trigger")
+    if len(declared_character_skels) > 1:
+        errors.append(
+            "multiple spine meshes declare isCharacter: "
+            + ", ".join(declared_character_skels)
+            + " (only one character is supported)"
+        )
     report["checks"]["spineMeshes"] = {
         "count": len(spine_meshes),
         "badAnimationName": bad_idle,
