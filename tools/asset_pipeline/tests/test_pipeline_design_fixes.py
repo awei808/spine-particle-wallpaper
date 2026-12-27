@@ -241,11 +241,13 @@ class ParticleFlagDefaultsTest(unittest.TestCase):
 
 
 class LocalScaleHintTest(unittest.TestCase):
-    def test_hint_is_configurable(self):
+    def test_hint_is_warning_only_not_a_unit_switch(self):
         raw = {"local_scale": [8.0, 8.0, 1.0]}
-        # default hint 5: 8 is treated as UI pixels, not multiplied by 30
-        self.assertAlmostEqual(resolve_local_scale(raw, {"scalingMode": 1}), 8.0)
-        # explicit hint 10: 8 is treated as world units -> 8 * 30
+        # Local is always world units: own * design_px_per_world_unit, regardless
+        # of the own scale magnitude / hint threshold.
+        self.assertAlmostEqual(resolve_local_scale(raw, {"scalingMode": 1}, 37.5), 300.0)
+        self.assertAlmostEqual(resolve_local_scale(raw, {"scalingMode": 1}, 37.5, 10.0), 300.0)
+        self.assertAlmostEqual(resolve_local_scale(raw, {"scalingMode": 1}, 30.0), 240.0)
         self.assertAlmostEqual(
             resolve_local_scale(raw, {"scalingMode": 1}, 30.0, 10.0), 240.0
         )

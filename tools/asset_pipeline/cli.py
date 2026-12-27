@@ -826,6 +826,7 @@ def _select_prefab_paths(
 
 
 _GAME_FRAMING_ARG_MAP = {
+    "apk": "game_apk",
     "ui_bundle": "game_ui_bundle",
     "ui_prefab": "game_ui_prefab",
     "scene_bundle": "game_scene_bundle",
@@ -845,6 +846,13 @@ def _game_framing_overrides(args: argparse.Namespace) -> dict[str, str]:
 
 
 def _add_game_framing_args(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--game-apk",
+        help=(
+            "base.apk 路径（默认按资源根候选 <root>/../base.apk、<root>/base.apk 自动发现；"
+            "也可用 SOULTIDE_GAME_APK / WK_GAME_APK 或 profile calibration.gameBaseline.apk）"
+        ),
+    )
     parser.add_argument(
         "--game-ui-bundle",
         help="覆盖游戏 UI 资源包（默认 03_prefabs/ui.ab，相对资源根）",
@@ -949,9 +957,11 @@ def cmd_extract(args: argparse.Namespace) -> int:
             spine_scale_name=str(calib.get("spineScaleName") or "Spine_Scale"),
             cv_point_name=str(calib.get("cvPointName") or "Cv_Point"),
         )
-        # Game framing baseline: mainui.prefab CanvasScaler (ui.ab) + MainCity
-        # scene camera/Canvas (maincity.ab).  Missing sources fall back to the
-        # legacy skin-prefab path + 30.0 unit default (never fatal).
+        # Game framing baseline: mainui.prefab CanvasScaler (ui.ab) + level0
+        # UICamera from base.apk (UI form 37.5 px/world) + MainCity scene
+        # metadata (maincity.ab).  Missing APK falls back to the built-in UI
+        # camera constant 10.0 -> 37.5 with a warning (never 30); old cached
+        # scene.json without gameFraming keeps the legacy 30 in the projector.
         try:
             game_baseline = read_game_baseline(
                 store,

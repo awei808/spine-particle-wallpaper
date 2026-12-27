@@ -443,6 +443,75 @@ console.log('='.repeat(78));
     )}/${span.toFixed(3)}`
   );
 
+  // Asuna_S6 SubEmitter0/1: TwoConstants [1,3] (a=3, b=1) and [0,2] (a=0, b=2).
+  // Each particle draws one constant at birth (independent of system time) and
+  // keeps it for its lifetime; gravityModifier is only a mean reference.
+  const cfgUnit = makeBase({
+    name: 't122g',
+    maxNumParticles: N,
+    emission: burstN,
+    gravityModifier: 1.0,
+  });
+  const yUnit = run(cfgUnit, 1.0).getSnapshot().particles[0].y;
+  for (const [label, lo, hi] of [
+    ['[1,3]', 1.0, 3.0],
+    ['[0,2]', 0.0, 2.0],
+  ] as Array<[string, number, number]>) {
+    const mkRange = (withCurve: boolean) =>
+      makeBase({
+        name: 't122g',
+        maxNumParticles: N,
+        emission: burstN,
+        gravityModifier: (lo + hi) / 2,
+        ...(withCurve
+          ? {
+              gravityModifierCurve: {
+                mode: 3,
+                a: hi,
+                b: lo,
+                keysA: [],
+                keysB: [],
+              },
+            }
+          : {}),
+      });
+    const sHalf = run(mkRange(true), 0.5).getSnapshot().particles;
+    const sFull = run(mkRange(true), 1.0).getSnapshot().particles;
+    let inRange = 0;
+    let interiorRange = 0;
+    let ratioMin = Infinity;
+    let ratioMax = -Infinity;
+    let rMin = Infinity;
+    let rMax = -Infinity;
+    for (let i = 0; i < N; i++) {
+      const r = sFull[i].y / yUnit;
+      if (r >= lo - 1e-5 && r <= hi + 1e-5) inRange++;
+      if (r > lo + 0.05 * (hi - lo) && r < hi - 0.05 * (hi - lo))
+        interiorRange++;
+      if (r < rMin) rMin = r;
+      if (r > rMax) rMax = r;
+      // one constant per particle: y(1s)/y(0.5s) is the same for every particle
+      const ratio = sFull[i].y / sHalf[i].y;
+      if (ratio < ratioMin) ratioMin = ratio;
+      if (ratio > ratioMax) ratioMax = ratio;
+    }
+    const mean = (lo + hi) / 2;
+    const sMean = run(mkRange(false), 1.0).getSnapshot().particles[0].y;
+    chk(
+      `gravityModifierCurve TwoConstants ${label}：逐粒子 [min,max] 随机常数、终生不变（均值仅参考）`,
+      inRange === N &&
+        interiorRange > 0 &&
+        rMax - rMin > 0.4 * (hi - lo) &&
+        ratioMax - ratioMin < 1e-6 &&
+        near(sMean / yUnit, mean, 1e-6),
+      `inRange=${inRange}/${N} span=${(rMax - rMin).toFixed(3)}/${(
+        hi - lo
+      ).toFixed(1)} ratioSpread=${(ratioMax - ratioMin).toExponential(
+        2
+      )} mean=${(sMean / yUnit).toFixed(3)}`
+    );
+  }
+
   const cfgFlat = makeBase({
     name: 't122g',
     maxNumParticles: N,

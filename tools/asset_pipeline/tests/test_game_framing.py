@@ -18,10 +18,13 @@ from unittest import mock
 from spine_particle_decoder.bundle_store import BundleEnv
 from spine_particle_decoder.game_framing import (
     LEGACY_DESIGN_PX_PER_WORLD_UNIT,
+    UI_CAMERA_ORTHOGRAPHIC_SIZE_FALLBACK,
     derive_world_unit_scale,
     read_game_baseline,
     read_scene_layout,
+    read_ui_camera_layout,
     read_ui_canvas_layout,
+    resolve_apk_path,
     resolve_sources,
 )
 from spine_particle_decoder.particle import resolve_local_scale
@@ -199,6 +202,36 @@ def _ui_env() -> _FakeEnv:
     )
 
 
+def _apk_objects(
+    *, orthographic: bool = True, orthographic_size: float = 10.0
+) -> dict[str, dict[int, _FakeObj]]:
+    """Synthetic data.unity3d: level0 is NOT the first SerializedFile."""
+    level0 = {
+        3: _FakeObj("UICamera", "GameObject", _go("UICamera", [4])),
+        4: _FakeObj("", "Transform", _rt(3, father=0)),
+        5: _FakeObj(
+            "",
+            "Camera",
+            {
+                "m_GameObject": _pptr(3),
+                "m_Enabled": 1,
+                "orthographic": orthographic,
+                "orthographic size": orthographic_size,
+                "near clip plane": 0.3,
+                "far clip plane": 200.0,
+                "field of view": 60.0,
+                "m_CullingMask": {"m_Bits": 32},
+                "m_Depth": 3.0,
+            },
+        ),
+    }
+    return {
+        "globalgamemanagers": {},
+        "sharedassets0.assets": {},
+        "level0": level0,
+    }
+
+
 def _scene_env() -> _FakeEnv:
     """maincity.ab: camera + Weather canvas in the SECOND SerializedFile."""
     shared_objects = {
@@ -267,9 +300,28 @@ def _fake_baseline() -> dict:
             "reference_pixels_per_unit": 100.0,
             "node_path": "MainUI",
         },
-        "canvas": {"node_path": "MainUI", "render_mode": 1},
+        "canvas": {
+            "node_path": "MainUI",
+            "node_name": "MainUI",
+            "render_mode": 1,
+            "plane_distance": 100.0,
+        },
         "spine_root": {"node_path": "MainUI/Outer/SoulSpineCell/SpineRoot", "local_scale": {"x": 0.1, "y": 0.1, "z": 1.0}},
         "point_root": {"node_path": "MainUI/Outer/SoulSpineCell/Point_Root", "local_scale": {"x": 0.1, "y": 0.1, "z": 1.0}},
+        "ui_camera": {
+            "available": True,
+            "name": "UICamera",
+            "node_path": "UICamera",
+            "serialized_file": "level0",
+            "enabled": True,
+            "orthographic": True,
+            "orthographic_size": 10.0,
+            "near_clip": 0.3,
+            "far_clip": 200.0,
+            "field_of_view": 60.0,
+            "culling_mask": 32,
+            "depth": 3.0,
+        },
         "scene_camera": {
             "name": "Main Camera",
             "orthographic": True,
@@ -284,25 +336,41 @@ def _fake_baseline() -> dict:
             "local_position": {"x": 0.0, "y": 0.0, "z": 50.0},
         },
         "serialized_files": ["BuildPlayer-MainCity.sharedAssets", "BuildPlayer-MainCity"],
-        "world_units_per_prefab_unit": 0.1,
-        "worldUnitsPerPrefabUnit": 0.1,
-        "design_px_per_world_unit": 10.0,
-        "designPxPerWorldUnit": 10.0,
+        "world_units_per_prefab_unit": 2.0 * 10.0 / 750.0,
+        "worldUnitsPerPrefabUnit": 2.0 * 10.0 / 750.0,
+        "design_px_per_world_unit": 37.5,
+        "designPxPerWorldUnit": 37.5,
+        "scene_world_units_per_prefab_unit": 0.1,
+        "scene_world_design_px_per_world_unit": 10.0,
         "unit_scale": {
-            "source": "derived_from_scene_camera",
-            "formula": "2*orthographic_size/reference_resolution.y",
-            "world_units_per_prefab_unit": 0.1,
-            "design_px_per_world_unit": 10.0,
+            "source": "derived_from_ui_camera",
+            "ui_camera_source": "apk",
+            "ui_camera_orthographic_size": 10.0,
+            "formula": "reference_resolution.y/(2*ui_camera.orthographic_size)",
+            "world_units_per_prefab_unit": 2.0 * 10.0 / 750.0,
+            "design_px_per_world_unit": 37.5,
+            "scene_world_units_per_prefab_unit": 0.1,
+            "scene_world_design_px_per_world_unit": 10.0,
             "legacy_design_px_per_world_unit": 30.0,
             "self_check": {
                 "consistent": True,
+                "ui_form_canvas_render_mode": 1,
+                "ui_form_canvas_plane_distance": 100.0,
+                "ui_form_canvas_render_mode_ok": True,
+                "ui_form_canvas_plane_distance_ok": True,
+                "canvas_scale": 2.0 * 10.0 / 750.0,
+                "ui_camera_orthographic": True,
+                "ui_camera_orthographic_size": 10.0,
+                "ui_camera_source": "apk",
                 "spine_root_local_scale": 0.1,
                 "point_root_local_scale": 0.1,
-                "camera_view_height_world": 75.0,
-                "world_canvas_height_matches_camera_height": True,
             },
         },
-        "sources": {"ui_bundle": "03_prefabs/ui.ab", "scene_bundle": "01_scenes/maincity.ab"},
+        "sources": {
+            "apk": "",
+            "ui_bundle": "03_prefabs/ui.ab",
+            "scene_bundle": "01_scenes/maincity.ab",
+        },
         "warnings": [],
     }
 
@@ -479,52 +547,171 @@ class GameFramingReaderTest(unittest.TestCase):
         self.assertAlmostEqual(wc["local_position"]["z"], 50.0)
         self.assertEqual(warnings, [])
 
-    def test_derive_world_unit_scale_and_self_check(self):
+    def test_derive_world_unit_scale_ui_camera_and_self_check(self):
         ui = read_ui_canvas_layout(_FakeStore({"03_prefabs/ui.ab": _ui_env()}), resolve_sources())
         scene = read_scene_layout(_FakeStore({"01_scenes/maincity.ab": _scene_env()}), resolve_sources())
+        ui_camera = {
+            "available": True,
+            "name": "UICamera",
+            "orthographic": True,
+            "orthographic_size": 10.0,
+        }
         warnings: list[str] = []
-        unit = derive_world_unit_scale(ui, scene, warnings)
-        self.assertEqual(unit["source"], "derived_from_scene_camera")
-        self.assertAlmostEqual(unit["world_units_per_prefab_unit"], 0.1)
-        self.assertAlmostEqual(unit["design_px_per_world_unit"], 10.0)
+        unit = derive_world_unit_scale(ui, scene, warnings, ui_camera=ui_camera)
+        self.assertEqual(unit["source"], "derived_from_ui_camera")
+        self.assertEqual(unit["ui_camera_source"], "apk")
+        self.assertAlmostEqual(unit["world_units_per_prefab_unit"], 2.0 * 10.0 / 750.0)
+        self.assertAlmostEqual(unit["design_px_per_world_unit"], 37.5)
+        self.assertAlmostEqual(unit["ui_design_px_per_world_unit"], 37.5)
         self.assertEqual(unit["worldUnitsPerPrefabUnit"], unit["world_units_per_prefab_unit"])
+        # Scene world path (Main Camera ortho 37.5 + Weather) stays metadata only.
+        self.assertAlmostEqual(unit["scene_world_units_per_prefab_unit"], 0.1)
+        self.assertAlmostEqual(unit["scene_world_design_px_per_world_unit"], 10.0)
         check = unit["self_check"]
         self.assertTrue(check["consistent"])
-        self.assertAlmostEqual(check["camera_view_height_world"], 75.0)
+        self.assertEqual(check["ui_form_canvas_render_mode"], 1)
+        self.assertTrue(check["ui_form_canvas_render_mode_ok"])
+        self.assertEqual(check["ui_form_canvas_plane_distance"], 100.0)
+        self.assertTrue(check["ui_form_canvas_plane_distance_ok"])
+        self.assertAlmostEqual(check["canvas_scale"], 2.0 * 10.0 / 750.0)
+        self.assertEqual(check["ui_camera_source"], "apk")
+        self.assertAlmostEqual(check["scene_camera_orthographic_size"], 37.5)
         self.assertAlmostEqual(check["world_canvas_height_world"], 75.0)
         self.assertTrue(check["world_canvas_matches_camera_height"])
         self.assertEqual(warnings, [])
 
-        # Mismatched SpineRoot scale is surfaced as an inconsistent self-check.
+        # SpineRoot / Point_Root scales are metadata only: a mismatch must NOT
+        # flip the UI form self-check (they are runtime-overwritten).
         ui_bad = json.loads(json.dumps(ui))
         ui_bad["spine_root"]["local_scale"] = {"x": 0.08, "y": 0.08, "z": 1.0}
+        ui_bad["point_root"]["local_scale"] = {"x": 0.08, "y": 0.08, "z": 1.0}
         warnings2: list[str] = []
-        unit_bad = derive_world_unit_scale(ui_bad, scene, warnings2)
-        self.assertFalse(unit_bad["self_check"]["consistent"])
-        self.assertTrue(any("self-check mismatch" in w for w in warnings2))
+        unit_bad = derive_world_unit_scale(ui_bad, scene, warnings2, ui_camera=ui_camera)
+        self.assertTrue(unit_bad["self_check"]["consistent"])
+        self.assertAlmostEqual(unit_bad["self_check"]["spine_root_local_scale"], 0.08)
+        self.assertEqual(warnings2, [])
 
-    def test_non_orthographic_camera_falls_back_to_legacy_unit(self):
-        scene = read_scene_layout(_FakeStore({"01_scenes/maincity.ab": _scene_env()}), resolve_sources())
-        scene["camera"]["orthographic"] = False
+        # Broken UI form (renderMode / planeDistance) flips the self-check.
+        ui_form_bad = json.loads(json.dumps(ui))
+        ui_form_bad["canvas"]["plane_distance"] = 50.0
+        warnings3: list[str] = []
+        unit_form_bad = derive_world_unit_scale(
+            ui_form_bad, scene, warnings3, ui_camera=ui_camera
+        )
+        self.assertFalse(unit_form_bad["self_check"]["consistent"])
+        self.assertTrue(any("self-check mismatch" in w for w in warnings3))
+
+    def test_non_orthographic_ui_camera_uses_builtin_fallback(self):
         ui = read_ui_canvas_layout(_FakeStore({"03_prefabs/ui.ab": _ui_env()}), resolve_sources())
+        scene = read_scene_layout(_FakeStore({"01_scenes/maincity.ab": _scene_env()}), resolve_sources())
         warnings: list[str] = []
-        unit = derive_world_unit_scale(ui, scene, warnings)
-        self.assertEqual(unit["source"], "legacy_default")
-        self.assertIsNone(unit["world_units_per_prefab_unit"])
-        self.assertIsNone(unit["design_px_per_world_unit"])
+        unit = derive_world_unit_scale(
+            ui,
+            scene,
+            warnings,
+            ui_camera={
+                "available": True,
+                "name": "UICamera",
+                "orthographic": False,
+                "orthographic_size": 10.0,
+            },
+        )
+        self.assertEqual(unit["source"], "builtin_fallback")
+        self.assertEqual(unit["ui_camera_source"], "builtin_fallback")
+        self.assertAlmostEqual(unit["design_px_per_world_unit"], 37.5)
+        self.assertAlmostEqual(unit["world_units_per_prefab_unit"], 2.0 * 10.0 / 750.0)
+        self.assertAlmostEqual(unit["ui_camera_orthographic_size"], UI_CAMERA_ORTHOGRAPHIC_SIZE_FALLBACK)
         self.assertEqual(unit["legacy_design_px_per_world_unit"], LEGACY_DESIGN_PX_PER_WORLD_UNIT)
         self.assertTrue(any("not orthographic" in w for w in warnings))
+        self.assertTrue(any("builtin fallback" in w for w in warnings))
 
-    def test_read_game_baseline_available(self):
-        store = _FakeStore(
-            {"03_prefabs/ui.ab": _ui_env(), "01_scenes/maincity.ab": _scene_env()}
+        # Scene camera orthographic flag no longer drives the UI factor.
+        scene_non_ortho = json.loads(json.dumps(scene))
+        scene_non_ortho["camera"]["orthographic"] = False
+        unit_scene_bad = derive_world_unit_scale(
+            ui,
+            scene_non_ortho,
+            [],
+            ui_camera={
+                "available": True,
+                "name": "UICamera",
+                "orthographic": True,
+                "orthographic_size": 10.0,
+            },
         )
-        baseline = read_game_baseline(store)
+        self.assertEqual(unit_scene_bad["source"], "derived_from_ui_camera")
+        self.assertIsNone(unit_scene_bad["scene_world_units_per_prefab_unit"])
+
+    def test_ui_camera_layout_from_synthetic_apk(self):
+        with tempfile.TemporaryDirectory() as td:
+            apk = Path(td) / "base.apk"
+            apk.write_bytes(b"fake-apk")
+            warnings: list[str] = []
+            with mock.patch(
+                "spine_particle_decoder.game_framing._load_apk_serialized_objects",
+                return_value=_apk_objects(),
+            ) as loader:
+                cam = read_ui_camera_layout(apk, warnings)
+            loader.assert_called_once_with(apk)
+        self.assertTrue(cam["available"])
+        self.assertEqual(cam["serialized_file"], "level0")
+        self.assertIn("level0", cam["serialized_files"])
+        self.assertEqual(cam["name"], "UICamera")
+        self.assertEqual(cam["node_path"], "UICamera")
+        self.assertTrue(cam["orthographic"])
+        self.assertAlmostEqual(cam["orthographic_size"], 10.0)
+        self.assertAlmostEqual(cam["near_clip"], 0.3)
+        self.assertAlmostEqual(cam["far_clip"], 200.0)
+        self.assertEqual(cam["culling_mask"], 32)
+        self.assertEqual(cam["error"], None)
+        self.assertEqual(warnings, [])
+
+        # Missing APK -> available False + error (derivation falls back).
+        warnings2: list[str] = []
+        missing = read_ui_camera_layout(Path(td) / "nope.apk", warnings2)
+        self.assertFalse(missing["available"])
+        self.assertIn("not found", missing["error"])
+        self.assertTrue(any("UI camera APK unavailable" in w for w in warnings2))
+
+        # Non-orthographic camera is still readable, flag preserved.
+        with tempfile.TemporaryDirectory() as td:
+            apk = Path(td) / "base.apk"
+            apk.write_bytes(b"fake-apk")
+            with mock.patch(
+                "spine_particle_decoder.game_framing._load_apk_serialized_objects",
+                return_value=_apk_objects(orthographic=False),
+            ):
+                cam2 = read_ui_camera_layout(apk)
+        self.assertTrue(cam2["available"])
+        self.assertFalse(cam2["orthographic"])
+
+    def test_read_game_baseline_available_with_apk(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td) / "Android"
+            root.mkdir()
+            apk = Path(td) / "base.apk"
+            apk.write_bytes(b"fake-apk")
+            store = _FakeStore(
+                {"03_prefabs/ui.ab": _ui_env(), "01_scenes/maincity.ab": _scene_env()},
+                root=root,
+            )
+            with mock.patch(
+                "spine_particle_decoder.game_framing._load_apk_serialized_objects",
+                return_value=_apk_objects(),
+            ):
+                baseline = read_game_baseline(store, overrides={"apk": str(apk)})
         self.assertTrue(baseline["available"])
         self.assertEqual(baseline["source"], "game_mainui_prefab")
-        self.assertAlmostEqual(baseline["world_units_per_prefab_unit"], 0.1)
-        self.assertAlmostEqual(baseline["design_px_per_world_unit"], 10.0)
-        self.assertEqual(baseline["unit_scale"]["source"], "derived_from_scene_camera")
+        self.assertAlmostEqual(baseline["world_units_per_prefab_unit"], 2.0 * 10.0 / 750.0)
+        self.assertAlmostEqual(baseline["design_px_per_world_unit"], 37.5)
+        self.assertEqual(baseline["unit_scale"]["source"], "derived_from_ui_camera")
+        self.assertEqual(baseline["unit_scale"]["ui_camera_source"], "apk")
+        self.assertTrue(baseline["ui_camera"]["available"])
+        self.assertTrue(baseline["ui_camera"]["orthographic"])
+        self.assertAlmostEqual(baseline["ui_camera"]["orthographic_size"], 10.0)
+        self.assertEqual(baseline["ui_camera"]["culling_mask"], 32)
+        self.assertAlmostEqual(baseline["scene_world_units_per_prefab_unit"], 0.1)
+        self.assertAlmostEqual(baseline["scene_world_design_px_per_world_unit"], 10.0)
         self.assertEqual(baseline["scene_camera"]["name"], "Main Camera")
         self.assertEqual(baseline["world_canvas"]["name"], "Weather")
         self.assertEqual(baseline["canvas"]["render_mode"], 1)
@@ -534,23 +721,43 @@ class GameFramingReaderTest(unittest.TestCase):
             ["BuildPlayer-MainCity.sharedAssets", "BuildPlayer-MainCity"],
         )
 
+    def test_read_game_baseline_apk_missing_uses_builtin_fallback(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td) / "Android"
+            root.mkdir()
+            store = _FakeStore(
+                {"03_prefabs/ui.ab": _ui_env(), "01_scenes/maincity.ab": _scene_env()},
+                root=root,
+            )
+            warnings: list[str] = []
+            baseline = read_game_baseline(store, warnings=warnings)
+        self.assertTrue(baseline["available"])
+        self.assertEqual(baseline["unit_scale"]["source"], "builtin_fallback")
+        self.assertEqual(baseline["unit_scale"]["ui_camera_source"], "builtin_fallback")
+        self.assertFalse(baseline["ui_camera"]["available"])
+        self.assertAlmostEqual(baseline["design_px_per_world_unit"], 37.5)
+        self.assertAlmostEqual(baseline["world_units_per_prefab_unit"], 2.0 * 10.0 / 750.0)
+        self.assertTrue(any("builtin fallback" in w for w in warnings))
+        self.assertNotAlmostEqual(baseline["design_px_per_world_unit"], 30.0)
+
     def test_read_game_baseline_missing_sources_falls_back(self):
         warnings: list[str] = []
         store = _FakeStore({})
         baseline = read_game_baseline(store, warnings=warnings)
         self.assertFalse(baseline["available"])
         self.assertEqual(baseline["source"], "game_mainui_prefab_unavailable")
-        self.assertIsNone(baseline["world_units_per_prefab_unit"])
-        self.assertIsNone(baseline["design_px_per_world_unit"])
-        self.assertEqual(baseline["unit_scale"]["source"], "legacy_default")
-        self.assertIsNone(baseline["unit_scale"]["design_px_per_world_unit"])
+        # New derivations never fall back to the disproved legacy 30, even when
+        # both bundles and the APK are missing: builtin fallback 37.5.
+        self.assertEqual(baseline["unit_scale"]["source"], "builtin_fallback")
+        self.assertAlmostEqual(baseline["world_units_per_prefab_unit"], 2.0 * 10.0 / 750.0)
+        self.assertAlmostEqual(baseline["design_px_per_world_unit"], 37.5)
         self.assertEqual(
             baseline["unit_scale"]["legacy_design_px_per_world_unit"],
             LEGACY_DESIGN_PX_PER_WORLD_UNIT,
         )
         self.assertTrue(any("cannot read 03_prefabs/ui.ab" in w for w in warnings))
         self.assertTrue(any("cannot read 01_scenes/maincity.ab" in w for w in warnings))
-        # The legacy metadata entry point stays exactly backward compatible.
+        # Old scene.json path (no gameFraming at all) stays legacy 30.
         meta = _game_framing_metadata(None, 1700, 750, [])
         self.assertFalse(meta["available"])
         self.assertEqual(meta["source"], "prefab_canvas_scaler_unavailable")
@@ -562,47 +769,112 @@ class GameFramingReaderTest(unittest.TestCase):
         self.assertFalse(meta2["available"])
         self.assertIn("no CanvasScaler", meta2["reason"])
         self.assertIn("game framing:", meta2["reason"])
+        self.assertEqual(meta2["unit_scale"]["source"], "builtin_fallback")
+        self.assertAlmostEqual(meta2["design_px_per_world_unit"], 37.5)
 
-    def test_read_game_baseline_cache_hit_and_invalidation(self):
+    def test_read_game_baseline_cache_hit_and_apk_invalidation(self):
         with tempfile.TemporaryDirectory() as td:
-            root = Path(td)
+            root = Path(td) / "Android"
             (root / "03_prefabs").mkdir(parents=True)
             (root / "01_scenes").mkdir(parents=True)
             (root / "03_prefabs" / "ui.ab").write_bytes(b"ui-bundle")
             (root / "01_scenes" / "maincity.ab").write_bytes(b"scene-bundle")
+            apk = Path(td) / "base.apk"
+            apk.write_bytes(b"apk-v1")
             cache = root / "cache" / "game_framing.json"
             envs = {"03_prefabs/ui.ab": _ui_env(), "01_scenes/maincity.ab": _scene_env()}
             store1 = _FakeStore(envs, root=root)
-            first = read_game_baseline(store1, cache_path=cache)
+            with mock.patch(
+                "spine_particle_decoder.game_framing._load_apk_serialized_objects",
+                return_value=_apk_objects(),
+            ) as loader1:
+                first = read_game_baseline(store1, cache_path=cache)
             self.assertTrue(first["available"])
+            self.assertEqual(first["unit_scale"]["source"], "derived_from_ui_camera")
+            loader1.assert_called_once()
             self.assertTrue(cache.is_file())
             self.assertEqual(store1.calls, ["03_prefabs/ui.ab", "01_scenes/maincity.ab"])
-            # Second store raises if it tries to open any bundle: cache must answer.
+            # Second store would raise on any bundle load: cache must answer
+            # without re-reading the APK either.
             store2 = _FakeStore({}, root=root)
-            second = read_game_baseline(store2, cache_path=cache)
+            with mock.patch(
+                "spine_particle_decoder.game_framing._load_apk_serialized_objects",
+                side_effect=AssertionError("APK should not be read on cache hit"),
+            ):
+                second = read_game_baseline(store2, cache_path=cache)
             self.assertEqual(second, first)
             self.assertNotIn("03_prefabs/ui.ab", store2.calls)
             self.assertIn("touch:03_prefabs/ui.ab", store2.calls)
             self.assertIn("touch:01_scenes/maincity.ab", store2.calls)
-            # Changing a bundle fingerprint invalidates the cache.
-            (root / "03_prefabs" / "ui.ab").write_bytes(b"ui-bundle-v2-changed")
+            # Changing the APK fingerprint (size + mtime_ns) invalidates the cache.
+            apk.write_bytes(b"apk-v2-changed")
             store3 = _FakeStore(envs, root=root)
-            read_game_baseline(store3, cache_path=cache)
+            with mock.patch(
+                "spine_particle_decoder.game_framing._load_apk_serialized_objects",
+                return_value=_apk_objects(),
+            ) as loader3:
+                read_game_baseline(store3, cache_path=cache)
+            loader3.assert_called_once()
             self.assertIn("03_prefabs/ui.ab", store3.calls)
+            # Changing a bundle fingerprint invalidates the cache too.
+            (root / "03_prefabs" / "ui.ab").write_bytes(b"ui-bundle-v2-changed")
+            store4 = _FakeStore(envs, root=root)
+            with mock.patch(
+                "spine_particle_decoder.game_framing._load_apk_serialized_objects",
+                return_value=_apk_objects(),
+            ):
+                read_game_baseline(store4, cache_path=cache)
+            self.assertIn("03_prefabs/ui.ab", store4.calls)
 
     def test_resolve_sources_precedence(self):
-        profile = {"calibration": {"gameBaseline": {"ui_bundle": "p/ui.ab"}}}
-        env = {"SOULTIDE_GAME_SCENE_BUNDLE": "e/scene.ab"}
+        profile = {
+            "calibration": {
+                "gameBaseline": {"ui_bundle": "p/ui.ab", "apk": "p/base.apk"}
+            }
+        }
+        env = {
+            "SOULTIDE_GAME_SCENE_BUNDLE": "e/scene.ab",
+            "SOULTIDE_GAME_APK": "e/base.apk",
+        }
         out = resolve_sources(
-            profile=profile, env=env, overrides={"ui_bundle": "o/ui.ab", "scene_camera": "Cam"}
+            profile=profile,
+            env=env,
+            overrides={
+                "ui_bundle": "o/ui.ab",
+                "scene_camera": "Cam",
+                "apk": "o/base.apk",
+            },
         )
         self.assertEqual(out["ui_bundle"], "o/ui.ab")
         self.assertEqual(out["scene_bundle"], "e/scene.ab")
         self.assertEqual(out["scene_camera"], "Cam")
+        self.assertEqual(out["apk"], "o/base.apk")
         self.assertEqual(out["ui_prefab"], "assets/03_prefabs/ui/mainui.prefab")
-        # WK_* alias is accepted too.
-        alias = resolve_sources(env={"WK_GAME_WORLD_CANVAS": "FXCanvas"})
+        # env (SOULTIDE_GAME_APK) wins over profile when no CLI override.
+        env_only = resolve_sources(profile=profile, env=env)
+        self.assertEqual(env_only["apk"], "e/base.apk")
+        # WK_* aliases are accepted too.
+        alias = resolve_sources(
+            env={"WK_GAME_WORLD_CANVAS": "FXCanvas", "WK_GAME_APK": "w/base.apk"}
+        )
         self.assertEqual(alias["world_canvas"], "FXCanvas")
+        self.assertEqual(alias["apk"], "w/base.apk")
+        self.assertEqual(resolve_sources()["apk"], "")
+
+    def test_resolve_apk_path_defaults_and_explicit(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td) / "Android"
+            root.mkdir()
+            self.assertIsNone(resolve_apk_path({"apk": ""}, root))
+            inner = root / "base.apk"
+            inner.write_bytes(b"inner")
+            self.assertEqual(resolve_apk_path({"apk": ""}, root), inner)
+            sibling = Path(td) / "base.apk"
+            sibling.write_bytes(b"sibling")
+            # <root>/../base.apk has priority over <root>/base.apk
+            self.assertEqual(resolve_apk_path({"apk": ""}, root), sibling)
+            explicit = Path(td) / "custom.apk"
+            self.assertEqual(resolve_apk_path({"apk": str(explicit)}, root), explicit)
 
 
 class GameFramingMetadataTest(unittest.TestCase):
@@ -627,13 +899,19 @@ class GameFramingMetadataTest(unittest.TestCase):
         self.assertTrue(any("reference resolution" in w for w in warnings))
         # new fields
         self.assertEqual(meta["canvas"]["render_mode"], 1)
+        self.assertEqual(meta["ui_camera"]["name"], "UICamera")
+        self.assertTrue(meta["ui_camera"]["orthographic"])
+        self.assertAlmostEqual(meta["ui_camera"]["orthographic_size"], 10.0)
         self.assertEqual(meta["scene_camera"]["orthographic_size"], 37.5)
         self.assertEqual(meta["world_canvas"]["name"], "Weather")
-        self.assertAlmostEqual(meta["world_units_per_prefab_unit"], 0.1)
-        self.assertAlmostEqual(meta["worldUnitsPerPrefabUnit"], 0.1)
-        self.assertAlmostEqual(meta["design_px_per_world_unit"], 10.0)
-        self.assertAlmostEqual(meta["designPxPerWorldUnit"], 10.0)
-        self.assertEqual(meta["unit_scale"]["source"], "derived_from_scene_camera")
+        self.assertAlmostEqual(meta["world_units_per_prefab_unit"], 2.0 * 10.0 / 750.0)
+        self.assertAlmostEqual(meta["worldUnitsPerPrefabUnit"], 2.0 * 10.0 / 750.0)
+        self.assertAlmostEqual(meta["design_px_per_world_unit"], 37.5)
+        self.assertAlmostEqual(meta["designPxPerWorldUnit"], 37.5)
+        self.assertAlmostEqual(meta["scene_world_units_per_prefab_unit"], 0.1)
+        self.assertAlmostEqual(meta["scene_world_design_px_per_world_unit"], 10.0)
+        self.assertEqual(meta["unit_scale"]["source"], "derived_from_ui_camera")
+        self.assertEqual(meta["unit_scale"]["ui_camera_source"], "apk")
         self.assertTrue(meta["unit_scale"]["self_check"]["consistent"])
 
     def test_effective_unit_scale_profile_override_and_legacy(self):
@@ -647,10 +925,10 @@ class GameFramingMetadataTest(unittest.TestCase):
             baseline=baseline,
             unit_scale={
                 "source": "profile_override",
-                "baseline_source": "derived_from_scene_camera",
+                "baseline_source": "derived_from_ui_camera",
                 "baseline_available": True,
                 "design_px_per_world_unit": 30.0,
-                "derived_design_px_per_world_unit": 10.0,
+                "derived_design_px_per_world_unit": 37.5,
                 "legacy_design_px_per_world_unit": 30.0,
                 "profile_override": True,
                 "profile_override_value": 30.0,
@@ -658,18 +936,23 @@ class GameFramingMetadataTest(unittest.TestCase):
         )
         self.assertEqual(meta["unit_scale"]["source"], "profile_override")
         self.assertEqual(meta["unit_scale"]["design_px_per_world_unit"], 30.0)
-        self.assertAlmostEqual(meta["design_px_per_world_unit"], 10.0)
+        self.assertAlmostEqual(meta["design_px_per_world_unit"], 37.5)
 
     def test_probe_particle_scale_resolution(self):
         raw = {"wsx": 0.95, "local_scale": [1.0, 1.0, 1.0]}
-        self.assertEqual(resolve_local_scale(raw, {"scalingMode": 0}, 10.0), 0.95)
+        self.assertEqual(resolve_local_scale(raw, {"scalingMode": 0}, 37.5), 0.95)
+        self.assertAlmostEqual(resolve_local_scale(raw, {"scalingMode": 1}, 37.5), 37.5)
         self.assertAlmostEqual(resolve_local_scale(raw, {"scalingMode": 1}, 10.0), 10.0)
         self.assertAlmostEqual(resolve_local_scale(raw, {"scalingMode": 1}, 30.0), 30.0)
         raw145 = {"wsx": 1.45, "local_scale": [1.45, 1.0, 1.0]}
-        self.assertAlmostEqual(resolve_local_scale(raw145, {"scalingMode": 1}, 10.0), 14.5)
+        self.assertAlmostEqual(resolve_local_scale(raw145, {"scalingMode": 1}, 37.5), 54.375)
         raw_big = {"wsx": 59.3, "local_scale": [59.3, 59.3, 1.0]}
-        # legacy UI-px hint path is kept unchanged
-        self.assertAlmostEqual(resolve_local_scale(raw_big, {"scalingMode": 1}, 10.0), 59.3)
+        # Benten_S4 cahihonghuan: 59.3 world units -> 2223.75 design px; the old
+        # UI-px hint branch is gone (hint is warning-only, never rescales).
+        self.assertAlmostEqual(resolve_local_scale(raw_big, {"scalingMode": 1}, 37.5), 2223.75)
+        self.assertAlmostEqual(
+            resolve_local_scale(raw_big, {"scalingMode": 1}, 37.5, 5.0), 2223.75
+        )
 
     def test_build_scene_model_uses_derived_unit_and_records_provenance(self):
         raw = {
@@ -707,16 +990,66 @@ class GameFramingMetadataTest(unittest.TestCase):
                 base_dir=Path("."),
                 game_framing_baseline=_fake_baseline(),
             )
-        self.assertAlmostEqual(captured["ui_canvas_inverse_scale"], 10.0)
-        self.assertEqual(scene["particles"][0]["meta"]["scale_source"], "derived_from_scene_camera")
-        self.assertAlmostEqual(scene["particles"][0]["meta"]["design_px_per_world_unit"], 10.0)
+        self.assertAlmostEqual(captured["ui_canvas_inverse_scale"], 37.5)
+        self.assertEqual(scene["particles"][0]["meta"]["scale_source"], "derived_from_ui_camera")
+        self.assertAlmostEqual(scene["particles"][0]["meta"]["design_px_per_world_unit"], 37.5)
         gf = scene["gameFraming"]
         self.assertTrue(gf["available"])
         self.assertEqual(gf["source"], "game_mainui_prefab")
-        self.assertAlmostEqual(gf["world_units_per_prefab_unit"], 0.1)
-        self.assertAlmostEqual(gf["design_px_per_world_unit"], 10.0)
-        self.assertEqual(gf["unit_scale"]["source"], "derived_from_scene_camera")
-        self.assertEqual(gf["unit_scale"]["design_px_per_world_unit"], 10.0)
+        self.assertAlmostEqual(gf["world_units_per_prefab_unit"], 2.0 * 10.0 / 750.0)
+        self.assertAlmostEqual(gf["design_px_per_world_unit"], 37.5)
+        self.assertAlmostEqual(gf["scene_world_units_per_prefab_unit"], 0.1)
+        self.assertAlmostEqual(gf["scene_world_design_px_per_world_unit"], 10.0)
+        self.assertEqual(gf["ui_camera"]["name"], "UICamera")
+        self.assertEqual(gf["unit_scale"]["source"], "derived_from_ui_camera")
+        self.assertEqual(gf["unit_scale"]["design_px_per_world_unit"], 37.5)
+
+    def test_build_scene_model_builtin_fallback_uses_37_5(self):
+        raw = {
+            "images": [],
+            "spines": [],
+            "particles": [
+                {"node_name": "p1", "path": "Root/p1", "order": 1, "dfs": 1, "ui_x": 0.0, "ui_y": 0.0}
+            ],
+            "animations": [],
+            "warnings": [],
+        }
+        profile = {
+            "canvas": {"width": 1700, "height": 750, "fov": 29.990158, "cameraX": 0.0},
+            "calibration": {},
+            "template": {},
+        }
+        baseline = _fake_baseline()
+        baseline["ui_camera"] = {"available": False, "error": "APK missing"}
+        baseline["unit_scale"]["source"] = "builtin_fallback"
+        baseline["unit_scale"]["ui_camera_source"] = "builtin_fallback"
+        captured: dict = {}
+
+        def fake_particle(_store, raw_pt, *_args, **kwargs):
+            captured.clear()
+            captured.update(kwargs)
+            return {"model": {"type": "particle", "name": "p1"}, "meta": {}}
+
+        with mock.patch(
+            "tools.asset_pipeline.adapters.scene_model.build_particle_model",
+            side_effect=fake_particle,
+        ):
+            scene = build_scene_model(
+                None,  # type: ignore[arg-type]
+                raw,
+                {"skin_key": "T", "slug": "T", "runtime": "spine", "control_id": None},
+                {},
+                _Repo(),
+                profile,
+                base_dir=Path("."),
+                game_framing_baseline=baseline,
+            )
+        self.assertAlmostEqual(captured["ui_canvas_inverse_scale"], 37.5)
+        self.assertEqual(scene["particles"][0]["meta"]["scale_source"], "builtin_fallback")
+        gf = scene["gameFraming"]
+        self.assertEqual(gf["unit_scale"]["source"], "builtin_fallback")
+        self.assertEqual(gf["unit_scale"]["design_px_per_world_unit"], 37.5)
+        self.assertAlmostEqual(gf["design_px_per_world_unit"], 37.5)
 
     def test_build_scene_model_profile_override_pins_legacy_value(self):
         raw = {
@@ -758,8 +1091,8 @@ class GameFramingMetadataTest(unittest.TestCase):
         self.assertEqual(scene["particles"][0]["meta"]["scale_source"], "profile_override")
         self.assertEqual(scene["gameFraming"]["unit_scale"]["source"], "profile_override")
         self.assertEqual(scene["gameFraming"]["unit_scale"]["design_px_per_world_unit"], 30.0)
-        self.assertEqual(scene["gameFraming"]["unit_scale"]["derived_design_px_per_world_unit"], 10.0)
-        self.assertTrue(any("profile override" in w for w in scene["warnings"]))
+        self.assertEqual(scene["gameFraming"]["unit_scale"]["derived_design_px_per_world_unit"], 37.5)
+        self.assertTrue(any("design_px_per_world_unit=37.5" in w for w in scene["warnings"]))
 
     def test_build_scene_model_without_baseline_keeps_legacy_30(self):
         raw = {

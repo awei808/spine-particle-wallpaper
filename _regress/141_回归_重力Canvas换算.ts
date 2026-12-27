@@ -1,15 +1,17 @@
 /**
- * 141 · 回归：gravityUnitScale（UI Canvas 逆缩放 30×）重力换算
+ * 141 · 回归：gravityUnitScale（设计 px / 世界单位换算）重力换算
  *
  * 背景：`Physics.gravity` 是 Unity 世界单位（m/s²），粒子局部速度/尺寸是 prefab
- * 设计像素。游戏 UI Canvas 根 scale = 1/30（30 设计像素/世界单位）⇒ 重力在设计像素
- * 系里需 ×30。运行时读取可选 `meshConfig.gravityUnitScale`（缺省 1 保持旧 config
- * 逐位不变），常量与 `gravityModifierCurve` 两条路径同乘该因子；**不乘节点自身
- * `localScale`**（节点缩放对世界位移无影响，见 `_regress/115`）。
+ * 设计像素。UI form 路径真值为 37.5 设计 px / 世界单位（UICamera ortho 10 +
+ * CanvasScaler 750）；运行时读取可选 `meshConfig.gravityUnitScale`（缺省 1 保持旧
+ * config 逐位不变），常量与 `gravityModifierCurve` 两条路径同乘该因子；**不乘节点
+ * 自身 `localScale`**（节点缩放对世界位移无影响，见 `_regress/115`）。
+ * 本脚本用 30 作为任意测试因子验证乘法的线性（30 是已证伪的旧默认，不是游戏真值；
+ * 游戏真值 37.5 的行为由管线解码 + 同一乘法覆盖）。
  *
  * 断言：
  *   1. 缺省/显式 1 与旧行为逐位一致；
- *   2. gravityUnitScale=30 ⇒ 1 s 位移 ×30；
+ *   2. gravityUnitScale=30（任意因子）⇒ 1 s 位移 ×30；
  *   3. localScale=1 与 30 在 gravityUnitScale=30 下位移仍逐位相同；
  *   4. unitScale=2 位移再 ×2；
  *   5. 非法值（0 / 负数 / NaN）回退 1；
@@ -129,7 +131,7 @@ function run(cfg: any, seconds: number, dt = 1 / 60): any {
 
 function main() {
   console.log('='.repeat(78));
-  console.log('141 · gravityUnitScale（UI Canvas 逆缩放 ×30）');
+  console.log('141 · gravityUnitScale（设计 px / 世界单位；测试因子 ×30）');
   console.log('='.repeat(78));
   const dt = 1 / 60;
   // 半隐式欧拉：sum_{k=1..n} a·k·dt·dt = a·(t²/2 + t·dt/2)

@@ -201,9 +201,9 @@ def _mount_action_particles(
 
     Hierarchy-scaling particles inherit the mount scale (mean of |sx|,|sy| as
     the engine's localScale is scalar; non-uniform mounts are an approximation);
-    Unity scalingMode=Local particles keep their own-scale (already 30x)
-    localScale. Mount Z rotation is applied to nodeRotZ (or composed into
-    nodeQuat when present).
+    Unity scalingMode=Local particles keep their own-scale (already converted
+    to design px by design_px_per_world_unit) localScale. Mount Z rotation
+    is applied to nodeRotZ (or composed into nodeQuat when present).
     """
     if not action_particles:
         return False
@@ -665,15 +665,23 @@ def _unit_scale_block(
     if not isinstance(world_units, (int, float)) and isinstance(base.get("world_units_per_prefab_unit"), (int, float)):
         world_units = base.get("world_units_per_prefab_unit")
     baseline_source = base_unit.get("source") or (
-        "derived_from_scene_camera" if isinstance(derived, (int, float)) else "legacy_default"
+        "derived_from_ui_camera" if isinstance(derived, (int, float)) else "legacy_default"
     )
     return {
         "source": source,
         "baseline_source": baseline_source,
         "baseline_available": bool(base.get("available")),
         "formula": base_unit.get("formula")
-        or "2*orthographic_size/reference_resolution.y",
+        or "reference_resolution.y/(2*ui_camera.orthographic_size)",
         "world_units_per_prefab_unit": world_units,
+        "ui_camera_source": base_unit.get("ui_camera_source"),
+        "ui_camera_orthographic_size": base_unit.get("ui_camera_orthographic_size"),
+        "scene_world_units_per_prefab_unit": base_unit.get(
+            "scene_world_units_per_prefab_unit"
+        ),
+        "scene_world_design_px_per_world_unit": base_unit.get(
+            "scene_world_design_px_per_world_unit"
+        ),
         "derived_design_px_per_world_unit": derived,
         "design_px_per_world_unit": float(design_px_per_world_unit),
         "legacy_design_px_per_world_unit": float(
@@ -695,16 +703,17 @@ def _game_framing_metadata(
     baseline: Any = None,
     unit_scale: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Record the game's framing baseline (mainui CanvasScaler + scene camera).
+    """Record the game's framing baseline (UI form canvas + UI camera + scene).
 
     Priority: the real game baseline read from ``03_prefabs/ui.ab`` +
-    ``01_scenes/maincity.ab`` (``baseline["available"]``) wins over the legacy
-    skin-prefab CanvasScaler.  Without a baseline (old ``scene.json`` / offline
-    CI / missing bundles) the pre-existing behaviour is preserved verbatim:
-    ``available=False`` and the legacy 30.0 design-px-per-world-unit default.
-    All legacy keys keep their names and meanings; the new keys (canvas,
-    scene_camera, world_canvas, worldUnitsPerPrefabUnit, unit_scale, …) are
-    purely additive.
+    ``base.apk`` ``level0/UICamera`` (+ ``01_scenes/maincity.ab`` metadata)
+    wins over the legacy skin-prefab CanvasScaler.  Without any baseline
+    (old ``scene.json`` / offline CI / no sources at all) the pre-existing
+    behaviour is preserved verbatim: ``available=False`` and the legacy 30.0
+    design-px-per-world-unit default (backward compatibility only; 30 has
+    been disproved, the UI form truth is 37.5).  All legacy keys keep their
+    names and meanings; the new keys (canvas, ui_camera, scene_camera,
+    scene_world_*, unit_scale, …) are purely additive.
     """
     design_canvas = {"width": int(round(width)), "height": int(round(height))}
     base = baseline if isinstance(baseline, dict) else {}
@@ -744,10 +753,11 @@ def _game_framing_metadata(
 
     derived = base.get("design_px_per_world_unit")
     if unit_scale is None:
-        if baseline_available and isinstance(derived, (int, float)) and float(derived) > 0:
+        if isinstance(derived, (int, float)) and float(derived) > 0:
+            base_unit = base.get("unit_scale") if isinstance(base.get("unit_scale"), dict) else {}
             unit_scale = _unit_scale_block(
                 base,
-                source="derived_from_scene_camera",
+                source=str(base_unit.get("source") or "derived_from_ui_camera"),
                 design_px_per_world_unit=float(derived),
             )
         else:
@@ -759,6 +769,7 @@ def _game_framing_metadata(
     out.update(
         {
             "canvas": base.get("canvas"),
+            "ui_camera": base.get("ui_camera"),
             "scene_camera": base.get("scene_camera"),
             "world_canvas": base.get("world_canvas"),
             "spine_root": base.get("spine_root"),
@@ -768,6 +779,12 @@ def _game_framing_metadata(
             "worldUnitsPerPrefabUnit": base.get("world_units_per_prefab_unit"),
             "design_px_per_world_unit": base.get("design_px_per_world_unit"),
             "designPxPerWorldUnit": base.get("design_px_per_world_unit"),
+            "scene_world_units_per_prefab_unit": base.get(
+                "scene_world_units_per_prefab_unit"
+            ),
+            "scene_world_design_px_per_world_unit": base.get(
+                "scene_world_design_px_per_world_unit"
+            ),
             "sources": base.get("sources"),
             "unit_scale": unit_scale,
         }
@@ -891,10 +908,12 @@ def build_scene_model(
         profile.get("shapeBoxFieldsAll", calib.get("shapeBoxFieldsAll", False))
     )
     # Design px per Unity world unit for Local particle scaling and
-    # gravityUnitScale.  Precedence: explicit profile/calibration override >
-    # game framing derivation (mainui CanvasScaler + MainCity orthographic
-    # camera: 750px / 75 world units = 10) > legacy 30.0 default.  The legacy
-    # default keeps old scene.json / offline CI byte-identical.
+    # gravityUnitScale.  UI form path truth: UICamera ortho 10 + CanvasScaler
+    # reference height 750 => 37.5.  Precedence: explicit profile/calibration
+    # override > game framing derivation (derived_from_ui_camera, or
+    # builtin_fallback 37.5 when the APK is unavailable) > legacy 30.0 ONLY
+    # when there is no gameFraming/baseline at all (old scene.json backward
+    # compatibility; 30 has been disproved).
     explicit_unit_raw: float | None = None
     for holder in (profile, calib):
         if isinstance(holder, dict) and holder.get("uiCanvasInverseScale") is not None:
@@ -905,12 +924,17 @@ def build_scene_model(
             if explicit_unit_raw is not None:
                 break
     derived_design_px: float | None = None
-    if game_baseline and game_baseline.get("available"):
-        cand = game_baseline.get("design_px_per_world_unit")
+    baseline_unit_source: str | None = None
+    if game_baseline:
+        bu = game_baseline.get("unit_scale")
+        if isinstance(bu, dict):
+            if isinstance(bu.get("source"), str) and bu.get("source"):
+                baseline_unit_source = str(bu["source"])
+            cand = bu.get("design_px_per_world_unit")
+        else:
+            cand = None
         if not isinstance(cand, (int, float)):
-            bu = game_baseline.get("unit_scale")
-            if isinstance(bu, dict):
-                cand = bu.get("design_px_per_world_unit")
+            cand = game_baseline.get("design_px_per_world_unit")
         if isinstance(cand, (int, float)) and math.isfinite(float(cand)) and float(cand) > 0:
             derived_design_px = float(cand)
     if explicit_unit_raw is not None:
@@ -918,7 +942,7 @@ def build_scene_model(
         unit_scale_source = "profile_override"
     elif derived_design_px is not None:
         ui_canvas_inverse_scale = derived_design_px
-        unit_scale_source = "derived_from_scene_camera"
+        unit_scale_source = baseline_unit_source or "derived_from_ui_camera"
     else:
         ui_canvas_inverse_scale = 30.0
         unit_scale_source = "legacy_default"
@@ -1621,7 +1645,8 @@ def build_scene_model(
         meta["ui_x"] = float(raw_pt.get("ui_x", 0.0))
         meta["ui_y"] = float(raw_pt.get("ui_y", 0.0))
         # Provenance (scene.json only; stripped before config.json): tells a
-        # derived 10 from a profile override / legacy 30 default.
+        # derived 37.5 (UI camera) / builtin fallback from a profile override or
+        # legacy 30 default.
         meta["design_px_per_world_unit"] = ui_canvas_inverse_scale
         meta["scale_source"] = unit_scale_source
         return {"model": model, "meta": meta}

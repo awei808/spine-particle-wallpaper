@@ -1054,6 +1054,10 @@ def _project_scene_into(
 
     game_framing = scene.get("gameFraming")
     if not isinstance(game_framing, dict):
+        # Old cached scene.json predating gameFraming: keep the legacy 30.0
+        # default so projection stays byte-identical.  30 has been disproved
+        # as a game value (the UI form truth is 37.5); re-run unpack to get
+        # the derived unit_scale.
         scene_canvas = scene.get("canvas") or {}
         game_framing = {
             "available": False,
