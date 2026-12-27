@@ -1251,6 +1251,8 @@ const buildNotes = (
       ? '不做任何反馈（演出期间点击无效）'
       : sub?.touchFeedbackMode === 'immediate'
       ? '立即播放新动作（打断当前这条）'
+      : sub?.touchFeedbackMode === 'game'
+      ? '与游戏状态机一致（演触摸/问候时忽略点击，演待机动作时立即替换，从不排队；仅 replace 轨道模型）'
       : '仅问候/聊天时立即（演触摸动作时不响应，旧版行为）';
   notes.push(
     '「播放动作时点击」：' +

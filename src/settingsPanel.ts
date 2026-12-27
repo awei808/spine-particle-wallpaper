@@ -2137,7 +2137,7 @@ export const createSettingsPanel = (
   /**
    * ★★ 正在播动作时点击该怎么处理（2026-10-08 新增；2026-10-09 补「仅问候/聊天时立即」并定为缺省）。
    *
-   * 四档语义见 `TouchFeedbackMode` 的注释；闸门判据在 `touch.decideAction`（纯函数、可单测）。
+   * 五档语义见 `TouchFeedbackMode` 的注释；闸门判据在 `touch.decideAction`（纯函数、可单测）。
    *
    * ★ 第一档 `'legacy'` = **改动前的规则表**（触摸动作在演时点击被忽略、问候/聊天在演时被打断），
    *   放在首位是因为它是缺省档 —— 用户不动它就等于"升级后行为不变"。
@@ -2152,6 +2152,7 @@ export const createSettingsPanel = (
       ['immediate', '立即播放新动作'],
       ['queue', '排进播放队列'],
       ['none', '不做任何反馈'],
+      ['game', '游戏状态机'],
     ] as const,
     true
   );
@@ -2159,7 +2160,8 @@ export const createSettingsPanel = (
     '播放动作时点击',
     selTouchFeedback.el,
     '动作正在播放时再点一下怎么处理。默认「仅问候/聊天时立即」：演问候或闲聊时点击会立刻改播，' +
-      '演触摸动作时忽略。另三档 = 一律打断 / 排队等演完 / 完全不响应。',
+      '演触摸动作时忽略。其余 = 一律打断 / 排队等演完 / 完全不响应 / 与游戏状态机一致' +
+      '（仅 replace 轨道模型：演触摸或问候时忽略、演待机动作时立即替换、从不排队）。',
     pages.sequence,
     true
   );
@@ -3167,12 +3169,7 @@ export const createSettingsPanel = (
 
   /** 写回草稿矩形：夹回最大画幅并锁定为当前屏幕比例；非法/空 = null（默认取景） */
   const setDraftFrameRect = (r: FrameRect | null) => {
-    const n = normalizeFrameRect(
-      r,
-      frameDesignW,
-      frameDesignH,
-      frameBounds
-    );
+    const n = normalizeFrameRect(r, frameDesignW, frameDesignH, frameBounds);
     draft.frameRect = n
       ? resolveFrameRectForViewport(
           n,
@@ -3290,19 +3287,11 @@ export const createSettingsPanel = (
     if (!(r.width > 0) || !(r.height > 0)) {
       return null;
     }
-    const x =
-      frameBounds.x + ((clientX - r.left) / r.width) * frameBounds.w;
-    const y =
-      frameBounds.y + ((clientY - r.top) / r.height) * frameBounds.h;
+    const x = frameBounds.x + ((clientX - r.left) / r.width) * frameBounds.w;
+    const y = frameBounds.y + ((clientY - r.top) / r.height) * frameBounds.h;
     return {
-      x: Math.min(
-        frameBounds.x + frameBounds.w,
-        Math.max(frameBounds.x, x)
-      ),
-      y: Math.min(
-        frameBounds.y + frameBounds.h,
-        Math.max(frameBounds.y, y)
-      ),
+      x: Math.min(frameBounds.x + frameBounds.w, Math.max(frameBounds.x, x)),
+      y: Math.min(frameBounds.y + frameBounds.h, Math.max(frameBounds.y, y)),
       left: r.left,
       top: r.top,
       width: r.width,
@@ -3319,11 +3308,9 @@ export const createSettingsPanel = (
         }
         const cur = displayRectNow();
         const hx =
-          p.left +
-          (((cur.x + cur.w - frameBounds.x) / frameBounds.w) * p.width);
+          p.left + ((cur.x + cur.w - frameBounds.x) / frameBounds.w) * p.width;
         const hy =
-          p.top +
-          (((cur.y + cur.h - frameBounds.y) / frameBounds.h) * p.height);
+          p.top + ((cur.y + cur.h - frameBounds.y) / frameBounds.h) * p.height;
         const tol = 12;
         const mode: 'pan' | 'resize' | 'none' =
           Math.abs(x - hx) <= tol && Math.abs(y - hy) <= tol
@@ -3854,8 +3841,7 @@ export const createSettingsPanel = (
     }
     resetConfirmArmed = true;
     btnReset.textContent = '再点一次确认';
-    btnReset.title =
-      '再次点击将清空本机全部设置与事件开关，并立即重载页面。';
+    btnReset.title = '再次点击将清空本机全部设置与事件开关，并立即重载页面。';
     btnReset.style.cssText = BTN_RESET_CONFIRM;
     btnReset.setAttribute('data-wb-confirm', '1');
     resetConfirmTimer = window.setTimeout(() => {
@@ -4229,7 +4215,13 @@ export const createSettingsPanel = (
   /* 播放动作时点击怎么处理 / 问候取哪一条 —— 两个白名单校验后可写回 draft */
   selTouchFeedback.addEventListener('change', () => {
     const v = selTouchFeedback.value as SettingsView['touchFeedbackMode'];
-    if (v === 'legacy' || v === 'immediate' || v === 'queue' || v === 'none') {
+    if (
+      v === 'legacy' ||
+      v === 'immediate' ||
+      v === 'queue' ||
+      v === 'none' ||
+      v === 'game'
+    ) {
       draft.touchFeedbackMode = v;
     }
   });

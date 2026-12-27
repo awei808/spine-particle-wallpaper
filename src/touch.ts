@@ -42,16 +42,37 @@
  *
  * ## ★ `touchFeedbackMode`：**正在播动作时**用户点击该怎么处理（2026-10-08 新增）
  *
- * | 模式 | 正在播 touch | 正在播 greet / standby |
- * |---|---|---|
- * | `'legacy'`（**缺省**） | 忽略（计一次 skipped） | 打断并立刻播新的 |
- * | `'immediate'` | 打断并立刻播新的 | 打断并立刻播新的 |
- * | `'queue'` | 排到当前这条之后播 | 排到当前这条之后播 |
- * | `'none'` | 无反馈 | 无反馈 |
+ * | 模式 | 正在播 touch | 正在播 greet | 正在播 standby |
+ * |---|---|---|---|
+ * | `'legacy'`（**缺省**） | 忽略（计一次 skipped） | 打断并立刻播新的 | 打断并立刻播新的 |
+ * | `'immediate'` | 打断并立刻播新的 | 打断并立刻播新的 | 打断并立刻播新的 |
+ * | `'queue'` | 排到当前这条之后播 | 排到当前这条之后播 | 排到当前这条之后播 |
+ * | `'none'` | 无反馈 | 无反馈 | 无反馈 |
+ * | `'game'` | **忽略**（计一次 skipped） | **忽略**（计一次 skipped） | **立即替换**（不排队） |
  *
  * ⚠️ 缺省档是 `'legacy'` = **改动前的原规则表** ⇒ 本字段是纯新增能力，
  *   升级不改变任何既有观感。`'immediate'` 才与改动前有差别（"触摸播动期间再点"那一格
  *   由忽略变成打断重播，依据是本文件顶部那句用户原话：**"用户点一下没反应会以为壁纸卡了"**）。
+ *
+ * ## ★ `'game'` 档（2026-12-27，游戏状态机对齐）
+ *
+ * 逆向证实《灵魂潮汐》`SoulSpineCell.lua` 的 `curState` 门控（`ClickBehavior` 点击动作
+ * 播放中 / `GreetingsBehavior` 问候播放中时点击**直接丢弃**；`ActiveBehavior` 待机动作
+ * 播放中点击**立即替换**；热区点击仅 `IdleBehavior` 接受；**从不排队**）。`'game'` 档
+ * 按这条规则表实现：
+ *   - 正在播 `touch` 类动作 → `skip`（计 `skippedCount`）
+ *   - 正在播 `greet` 类动作 → `skip`
+ *   - 正在播 `standby` 类动作（如 standby 通道的 chat）→ `play`（按当前 `trackModel`
+ *     的「播放」语义；`replace` 下即 `setAnimation(0, …, false)` + `mixIn`）
+ *   - 空闲 → `play`；自动来源（greet / standby / 纯台词事件）规则不变（忙碌即 reject）
+ *   - **从不排队**（与 `queue` 无关；`pendingQueue` 不会收到条目）
+ *
+ * ⚠️ `'game'` **仅支持 `trackModel: 'replace'`**（目标组合）：`single` 的「播放」是
+ *   `addAnimation` 排队（与"从不排队"矛盾），`overlay` 的「播放」是 track 2 叠加
+ *   （不是游戏单轨道语义）⇒ `resolveTouchFeedbackMode()` 对这两种组合一次性 warn 并
+ *   **回退 `'legacy'`**，不静默。（`idleSequence` 接管 track 0 时 `resolveTrackModel`
+ *   已先强制 `'single'`，因此同样落到该回退。）
+ *   四种 `legacy` / `immediate` / `queue` / `none` 与三种 `trackModel` 的组合保持原表不变。
  *
  * ## ★ 两种播放模式（`options.queueTrack` 决定，2026-09-27）
  *
@@ -86,13 +107,16 @@
  * `options.trackModel` 为准；`index.ts` 传解析后的 `trackModel`（并保留 `queueTrack: 0`
  * 给 `'single'` 的旧路径）。本模块不 import `idleSequence.ts`。
  *
- * `touchFeedbackMode` × `replace`（逐一定义，回归 144 有断言）：
+ * `touchFeedbackMode` × `replace`（逐一定义，回归 144 / 148 有断言）：
  *   - `'legacy'`：正在播触摸 ⇒ skip；正在播 greet/standby ⇒ play（= 替换为新动作 + mixIn）；
  *   - `'immediate'`：任何正在播的动作 ⇒ play（= 立即再次替换 + mixIn）；
  *   - `'queue'`：正在播 ⇒ 进控制器自己的 1 槽待播 `pendingQueue`（`addAnimation` 在
  *     `setAnimation` 下会被 `disposeNext` 丢掉，故不走 track 队列）；当前条 complete
  *     后 0ms 播放待播项；空闲时立即替换；
- *   - `'none'`：正在播 ⇒ skip（无反馈）；空闲时立即替换。
+ *   - `'none'`：正在播 ⇒ skip（无反馈）；空闲时立即替换；
+ *   - `'game'`：正在播 touch / greet ⇒ skip（计 `skippedCount`）；正在播 standby ⇒ 立即替换
+ *     （`setAnimation(0, …, false)` + `mixIn`）；空闲 ⇒ 立即替换；从不排队。
+ *     `'game'` 用于 `overlay` / `single` 时一次性 warn 并回退 `'legacy'`（见 `resolveTouchFeedbackMode`）。
  *
  * mix 时长（淡入 `mixIn` / 淡出 `mixOut`）同样由 config 驱动，优先级见
  * `resolveMixDuration()` 的注释（`config.spine` > 骨架 `defaultMix` > 旧版 0.25）。
@@ -313,6 +337,26 @@ export const resolveTrackModel = (
 };
 
 /**
+ * 解析**生效的触摸反馈模式**（纯函数；`createTouchController` 与回归共用）。
+ *
+ * - 未写 ⇒ `'legacy'`（逐位等于旧行为）。
+ * - `'game'` **仅支持 `trackModel: 'replace'`**：`single` 的「播放」是 `addAnimation`
+ *   排队（与游戏"从不排队"矛盾），`overlay` 的「播放」是 track 2 叠加（不是单轨道语义）
+ *   ⇒ 这两种组合返回 `{ mode: 'legacy', gameDowngraded: true }`，由调用方一次性 warn。
+ *   其他四档与三种 `trackModel` 的组合不变。
+ */
+export const resolveTouchFeedbackMode = (
+  configured: TouchFeedbackMode | undefined,
+  trackModel: SpineTrackModel
+): { mode: TouchFeedbackMode; gameDowngraded: boolean } => {
+  const mode: TouchFeedbackMode = configured ?? 'legacy';
+  if (mode === 'game' && trackModel !== 'replace') {
+    return { mode: 'legacy', gameDowngraded: true };
+  }
+  return { mode, gameDowngraded: false };
+};
+
+/**
  * `'queue'` 模式下**待播槽的容量**（`overlay` / `replace` 专用，2026-10-08）。
  *
  * ★★ 取 **1** 是沿用本项目既定的「队列容量 1」口径（文件头需求表第 3 条）：
@@ -464,6 +508,17 @@ export type GateDecision =
  * |---|---|---|---|
  * | **touch**（用户点击） | `play` | **`skip`** | **`skip`** |
  *
+ * ## 规则表（`'game'`，游戏状态机对齐，仅支持 `replace`）
+ *
+ * | 新动作 \ 正在播 | 无 | touch | greet | standby |
+ * |---|---|---|---|---|
+ * | **touch**（用户点击） | `play` | **`skip`** | **`skip`** | **`play`**（立即替换） |
+ * | **greet / standby**（自动） | `play` | `reject` | `reject` | `reject` |
+ *
+ * 与 `legacy` 的唯一差别是「正在播 greet」：`legacy` 打断并播，`game` **丢弃点击**
+ * （对应游戏 `GreetingsBehavior` 状态）；「正在播 standby」两档都是 `play`。
+ * `game` 与 `overlay` / `single` 的组合由 `resolveTouchFeedbackMode` 回退 `legacy`。
+ *
  * ## 为什么这样定
  *
  * - **触摸是"用户的输入"**，四种模式只决定"有东西在播时如何应对"，空闲时一律放行。
@@ -496,6 +551,11 @@ export const decideAction = (
     }
     if (mode === 'queue') {
       return 'queue';
+    }
+    if (mode === 'game') {
+      // 游戏状态机：正在播 touch / greet ⇒ 丢弃点击（skip）；正在播 standby ⇒ 立即替换。
+      // （`single` / `overlay` 不会走到这里：`resolveTouchFeedbackMode` 已回退 legacy 并 warn）
+      return activeSource === 'standby' ? 'play' : 'skip';
     }
     if (mode === 'legacy') {
       // ★ 旧口径：只有"正在播的是自动事件（问候/聊天）"才打断；触摸动作在演时点击被忽略
@@ -637,9 +697,11 @@ export type TouchControllerOptions = {
    * - `'immediate'` ⇒ 无论如何都打断并立刻播新的；
    * - `'queue'` ⇒ 排到当前这条之后（叠加/`replace` 模式走本模块的 1 槽待播槽，
    *   `single` 排队模式走 spine 的 track 队列）；
-   * - `'none'` ⇒ 正在播时点击什么都不做。
+   * - `'none'` ⇒ 正在播时点击什么都不做；
+   * - `'game'` ⇒ 游戏状态机（仅 `replace`）：正在播 touch / greet ⇒ skip；
+   *   正在播 standby ⇒ 立即替换；从不排队。`overlay` / `single` 下回退 `'legacy'` 并 warn。
    *
-   * `replace` 模型下四档的落点见文件头「touchFeedbackMode × replace」；
+   * `replace` 模型下各档的落点见文件头「touchFeedbackMode × replace」；
    * 不传 = `'legacy'` ⇒ 旧的调用方行为与改动前完全一致。
    */
   touchFeedbackMode?: TouchFeedbackMode;
@@ -925,11 +987,26 @@ export const createTouchController = (
         : 0
       : null;
   const onActionFinished = options.onActionFinished;
-  /** 触摸反馈模式（缺省 `'legacy'` = 改动前的规则表，逐条等价） */
-  const feedbackMode: TouchFeedbackMode = options.touchFeedbackMode ?? 'legacy';
+  /**
+   * 触摸反馈模式（缺省 `'legacy'` = 改动前的规则表，逐条等价）。
+   *
+   * `'game'` 仅支持 `replace`；与 `overlay` / `single` 组合时一次性 warn 并回退
+   * `'legacy'`（`resolveTouchFeedbackMode`，不静默）。
+   */
+  const resolvedFeedback = resolveTouchFeedbackMode(
+    options.touchFeedbackMode,
+    playbackModel
+  );
+  const feedbackMode: TouchFeedbackMode = resolvedFeedback.mode;
 
   if (!state || !touchNames.length) {
     return createNoopController(idleName, touchNames, zones, poolSize);
+  }
+  if (resolvedFeedback.gameDowngraded) {
+    console.warn(
+      '[touch] touchFeedbackMode="game" 仅支持 spine.trackModel="replace"（当前 "%s"）⇒ 回退 "legacy"',
+      playbackModel
+    );
   }
 
   /**

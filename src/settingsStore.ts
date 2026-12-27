@@ -1324,15 +1324,16 @@ export const readView = (cfg: Configs): SettingsView => ({
   /** ★ 缺省 `false`（= 保持暂停位置恢复语义）；只认显式 `true` */
   resetOnResume: cfg.subtitle?.resetOnResume === true,
   /**
-   * ★ 缺省 `'legacy'`（= 改动前的规则表，见 `TouchFeedbackMode` 注释）。
+   * ★ 缺省 `'legacy'`（= 改动前的规则表，见 `TouchFeedbackMode` 注释；`'game'` 仅 `replace` 生效）。
    *
-   * 判据写成"只认另外三个合法值"而不是"认缺省值" ⇒ 写了无效字符串时也回落到缺省档，
+   * 判据写成"只认另外四个合法值"而不是"认缺省值" ⇒ 写了无效字符串时也回落到缺省档，
    * 与 `touch.ts` 的解析口径同向（不可能拆成两种解析，否则"面板显示的和实际行为不同"）。
    */
   touchFeedbackMode:
     cfg.subtitle?.touchFeedbackMode === 'immediate' ||
     cfg.subtitle?.touchFeedbackMode === 'queue' ||
-    cfg.subtitle?.touchFeedbackMode === 'none'
+    cfg.subtitle?.touchFeedbackMode === 'none' ||
+    cfg.subtitle?.touchFeedbackMode === 'game'
       ? cfg.subtitle.touchFeedbackMode
       : 'legacy',
   /** ★ 缺省 `'time'`（= 改动前"按时段问候"的行为）；判据同上：只认 `'random'` 这一个例外值 */

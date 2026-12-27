@@ -1575,6 +1575,21 @@ export type DialogueTimeRange = { start: number; end: number };
  * | `'immediate'` | 打断并立刻播新的 | 打断并立刻播新的 |
  * | `'queue'` | 排到当前这条之后 | 排到当前这条之后 |
  * | `'none'` | 无反馈 | 无反馈 |
+ * | `'game'`（仅 `replace`） | **不响应**（计一次 skipped） | touch / greet ⇒ **不响应**；standby ⇒ **立即替换**（从不排队） |
+ *
+ * ## ★ `'game'` 档（2026-12-27，游戏状态机对齐）
+ *
+ * 逆向证实游戏 `SoulSpineCell.lua` 的 `curState` 门控：`ClickBehavior`（点击动作播放中）
+ * 与 `GreetingsBehavior`（问候播放中）点击**直接丢弃**，`ActiveBehavior`（待机动作播放中）
+ * 点击**立即替换**，热区点击仅 `IdleBehavior` 接受，**从不排队**。
+ * ⇒ `'game'` 在 `trackModel: 'replace'` 下复现这张表（见 `touch.ts` 的 `decideAction`）：
+ *   - 正在播 `touch` 类 ⇒ skip；正在播 `greet` 类 ⇒ skip；正在播 `standby` 类 ⇒ play
+ *     （=`setAnimation(0, …, false)` + `mixIn` 立即替换）；空闲 ⇒ play；从不排队；
+ *   - 自动来源（greet / standby / 纯台词事件）规则不变（忙碌即 reject）。
+ * ⚠️ `'game'` **仅支持 `replace`**：`overlay` / `single` 下由 `resolveTouchFeedbackMode`
+ *   一次性 warn 并回退 `'legacy'`（`single` 的播放是排队、`overlay` 是叠加，都不等价游戏）。
+ *   管线（`tools/asset_pipeline`）生成的工程自 2026-12-27 起默认 `replace + game`；
+ *   引擎手工配置缺省仍是 `'overlay'` + `'legacy'`（逐位不变）。
  *
  * ## ★ 为什么缺省是 `'legacy'`（2026-10-09 改）
  *
@@ -1592,6 +1607,8 @@ export type DialogueTimeRange = { start: number; end: number };
  * - `'immediate'`：最跟手；代价是上一条会被收掉（叠加模式即时接管、排队模式接在当前这条之后）。
  * - `'queue'`：动作完整不被掐断；代价是响应延迟 = 当前动作的剩余时长。
  * - `'none'`：最省事、画面最稳；代价是"点了没反应"容易被当成壁纸卡住。
+ * - `'game'`：与游戏状态机一致（仅 `replace`）；问候/点击动作播放中忽略点击、待机动作播放中
+ *   立即替换、从不排队。
  *
  * ⚠️ **叠加 / 排队两种播放模式下 `'immediate'` 的观感不同**（细节见 `touch.ts` 的
  * `playAction` 注释）：排队模式下 track 0 与常驻序列共用，硬抢会把序列演到一半的动作
@@ -1601,7 +1618,12 @@ export type DialogueTimeRange = { start: number; end: number };
  * ★ 用户在**右上角设置面板 →「事件触发」页**可随时改（覆盖层字段 `touchFeedbackMode`），
  *   保存后**重载生效**。
  */
-export type TouchFeedbackMode = 'legacy' | 'immediate' | 'queue' | 'none';
+export type TouchFeedbackMode =
+  | 'legacy'
+  | 'immediate'
+  | 'queue'
+  | 'none'
+  | 'game';
 
 /**
  * 问候（greet）事件的**取条方式**（2026-10-08 新增）。
