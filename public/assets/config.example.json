@@ -2,6 +2,7 @@
   "width": 1700,
   "height": 750,
   "fov": 59.255924,
+  "projection": "perspective",
   "dpr": "auto",
   "fitAspect": "width",
   "antialias": false,

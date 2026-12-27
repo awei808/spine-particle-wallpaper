@@ -5,7 +5,7 @@
 > （历史见 git；自定义事件系统、事件文件化等旧记录归档在
 > `docs/archive/2026-10/TODO_落地记录_2026-10-21.md`）。
 > 设计真相：`docs/design/PLAN_自定义事件系统_2026-10-18.md`、`docs/design/PLAN_事件配置文件_2026-10-19.md`、
-> `docs/design/RESEARCH_粒子系统复刻参考.md`；完整文档索引见 `docs/README.md`。
+> `docs/design/PLAN_基础设定与游戏对齐_2026-12-27.md`、`docs/design/RESEARCH_粒子系统复刻参考.md`；完整文档索引见 `docs/README.md`。
 
 ## 1. 待办
 
@@ -105,30 +105,40 @@
 ### 1.8 基础设定与游戏对齐（2026-12-27 审计）
 
 > 背景：游戏 `MainCity` 场景 `Main Camera` 是正交相机（orthographic size 37.5），
-> `mainui.prefab` CanvasScaler 为 1334×750 / match height；引擎当前是透视相机 + 合成 z +
+> `mainui.prefab` CanvasScaler 为 1334×750 / match height；引擎此前是透视相机 + 合成 z +
 > 1700×750 设计画布。完整审计见
 > `docs/reports/REPORT_引擎与游戏基础设定差异审计_2026-12-27.md`
 > （另见 `docs/reports/REPORT_非通用兼容逻辑审查_2026-12-26.md`）。
+> 落地口径见 `docs/design/PLAN_基础设定与游戏对齐_2026-12-27.md`：
+> 五项「必须改」均已落地（工作树未提交），全部 **opt-in、缺省行为逐位不变**。
 
-**必须改**
+**必须改（已完成，2026-12-27）**
 
-| # | 项 | 现状 / 目标 |
-|---|---|---|
-| 1 | 投影模型 | 引擎 `PerspectiveCamera` + fov + 合成 z；游戏是正交 UI 相机。目标：增加正交投影模式（保留透视 legacy 兼容），2D 层用常数 `s`，3D 粒子按正交投影。 |
-| 2 | 世界单位 / 缩放 / 重力 | 引擎 `s(z)` 按 fov/z 反推、Local scaling 用 `30.0`/`5.0` 魔法数、重力乘 `unitScale`；游戏 1 设计 px = 0.1 世界单位（750px ↔ 75 世界单位）。目标：统一 `worldUnitsPerPrefabUnit`，从 CanvasScaler/Transform 推导。 |
-| 3 | CanvasScaler 来源 | 管线只走皮肤 prefab，读不到 CanvasScaler（`gameFraming.available=false`）；真实 CanvasScaler 在 `03_prefabs/ui.ab` 的 `mainui.prefab`（1334×750、match height），相机在 `01_scenes/maincity.ab` 的 `buildplayer-maincity` SerializedFile。目标：读这两个来源并写入 `gameFraming`。 |
-| 4 | Spine 轨道 / 混合 | 引擎 track 0 idle + track 2 触摸叠加，`0.25s` mix 硬编码；游戏单角色骨架，动作由 `CfgSoulSpineActionTable` 驱动，mix 应来自骨架 `defaultMix`/动画数据。目标：mix 可配置/读骨架，轨道模型与游戏对齐（叠加可保留为 opt-in）。 |
-| 5 | 粒子投影 / 深度 | 引擎透视 fov + 合成 z，粒子顶点 z=0、3D 方向正交投影；游戏正交相机下 z 不改变屏幕尺寸。目标：随投影模型一起改，粒子 z/3D 形状/旋转/排序按正交语义。 |
+- **#1 投影模型**（已完成）：`config.json` 顶层 `projection` 新增 `'perspective' | 'orthographic'`（缺省 `perspective`，`resolveProjection` 只认显式 `orthographic`，无面板开关 / localStorage）；正交用常数 `s = 2·|base.z|·tan(fovDesign/2)/designH`、`OrthographicCamera(±halfH·a, ±halfH, 1, 5000)`，与透视共用同一套 `fov / tanHalfFov / halfH / camX / camY`（自适应 `fitAspect` 公式统一、`camYForVerticalCoverage` 无正交分支，B8 两种投影 `camY` 同为 125.124）；自由取景参考相机覆盖 `frameBounds` 后用 `setViewOffset` 裁剪；**2D 层基准平面锚点补偿**：`frameGeometry.orthoLayerCompensation`（`k = |base.z| / |z|`，透视恒 1；非法/零值回退 1）唯一提供 `k`，`anchorCompensatePosition(x, y, camX, camY, k)` 计算 `p' = cam + (p − cam)·k`（x 以 `camX`、y 以 `camY` 为锚；尺寸 ×k；z 不变）；Texture / Video / Spine / Particle 均按此补偿（粒子尺寸走常数 `s`、`mesh.scale` 恒 1，clip/fade 相对补偿后位置，子发射器 `WeakSet` 跳过二次补偿）；`initScene` 装配 `orthoBaseZ` / `getOrthoBaseZ()` / `layerCompensation(z)` / `getCameraAnchor()` / `registerLayerAnchor` / `syncLayerAnchors`（`applyPendingResize` 在 `applyCameraFit` 后同步，重新装配时清空监听）；`computeLeak` 正交有效矩形按锚点式（中心锚点补偿、宽高 ×k）；**「正交下 z 不改变屏幕尺寸」成立于锚点补偿之后，与透视逐点 NDC 一致（只去掉近大远小）**，config 世界坐标无需改动（前提管线按 `s(z)` 线性烘焙且 `cameraX`/`designOffset` 配对、`calibration.origin=(0,0)`；非零 origin 或改变偏移语义需重新推导并更新 147 E 段）；`__fitErr` 正交文案为「正交模式：fov 不产生视角效果（无近大远小），仅作为配置坐标的标定来源」（改 `fov` 会经 `s` 改变映射与可见世界矩形、设计 `viewRect` 不变）；投影桥 `getProjection()` / `getUnitScale()`（透视 `null`，正交 `s`）与纯函数 `projectionBridgeOf`、`FitViewMetrics.projection` / `.unitScale` / `.baseZ`；`pointerTrail` 的 `worldPerPx` / `ndcToWorld`（正交补近裁剪面告警）与 `SpineAnimator.cursorWorldOnPlane` 加正交分支（透视逐位不变）。回归：`_regress/145_回归_正交投影取景.ts`（62 项）、`_regress/147_回归_正交层补偿.ts`（41 项）、`_regress/144_回归_Spine混合时长.ts` J 段。详见设计文档 §3。
+- **#2 世界单位 / 缩放 / 重力**（已完成）：管线从游戏基线推导 `world_units_per_prefab_unit = 2×37.5/750 = 0.1`、`design_px_per_world_unit = 10.0`，并与 `SpineRoot` / `Point_Root` 的 `localScale=0.1`、`Weather` Canvas `750×0.1=75` 三处自洽校验；粒子 `scalingMode=0`（Hierarchy）沿用 `wsx`，`scalingMode=1`（Local）改为 `own × 10`（`own > 5.0` 的 legacy UI-px 分支仅 Benten_S4 `cahihonghuan`）；`gravityUnitScale` 仅重力系统输出（30 → 10）；优先级显式 profile/calibration `uiCanvasInverseScale` > 推导值 > legacy `30`（provenance 三态 `derived_from_scene_camera` / `profile_override` / `legacy_default`）；引擎 `ParticleAnimator.resolveParticleUnitScale` 是唯一 `unitScale` 入口，重力 `−gravityModifier × 9.81 × unitScale × gravityUnitScale` 不乘 `localScale`。实际受影响皮肤：S6 的 Local / 重力子发射器（`SubEmitter0/1`，`gravityModifier` 2.0 / 1.0）与 Benten_S2（Local `qiqiu`/`star` + 8 个重力系统）；S9 全为 Hierarchy 且无重力、S8 `gravityModifier` 全为 0，不受影响；Colcher_S2 由 `tools/asset_pipeline/profiles/overrides/Colcher_S2.json` 显式固定 `30.0` 并告警。回归：`_regress/146_回归_正交粒子投影.ts`（46 项）、Python `test_game_framing.py`（16 项）/ `test_particle_decoder.py`（+2）。详见设计文档 §4、§6。
+- **#3 CanvasScaler 来源**（已完成）：管线从 `03_prefabs/ui.ab → assets/03_prefabs/ui/mainui.prefab`（根 `MainUI` Canvas ScreenSpaceCamera / `m_PlaneDistance=100`；CanvasScaler 1334×750 / match height 1.0 / referencePixelsPerUnit 100；`SoulSpineCell/SpineRoot`、`Point_Root` localScale 0.1）与 `01_scenes/maincity.ab` 的**全部** SerializedFile（`BuildPlayer-MainCity` 的 `Main Camera`：正交、size 37.5、near 0.3、far 100、x=-9；`Weather` WorldSpace Canvas 2780×750、scale 0.1、z=50）读出基线，`gameFraming.available=true`、`source="game_mainui_prefab"`。`BundleEnv` 遍历全部 SerializedFile（`iter_serialized_files()` / `sfs` / 合并容器表，`sf`/`objects`/`name` 仍指第一个以兼容）；`obj(pid)` 与 `iter_objects()` 跨全部 SerializedFile 查找（合并表 `all_objects`，pid 冲突第一个文件优先，单 SF 大包不额外拷贝），`find_container_by_go_name` 改用 `obj()`；`gameFraming` 旧字段全保留，新增 `canvas`、`scene_camera`、`world_canvas`、`spine_root`、`point_root`、`serialized_files`、`world_units_per_prefab_unit`（+camelCase 别名）、`design_px_per_world_unit`（+别名）、`sources`、`unit_scale`（provenance + `self_check`）；CLI `--game-ui-bundle / --game-ui-prefab / --game-scene-bundle / --game-scene-camera / --game-world-canvas`、env `SOULTIDE_GAME_*` / `WK_GAME_*`、profile `calibration.gameBaseline` 覆盖；缓存 `work/asset-cache/game_framing.json`（按 `ui.ab`/`maincity.ab` size + mtime_ns 失效）；新解包告警 `game CanvasScaler reference resolution 1334x750 differs from design canvas 1700x750`；场景相机 x=-9 仅记录元数据、未做取景修正；`PIPELINE_VERSION` 未 bump（仍 `p1.4`），旧缓存需 `unpack --force` 才得到新 `gameFraming`。回归：Python `test_game_framing.py`（16 项）。详见设计文档 §4。
+- **#4 Spine 轨道 / 混合**（已完成）：`config.json` 顶层 `spine` 块新增 `trackModel: 'overlay' | 'single' | 'replace'`（缺省 `overlay` 逐位不变）、`mixIn` / `mixOut`（秒，`>= 0`，`0` = 硬切；非法值忽略并 warn）；mix 优先级（进入/退出各自独立）：`config.spine.mixIn/mixOut` > 骨架/状态 `defaultMix` > legacy `0.25`。三模型对照表与 `touchFeedbackMode × trackModel` 矩阵见设计文档 §5；规则：`idleSequence` 有效接管 track 0 强制 `single`（配置 `overlay` / `replace` 回退并 warn）；`single` / `replace` 的 `complete` 到常驻恢复交接窗口内新触发被挡并计 `skippedCount`；`replace` 用 `setAnimation(0, …, false)` + `mixIn`，`queue` 走 1 槽 `pendingQueue`（`single` 用 spine 轨道队列），`reset()` 清 track 0 后静默放回 idle；`queueTrack` 降为 `touch.ts` 底层开关，配置层唯一入口是 `spine.trackModel`；`idleSequence` 条目间 mix 仅显式 `spine.mixIn` 或骨架 `defaultMix` 时启用（缺省硬切 0）；`SpineAnimator.resumeIdle` 供无序列单轨道收尾，骨架默认 mix 统一经 `readSkeletonDefaultMix(skeletonData, state.data)` 读取。**`overlay` 进入淡入**：显式 `spine.mixIn` 或骨架/状态 `defaultMix > 0`（解析后 `mixIn > 0`）用 `TrackEntry.alpha` 0→1 斜坡（`state.update(delta)` 累加、WE 暂停同步冻结；淡入期间 `mixBlend=first`、结束恢复 `setup`；打断 / reset / dispose / complete 清理斜坡；`mixDuration` 仍写供 `pendingQueue` 接力项原生混合）；未配置 / 无 `defaultMix` 保持旧行为（不装斜坡、`alpha=1`、`mixBlend=setup`、进入不写 `mixDuration`），`mixIn=0` 为硬切（无斜坡、`mixDuration=0`）。管线从主 SDA `defaultMix = 0.2` 写 `config.spine.mixIn/mixOut = 0.2`（**不写 `trackModel`**；显式值不覆盖并 warning；旧缓存无 `spineMix` 不写不告警；`project_manifest.json` 带 `spineMix` provenance）。回归：`_regress/144_回归_Spine混合时长.ts`（163 项）、Python `test_spine_mix.py`（18 项）。详见设计文档 §5。
+- **#5 粒子投影 / 深度**（已完成）：场景桥新增可选 `getProjection`（只有严格 `'orthographic'` 才启用正交）/ `getUnitScale`（仅正交且有限正数生效）/ `getLayerCompensation`（正交下提供 `k`）/ `getCameraAnchor`（相机锚点）/ `registerLayerAnchor`（锚点变化监听），读取接口 `particleScene.projection` / `unitScale` / `layerCompensation(z)` / `cameraAnchor` / `registerAnchorListener(listener)`，`getCamera` 放宽为 `THREE.Camera`；`ParticleAnimator.resolveParticleUnitScale` 是唯一 `unitScale` 解析入口（正交用常数 `s`，否则回退 `meshConfig.unitScale`），所有 prefab 单位 → 世界单位换算共用它；粒子初始位置按 `p' = cam + (cfg − cam)·k` 锚定，`mesh.scale` 恒 1；`k≠1` 注册锚点监听，resize 按增量 `Δ = (Δcam)(1−k)` 平移（保留运行期 emitter 位移/子发射器位置，同步 `lastEmitter*` 与 clip/fade 本地矩形；子发射器 `WeakSet` 跳过二次补偿）；重力、`rViewportH`（正交取 `visibleRectAtZ(meshZ)` 的 `top−bottom`，相机视锥回退，不读正交相机不存在的 `fov`）、`sortingFudge`（只改排序/深度）；3D 方向投影 / 3D 形状采样 / `nodeQuat` / 起始旋转 / `simulationSpace='world'` 2×2 仿射 / `clipToDesignFrame` / `fadeBelowDesignFrame` / `sortMode` / `p.z` 深度场核对为本来就是平行投影，只补断言；`unitScale` 在构造时解析一次。回归：`_regress/146_回归_正交粒子投影.ts`（46 项）、`_regress/147_回归_正交层补偿.ts`（41 项）。详见设计文档 §6。
 
 **可以改**
 
 | # | 项 | 现状 / 目标 |
 |---|---|---|
 | 1 | 输入 / 热区 | 引擎按 1700 宽设计空间 + 宽适配投影；游戏按 1334×750 按高 Canvas + GraphicRaycaster。目标：热区在游戏 CanvasScaler 空间定义，用同一投影源映射到视口。 |
-| 2 | 指针拖尾 / 骨骼跟随 | `pointerTrail.planeZ=-100`、`unproject` 依赖透视相机；游戏无此透视平面语义（桌面扩展）。目标：正交分支/配置化，去 S9 常量。 |
+| 2 | 指针拖尾 / 骨骼跟随 | 正交分支已随 #1 完成（`pointerTrail` 正交 `ndcToWorld`、`cursorWorldOnPlane`；正交近裁剪面告警已补）；剩配置化 / 去 S9 常量（`planeZ=-100` 缺省 / 拖尾参数 / 锚点常量）。 |
 | 3 | 待机 / 问候 / 冷却时间 | 引擎 25s/3s/15s/5s 等自定，cooldown/quota/priority 是扩展；游戏表只有问候时段/StandbyAction/TouchFeedback/MarryAction。目标：写入 config 并标注扩展来源，事件时序与暂停恢复一起测试。 |
 
+> 备注：自由取景（`fitAdaptive:false` + `viewOffset`）下正交没有透视视差（已验证 NDC 一致到 `1e-15`，属固有差异而非缺陷）。
+
 > 2026-12-27 子代理调查结论：Spine PMA/straight alpha **保留当前直通 alpha 管线**（V4.4 ETC2 净化 → 反预乘 → 2px RGB bleed），不整体切 PMA；待补 `Screen` 混合预乘的防御性修复（当前游戏 361 个骨骼中 0 个 Screen 槽，属潜在 bug）。
+
+**待决策**
+
+1. `spine.trackModel` 缺省是否翻转为游戏模型 `replace`（会让所有现有壁纸的过渡帧变化）；或仅让管线为新生成的工程写 `replace`。
+2. Local scaling / 重力的「设计 px / 世界单位」采用推导值 `10` 还是 legacy `30`：`Colcher_S2` 的显式覆盖（`uiCanvasInverseScale: 30.0`）是否删除（其 11 个 Local 粒子会缩小 3×）；S6 重力位移约 1/3；Benten_S4 `cahihonghuan` 是否改按严格 Unity Local 语义；均需游戏实录 / 截图复核。
+3. 是否 bump `PIPELINE_VERSION`（或对已缓存的皮肤 `unpack --force`）以让旧缓存拿到新 `gameFraming`、推导值与 `spine` 块——bump 会改变全部 golden 配置。
+4. 生成的工程是否采用 `projection: 'orthographic'`。
+5. `replace + idleSequence` 尚不支持（强制回退 `single`）。
 
 ## 2. 已知限制
 
@@ -142,7 +152,7 @@
 ## 3. 文档去向
 
 - 文件索引与维护规则：`docs/README.md`
-- 现行设计：`docs/design/`（事件字段 / 事件文件格式 / 触摸热区 / 批量管线 / 粒子系统参考）
+- 现行设计：`docs/design/`（事件字段 / 事件文件格式 / 触摸热区 / 批量管线 / 基础设定与游戏对齐 / 粒子系统参考）
 - 已完成报告与审查：`docs/reports/`
 - 调研评估：`docs/research/`
 - 历史归档与快照：`docs/archive/`（含 `docs/archive/2026-10/TODO_落地记录_2026-10-21.md`）

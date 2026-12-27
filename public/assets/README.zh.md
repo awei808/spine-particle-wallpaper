@@ -147,3 +147,47 @@ or
   "videoFileName": <string>, // 视频文件名称
 }
 ```
+
+## 投影模式
+
+`config.json` 顶层的 `projection` 选择场景相机模型：
+
+- `"perspective"`（缺省）：现有 `PerspectiveCamera` + `fov` + 逐层 `s(z)` 取景；不写该键或写
+  `"perspective"` 与旧配置逐位相同。
+- `"orthographic"`：对齐游戏 `MainCity` 的 `Main Camera` 的正交相机。所有深度层共用同一个常数
+  `s = 2·|base.z|·tan(fov/2)/designHeight`（世界单位 / 设计像素）。现有 config 世界坐标无需改动：
+  引擎运行期以相机轴为锚补偿每个 2D 层（位置 `p' = cam + (p − cam) · k`、尺寸 ×
+  `k = |base.z| / |z|`；z 不变，只决定绘制顺序 / 深度），resize 时自动同步锚点，因此构图与透视
+  逐点一致（只去掉近大远小）。该模式下 `fov` 不是相机视角，只作为既有 config 世界坐标的标定来源
+  （改它会改变 `s` 与可见世界矩形，但设计 `viewRect` 不变）；`fitAspect` / `fitAdaptive` /
+  `frameRect` / `cameraX` / `dpr` 照常生效。
+
+修改 `config.json` 后重载生效（没有面板开关）。字段与数学：
+`docs/design/PLAN_基础设定与游戏对齐_2026-12-27.md`。
+
+## Spine 轨道 / 混合
+
+可选的顶层 `spine` 块控制 Spine 轨道模型与淡入淡出时长：
+
+- `trackModel`：`"overlay"`（缺省）动作叠加在 track 2、track 0 保持 idle；`"single"` 用
+  `addAnimation(0, ...)` 排到 track 0 当前项之后；`"replace"` 用 `setAnimation(0, action, false)` + `mixIn`
+  立即替换 track 0（游戏单轨道模型）。启用 `idleSequence` 时始终强制 `"single"`。
+- `mixIn` / `mixOut`：淡入 / 淡出时长（秒，`>= 0`；`0` = 硬切）。两者各自独立解析，优先级：
+  显式 `spine.mixIn` / `spine.mixOut` > 骨架 / 状态 `defaultMix` > legacy `0.25`。`overlay` 模式下，
+  显式 `spine.mixIn` 或骨架/状态 `defaultMix > 0` 时用 `TrackEntry.alpha` 0→1 斜坡做进入淡入
+  （挂在 `state.update(delta)` 上推进，WE 暂停时同步冻结；淡入期间 `mixBlend = first`、结束恢复
+  `setup`；`mixDuration` 仍写入供排队接力项原生混合）；未配置 / 骨架无 `defaultMix` 时保持旧行为
+  （不装斜坡、`alpha = 1`、`mixBlend = setup`、进入不写 `mixDuration`）；`mixIn = 0` 为硬切
+  （无斜坡、`mixDuration = 0`）。
+
+| `trackModel`      | 起始                                     | 轨道 | 进入混合                                         |
+| ----------------- | ---------------------------------------- | ---- | ------------------------------------------------ |
+| `"overlay"`（缺省） | 立即 `addAnimation(2, ...)` 叠加在 idle 上 | 2    | 显式 `spine.mixIn` / 骨架 `defaultMix > 0` 时 alpha 0→1 斜坡，否则 0 |
+| `"single"`        | 排到 track 0 当前项之后                  | 0    | 总是写 `mixIn`                                    |
+| `"replace"`       | 立即 `setAnimation(0, action, false)` 替换 | 0    | 总是写 `mixIn`                                    |
+
+已知边界：`AttachmentTimeline` / `DrawOrderTimeline` 不按 alpha 插值（淡入期间仍离散切换）；
+斜坡未乘 `state.timeScale`（当前恒 1）。
+
+不写整个 `spine` 块即保持旧行为；修改后重载 `config.json` 生效（无面板开关）。详见
+`docs/design/PLAN_基础设定与游戏对齐_2026-12-27.md`。

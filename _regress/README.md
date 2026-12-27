@@ -85,6 +85,10 @@ npx ts-node --transpile-only _regress/<脚本名>.ts [参数...]
 | `137_回归_叠加晚首帧弹跳.ts` | `argv[2]` = `.skel` 路径（可选；含晚首帧共享通道的骨架，如 S9/Freesia_S5） | `WK_SKEL` | `assets/character.skel` |
 | `138_回归_骨架插槽共面.ts` | **无**（SkeletonMesh 默认 `zOffset=0.1` → 透视相机插槽相对投影位移；SpineAnimator 置 0 后同骨架所有顶点 z 严格为 0、顶点/索引数不变） | — | — |
 | `139_回归_mask02第二遮罩.ts` | **无**（`_mask02` 第二遮罩槽：UV 漂移/ST/wrap、Blended02 只乘 alpha、UVliudong 乘预乘 rgb、空槽回退旧路径；`meshExtendU` 沿规则 Mesh UV 网格 U 向外推与不规则网格回退） | — | — |
+| `144_回归_Spine混合时长.ts` | `argv[2]` = `.skel` 路径（**可选**：末尾真实 S9 骨架段用） | `WK_SKEL` | `demo/S9_盛夏游乐场/assets/SoulDress_Asuna_09.skel` |
+| `145_回归_正交投影取景.ts` | **无**（纯函数 + THREE 数学，不需要 DOM / WebGL / `dist/bundle.js`） | — | — |
+| `146_回归_正交粒子投影.ts` | **无**（合成 config + 场景桥桩） | — | — |
+| `147_回归_正交层补偿.ts` | **无**（纯函数 + DOM 桩，不需要外部文件） | — | — |
 
 > ⚠️ **编号先看现状再取号**：`docs/design/PLAN_自定义事件系统_2026-10-18.md` §10 把自定义事件的
 > S1~S9 排在 **83~88**（77 = 触摸热区、82 = 多格式语音均已落地；78~81 留给并行工作线）。
@@ -100,7 +104,10 @@ npx ts-node --transpile-only _regress/<脚本名>.ts [参数...]
 > **135 已于 2026-12-23 落地**（Lilyiro_S5 蝴蝶 `speedModifier` 悬停曲线 / Mesh+Trail 独立材质 / 子发射器跟随父粒子）；配套 Python 单测覆盖 `speedModifierCurve` 与 Trail 第二材质槽解码。
 > **136 / 137 / 138 已于 2026-12-24~25 落地**（136 三皮肤引擎修复 / 137 叠加晚首帧弹跳 / 138 骨架插槽共面 `zOffset=0`）。
 > **139 已于 2026-12-26 落地**（`_mask02` 第二遮罩槽 + Asuna_S6 烟雾 Mesh U 延展 `meshExtendU`）。
-> 新脚本落地前先 `ls _regress` 确认下一个可用号（**129** 起）。
+> **140~143 已于 2026-12-26~27 落地**（140 倾斜节点球族三维采样 / 141 重力 Canvas 换算 / 142 附件切换清 deform / 143 Spine Multiply 混合）。
+> **144 / 145 / 146 已于 2026-12-27 落地**（144 Spine 轨道模型与混合时长 / 145 正交投影取景 / 146 正交粒子投影）。
+> **147 已于 2026-12-27 落地**（正交 2D 层基准平面补偿；144 / 145 项数已随 P1/P2 修复更新为 163 / 62）。
+> 新脚本落地前先 `ls _regress` 确认下一个可用号（**148** 起）。
 
 例：
 
@@ -145,5 +152,9 @@ npx ts-node --transpile-only _regress/64_回归_触摸通道并池.ts
 | `141`       | **gravityUnitScale（UI Canvas 逆缩放 ×30）重力换算（2026-12-26）** —— 缺省/显式 1 与旧公式逐位一致；`gravityUnitScale=30` 位移 ×30；不乘节点 `localScale`；`unitScale` 再乘；非法值回退 1；`gravityModifierCurve` 路径同乘 |
 | `142`       | **附件切换清空 slot.deform（2026-12-26）** —— Asuna_S7 `greet` 手掌消失根因：`AnimationState.applyAttachmentTimeline` / `setAttachment` 直接写 `slot.attachment` 绕过 `Slot.setAttachment()`，切到更多顶点的附件后残留旧 deform 数组导致 `computeWorldVertices` 产生 NaN；合成骨架验证切换后 `deform` 清空、顶点全部有限、`setToSetupPose` 清空 deform，并静态钉住运行时不再直接赋值 `slot.attachment` |
 | `143`       | **Spine Multiply 混合模式（2026-12-26）** —— Satya_S2 `touch2` 腮红 `siwhong` 面部异常根因：Spine Multiply 被映射成 `THREE.MultiplyBlending`（忽略源 alpha），透明底图 RGB 整块乘到脸上；改为 `CustomBlending` + shader `USE_SPINE_MULTIPLY` 预乘 RGB×alpha + `DstColor/OneMinusSrcAlpha`，并验证 Normal/Screen 材质分组独立、同 blendMode 复用 |
+| `144`       | **Spine 轨道模型与混合时长（2026-12-27，163 项）** —— mix 优先级 `config.spine.mixIn/mixOut` > 骨架 `defaultMix` > legacy `0.25`；无配置 = 叠加 + 0.25（`setEmptyAnimation(2, 0.25)`，叠加 entry 不写 `mixDuration`）；`trackModel` 三模型（`overlay` / `single` / `replace`）的起始时机、占用轨道、进入 / 收尾、动作缺失 timeline 复位、打断；overlay 显式 `mixIn` / 骨架 `defaultMix > 0` 的 `TrackEntry.alpha` 0→1 斜坡（真实 S9 骨架实测 alpha 0 → 0.5 → 1、打断 / reset / dispose / complete 清理、`mixBlend` 淡入期间 `first` 结束 `setup`、`state.update(delta)` 推进）；`touchFeedbackMode × 4` 矩阵；`idleSequence` 条目间 mix（缺省 0，显式或骨架 `defaultMix` 才启用）；真实 S9 骨架的 overlay / single / replace 混入与交还、独有通道复位；正交 / 透视 `cursor-follow` 目标点（`cursorWorldOnPlane`）；不依赖 `dist/bundle.js` |
+| `145`       | **正交投影取景（2026-12-27，62 项）** —— 缺省 / `projection:'perspective'` 与改动前基线逐值相同；正交常数 `s`：`visibleRectAtZ(z)` / `designFrame.rectAtZ(z)` 对任意 z 同矩形、基准层映射与透视一致；B8 正交与透视同一套 `camY=125.12407758598647`（不再另算 190.19）；露黑逐边像素（`fitAspect` width/height × 16:9 / 21:9 / 4:3；C3 / C3b / C4 按锚点式有效矩形）；自由取景 `frameRect` 平移缩放 + 离轴 `viewOffset` 与 `projectFramePointToViewport` / `applyCameraFit` 同解；投影桥 `projectionBridgeOf` / `getProjection` / `getUnitScale` 与 `FitViewMetrics.projection` / `.unitScale`；D10：改 `fovDesign` 改变正交 `unitScale` 与可见世界矩形但设计 `viewRect` 不变 |
+| `146`       | **正交粒子投影（2026-12-27，46 项）** —— 缺省 / 桥未传新键 / 显式透视与改动前逐值相同；正交下不同 z 屏幕尺寸相同、所有 prefab→世界换算用常数 `s`（桥缺失 / 非法回退 `config.unitScale`）；3D 方向 / 形状 / 旋转 / `nodeQuat` / `simulationSpace='world'` 仿射按平行投影（无 z 分母）；`rViewportH` / `minParticleSize` 正交取 `visibleRectAtZ(z)` 高（相机视锥回退，不读正交相机不存在的 `fov`）；`sortingFudge` 只改排序 / 深度；场景桥新键 `getProjection` / `getUnitScale`、相机类型放宽、正交 `clipToDesignFrame` / `fadeBelowDesignFrame` |
+| `147`       | **正交 2D 层基准平面补偿（锚点式，2026-12-27，41 项）** —— A：`orthoLayerCompensation` / `anchorCompensatePosition` 纯函数（透视恒 1；S9 深度 k；z=0 / 非有限 / baseZ=0 / 非正守卫回退 `ORTHO_LAYER_COMPENSATION_FALLBACK = 1`；锚点式与旧 `p×k` 残差 `cameraX×(k−1)`）；B 透视各层逐位不变；C 正交解析式露黑（近层补偿后四边 0、cameraX/camY≠0 与透视逐边一致、`computeVisibleRectAtZ` 任意 z 同矩形）；D 各层锚点式 mesh 变换（Texture / slice / Video / Spine / Particle 尺寸 ×k、粒子不二次缩放；clipRect / TweenPosition / particle clip 与 fade；spine 骨架缩放；sub-emitter 不二次变换 WeakSet）；E **对照透视基线**：四类层 × 16:9 / 21:9 / 4:3 NDC 差（实测 `~1e-16`、断言 `<1e-9`）、16:9→21:9 resize（camY 400→343.84 锚点重算 + TweenPosition 保留）、自由取景 `viewOffset`（`~8.9e-16`）、热区设计坐标 `designPointToViewport` / `normalizeZones`、voiceBubble `resolveAnchor`、S9 数值复核（旧 `p×k` 误差约 8.65px / 1.4px）；F `pointerTrail` 正交近裁剪面（缺省 -100 无告警；-0.5（近裁剪内侧）与 5（同侧）均一次性告警返回 null） |
 
 退出码 `0` = 全通过，非 `0` = 有失败项。

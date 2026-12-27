@@ -147,3 +147,51 @@ The `meshes` array can also play videos
   "videoFileName": <string>, // video file name
 }
 ```
+
+## Projection
+
+`projection` (top level of `config.json`) selects the scene camera model:
+
+- `"perspective"` (default): the existing `PerspectiveCamera` + `fov` + per-layer `s(z)` framing.
+  Omitting the key or writing `"perspective"` is bit-identical to older configs.
+- `"orthographic"`: `OrthographicCamera` matching the game's `MainCity` `Main Camera`. Every depth
+  layer shares one constant `s = 2·|base.z|·tan(fov/2)/designHeight` (world units per design pixel).
+  Existing config world coordinates need no changes: the engine anchor-compensates each 2D layer to
+  the base plane at runtime (`p' = cam + (p − cam) · k` about the camera axis, size ×
+  `k = |base.z| / |z|`; z is unchanged and only affects draw order / depth), and resizes re-sync the
+  anchor, so framing matches perspective point-for-point (only perspective foreshortening is
+  removed). `fov` is not a camera FOV in this mode; it only calibrates existing config world
+  coordinates (changing it changes `s` and the visible world rect, not the design `viewRect`).
+  `fitAspect` / `fitAdaptive` / `frameRect` / `cameraX` / `dpr` work as usual.
+
+Takes effect after editing `config.json` and reloading (there is no settings-panel switch).
+Fields and math: `docs/design/PLAN_基础设定与游戏对齐_2026-12-27.md`.
+
+## Spine track / mix
+
+The optional top-level `spine` block controls the Spine track model and fade durations:
+
+- `trackModel`: `"overlay"` (default) plays actions on track 2 over the track-0 idle;
+  `"single"` queues an action with `addAnimation(0, ...)` after the current track-0 item;
+  `"replace"` immediately replaces track 0 with `setAnimation(0, action, false)` + `mixIn`
+  (the game's single-track model). An active `idleSequence` always forces `"single"`.
+- `mixIn` / `mixOut`: fade-in / fade-out duration in seconds (`>= 0`; `0` = hard cut). Each is
+  resolved independently with priority: explicit `spine.mixIn` / `spine.mixOut` > skeleton/state
+  `defaultMix` > legacy `0.25`. In `overlay` mode an explicit `spine.mixIn` or a skeleton/state
+  `defaultMix > 0` drives the entry fade with a `TrackEntry.alpha` 0→1 ramp (advanced on
+  `state.update(delta)`, so it freezes with WE pause; `mixBlend = first` during the fade and `setup`
+  after; `mixDuration` is still written for queued relay actions). With no explicit value or no
+  skeleton `defaultMix`, the old behavior is kept (no ramp, `alpha = 1`, `mixBlend = setup`, no
+  `mixDuration` written on entry); `mixIn = 0` is a hard cut (no ramp, `mixDuration = 0`).
+
+| `trackModel`      | Start                                   | Track | Entry mix                                                       |
+| ----------------- | --------------------------------------- | ----- | --------------------------------------------------------------- |
+| `"overlay"` (def) | immediate `addAnimation(2, ...)` on idle | 2     | alpha 0→1 ramp when explicit `spine.mixIn` / skeleton `defaultMix > 0`; else 0 |
+| `"single"`        | queued after the current track-0 item   | 0     | always `mixIn`                                                  |
+| `"replace"`       | immediate `setAnimation(0, act, false)` | 0     | always `mixIn`                                                  |
+
+Known limits: `AttachmentTimeline` / `DrawOrderTimeline` are not alpha-interpolated (they still
+switch discretely during the fade); the ramp is not multiplied by `state.timeScale` (currently 1).
+
+Omit the whole `spine` block to keep the old behavior; changes take effect after reloading
+`config.json` (no panel switch). Details: `docs/design/PLAN_基础设定与游戏对齐_2026-12-27.md`.

@@ -24,7 +24,15 @@ bubbles, BGM, pointer trails, adaptive framing, and a built-in settings panel.
 ```
 src/
   index.ts          Assembly + main loop
-  initScene.ts      * Scene, camera, aspect-ratio / DPI fitting (SINGLE SOURCE OF TRUTH for framing)
+  initScene.ts      * Scene, camera, aspect-ratio / DPI fitting (SINGLE SOURCE OF TRUTH for framing);
+                    `projection: 'orthographic'` (opt-in, default perspective is bit-identical) and the
+                    projection bridge `getProjection()` / `getUnitScale()` / `layerCompensation(z)` /
+                    `getCameraAnchor()` / `registerLayerAnchor` (ortho constant `s`, `k = |base.z| / |z|`,
+                    anchor `p' = cam + (p - cam) * k`; perspective null / 1)
+  frameGeometry.ts  Pure design-frame / fit-rect geometry (shared with the settings panel and the Python
+                    mirror); `resolveProjection` is the single normalizer (only explicit 'orthographic' enables ortho);
+                    `orthoLayerCompensation(z, baseZ, projection)` is the single `k = |base.z| / |z|` source;
+                    `anchorCompensatePosition(x, y, camX, camY, k)` is the single anchor-position formula
   audioMaster.ts    * Unified pause/resume control point for BGM + voice
   bgmPlayer.ts      BGM player (registers with audioMaster)
   voicePlayer.ts    Voice-line player (resumes from paused position; registers with audioMaster)
@@ -190,6 +198,18 @@ Notes:
 Voice lines, trigger conditions, and several runtime switches are driven entirely by the
 `subtitle` block of `public/assets/config.json`. Editing it does **not** require a rebuild —
 copy `config.example.json` to `config.json`, edit, reload.
+
+Top-level `projection` (`'perspective'` default | `'orthographic'`) selects the camera model:
+orthographic uses the game's constant `s` and anchor-compensates every 2D layer to the base plane
+(position `p' = cam + (p - cam) * k` about the shared `camX / camY`, size × `k = |base.z| / |z|`,
+z unchanged; config world coordinates need no edit); `fov` is only the calibration source for
+existing world coordinates. Top-level `spine`
+(`trackModel`: `'overlay'` default | `'single'` | `'replace'`; `mixIn` / `mixOut` in seconds,
+priority config > skeleton `defaultMix` > legacy `0.25`) selects the Spine track model and fade
+durations; in `overlay` mode an explicit `mixIn` / skeleton `defaultMix` drives a
+`TrackEntry.alpha` 0→1 ramp on `state.update(delta)`, while omitting it keeps the old behavior.
+Both are config-only (edit + reload; no panel switch), and omitting them keeps old behavior
+bit-for-bit. Fields/rules: `docs/design/PLAN_基础设定与游戏对齐_2026-12-27.md`.
 
 **Since 2026-10-19 `assets/events.jsonc` is the only truth** (see
 `docs/design/PLAN_事件配置文件_2026-10-19.md`). Events — built-in and custom alike — live in that one
@@ -396,6 +416,19 @@ Other config knobs (meshes, layers, `minAspect` / `maxAspect`, `dpr: "auto"`, pa
 5. **Frame-driven fades freeze on WE pause.** WE web wallpaper stops `requestAnimationFrame`
    on pause, but `Date.now()` keeps advancing. Any opacity/audio fade that is frame-driven
    will freeze mid-transition when paused — drive audio fades with `setTimeout` instead.
+6. **Projection is opt-in and has one constant.** `projection` absent / `'perspective'` stays
+   bit-identical; `frameGeometry.resolveProjection` is the only mode normalizer. In orthographic
+   mode the single world-units-per-design-pixel constant `s` comes ONLY from `initScene`'s
+   `getUnitScale()` projection bridge (`projectionBridgeOf` / `FitViewMetrics.unitScale`); every
+   2D layer is **anchor-compensated** to the base plane through `orthoLayerCompensation`
+   (`initScene.layerCompensation(z)`, size × `k = |base.z| / |z|`) and `anchorCompensatePosition`
+   (`p' = cam + (p - cam) * k`, z unchanged). The orthographic camera shares `camX / camY / halfH`
+   with perspective; any new code that moves a layer must register `registerLayerAnchor` /
+   `syncLayerAnchors` (or apply the equivalent delta) so resize does not lose the anchor; animators
+   must not derive `k` themselves. The particle runtime must not rely on `cam.fov` in orthographic
+   mode or recompute a z-dependent `s(z)` (use `visibleRectAtZ` / the ortho camera frustum), and
+   every `prefab unit → world unit` conversion must go through `resolveParticleUnitScale` (never
+   `meshConfig.unitScale` directly).
 
 ## Wallpaper Engine web-wallpaper constraints (easy to forget)
 
@@ -417,7 +450,7 @@ Other config knobs (meshes, layers, `minAspect` / `maxAspect`, `dpr: "auto"`, pa
 ## Regression
 
 `_regress/*_回归_*.ts` are offline ts-node scripts; run **`npm test`** (= `npm run build`
-then `scripts/runRegress.ts`, 45 scripts, exit-code gated) or one file with
+then `scripts/runRegress.ts`, 77 scripts, exit-code gated) or one file with
 `npx ts-node --transpile-only _regress/<name>.ts`. CI lives in `.github/workflows/ci.yml`
 (submodule build → `npm run typecheck` → `npm test`). The runner falls back from
 `public/assets` (local-only) to tracked `demo/S9_盛夏游乐场/assets` for CI. Probe-based
