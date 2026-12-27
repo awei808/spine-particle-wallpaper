@@ -382,10 +382,100 @@ def declare_synthesized_family(cfg: dict[str, Any], events_doc: dict[str, Any]) 
 
 
 
+def apply_spine_mix(
+    scene: dict[str, Any],
+    cfg: dict[str, Any],
+    warnings: list[str] | None = None,
+) -> dict[str, Any] | None:
+    """Write ``config.spine.mixIn/mixOut`` from the main SDA ``defaultMix``.
+
+    The game's Unity ``SkeletonDataAsset.defaultMix`` (0.2) is not present in
+    the Spine 3.8 ``.skel`` data, so the pipeline records it into
+    ``scene["spineMix"]`` at extract time and writes it here as an **explicit**
+    config value.  Rules:
+
+    * only a resolved SDA with a finite ``defaultMix >= 0`` writes anything;
+      old cached ``scene.json`` (no ``spineMix``) is left untouched and keeps
+      the engine's legacy 0.25 fallback;
+    * an explicit ``spine.mixIn`` / ``spine.mixOut`` already in the merged
+      config (template / profile / override) is never overwritten and produces
+      a warning (per field: a missing field can still receive the SDA value);
+    * ``spine.trackModel`` is never written.
+    """
+    meta = scene.get("spineMix")
+    if not isinstance(meta, dict):
+        return None
+    default_mix = meta.get("defaultMix")
+    status = meta.get("defaultMixStatus")
+    numeric_ok = (
+        isinstance(default_mix, (int, float))
+        and not isinstance(default_mix, bool)
+        and math.isfinite(float(default_mix))
+    )
+    valid = (
+        bool(meta.get("available"))
+        and numeric_ok
+        and float(default_mix) >= 0.0
+    )
+    if not isinstance(status, str) or not status:
+        if numeric_ok:
+            status = "ok" if float(default_mix) >= 0.0 else "negative"
+        else:
+            status = "missing" if default_mix is None else "not_a_number"
+    report: dict[str, Any] = {
+        "available": bool(valid),
+        "defaultMix": default_mix,
+        "defaultMixStatus": status,
+        "source": meta.get("source"),
+    }
+    if "defaultMixRaw" in meta:
+        report["defaultMixRaw"] = meta.get("defaultMixRaw")
+    if isinstance(meta.get("mixPairs"), list) and meta["mixPairs"]:
+        report["mixPairs"] = meta["mixPairs"]
+    config_report: dict[str, Any] = {"written": {}, "keptExplicit": {}}
+    report["config"] = config_report
+    if not valid:
+        if warnings is not None:
+            warnings.append(
+                f"spine defaultMix {status} (value={default_mix!r}); "
+                "config.spine.mixIn/mixOut not written (engine falls back to legacy 0.25)"
+            )
+        config_report["skipped"] = f"defaultMix {status}"
+        return report
+    spine_cfg = cfg.get("spine")
+    if spine_cfg is None:
+        spine_cfg = {}
+        cfg["spine"] = spine_cfg
+    elif not isinstance(spine_cfg, dict):
+        if warnings is not None:
+            warnings.append(
+                "config.spine is not an object; SDA defaultMix not written"
+            )
+        config_report["skipped"] = "config.spine is not an object"
+        return report
+    # config.json uses the pipeline's rounded-value convention (cf.
+    # gravityUnitScale = round(gu, 6)); provenance keeps the raw float32 value.
+    value = round(float(default_mix), 6)
+    for key in ("mixIn", "mixOut"):
+        if key in spine_cfg:
+            config_report["keptExplicit"][key] = spine_cfg[key]
+            if warnings is not None:
+                warnings.append(
+                    f"config.spine.{key} is explicitly set ({spine_cfg[key]!r}); "
+                    f"keeping it instead of SDA defaultMix {default_mix!r}"
+                )
+        else:
+            spine_cfg[key] = value
+            config_report["written"][key] = value
+    return report
+
+
 def build_config_document(
     scene: dict[str, Any],
     profile: dict[str, Any],
     warnings: list[str],
+    *,
+    spine_mix_out: dict[str, Any] | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Build ``config.json`` (without exporting any assets) for ``scene``."""
     warnings[:] = apply_profile_warnings(warnings, profile)
@@ -559,6 +649,11 @@ def build_config_document(
         bgm["volume"] = profile_bgm.get("volume", 0.5)
         bgm["loop"] = bool(profile_bgm.get("loop", bgm_scene.get("loop", True)))
     cfg["bgm"] = bgm
+    spine_mix_report = apply_spine_mix(scene, cfg, warnings)
+    if spine_mix_out is not None:
+        spine_mix_out.clear()
+        if spine_mix_report is not None:
+            spine_mix_out.update(spine_mix_report)
     if "pointerTrail" in cfg and cfg.get("pointerTrail") is None:
         cfg.pop("pointerTrail", None)
     return cfg, events_doc
@@ -839,7 +934,10 @@ def _project_scene_into(
     warnings: list[str] = list(scene.get("warnings") or [])
     warnings = apply_profile_warnings(warnings, profile)
 
-    cfg, events_doc = build_config_document(scene, profile, warnings)
+    spine_mix_report: dict[str, Any] = {}
+    cfg, events_doc = build_config_document(
+        scene, profile, warnings, spine_mix_out=spine_mix_report
+    )
     events = list(events_doc.get("events") or [])
 
     shell_info: dict[str, Any] | None = None
@@ -973,6 +1071,8 @@ def _project_scene_into(
         "profile": profile_public_summary(profile),
         "gameFraming": game_framing,
     }
+    if spine_mix_report:
+        result["spineMix"] = spine_mix_report
     if thumbnail_info is not None:
         result["frame_thumbnail"] = thumbnail_info
     if shell_info is not None:

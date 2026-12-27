@@ -775,6 +775,49 @@ def _game_framing_metadata(
     return out
 
 
+def _build_spine_mix_metadata(
+    spines: list[dict[str, Any]],
+) -> dict[str, Any] | None:
+    """Summarize the main spine's SkeletonDataAsset mix metadata.
+
+    Only the character spine (``is_main``) determines ``config.spine.mixIn`` /
+    ``mixOut``.  Old ``scene.json`` / mocked unit_info lack ``default_mix``
+    entirely -> ``None`` (projector writes nothing, preserving legacy 0.25).
+    ``mixPairs`` is emitted only when the SDA's per-pair arrays are non-empty.
+    """
+    main = next(
+        (sp for sp in spines if isinstance(sp, dict) and sp.get("is_main")), None
+    )
+    if main is None:
+        return None
+    unit_info = main.get("unit_info") if isinstance(main.get("unit_info"), dict) else {}
+    if "default_mix" not in unit_info and "default_mix_valid" not in unit_info:
+        return None
+    sda = unit_info.get("sda") if isinstance(unit_info.get("sda"), dict) else {}
+    status = unit_info.get("default_mix_status")
+    if not isinstance(status, str) or not status:
+        status = "ok" if unit_info.get("default_mix_valid") else "missing"
+    meta: dict[str, Any] = {
+        "available": bool(unit_info.get("default_mix_valid")),
+        "defaultMix": unit_info.get("default_mix"),
+        "defaultMixStatus": status,
+        "source": {
+            "skeleton": main.get("skeletonFileName"),
+            "nodeName": main.get("node_name") or main.get("node"),
+            "nodePath": main.get("path"),
+            "sdaName": sda.get("name"),
+            "sdaBundle": sda.get("bundle"),
+            "sdaPid": sda.get("pid"),
+            "sdaContainerPath": sda.get("container_path"),
+        },
+    }
+    if unit_info.get("default_mix_raw") is not None:
+        meta["defaultMixRaw"] = unit_info.get("default_mix_raw")
+    if unit_info.get("mix_pairs"):
+        meta["mixPairs"] = unit_info.get("mix_pairs")
+    return meta
+
+
 def build_scene_model(
     store: BundleStore,
     raw_prefab: dict[str, Any],
@@ -1533,6 +1576,7 @@ def build_scene_model(
             }
         )
     spines.sort(key=lambda sp: (0 if sp["is_main"] else 1, sp.get("order", 0) or 0, sp.get("dfs", 0) or 0))
+    spine_mix = _build_spine_mix_metadata(spines)
 
     # ---------------- legacy animation group rotation ------------------
     anim_node_paths: list[tuple[str, str, float]] = []
@@ -1861,6 +1905,7 @@ def build_scene_model(
         "calibration": calib,
         "textures": textures,
         "spines": spines,
+        "spineMix": spine_mix,
         "particles": particle_models,
         "actionEffects": action_info.get("actionEffects") or [],
         "extra_textures": extra_textures,

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import struct
 from pathlib import Path
 from typing import Any
@@ -222,6 +223,106 @@ def _container_path_for_pid(env: Any, pid: int) -> str | None:
     return None
 
 
+def _json_safe_scalar(value: Any) -> Any:
+    """JSON-safe representation of a raw typetree scalar (for provenance)."""
+    if value is None or isinstance(value, (str, bool)):
+        return value
+    if isinstance(value, (int, float)):
+        try:
+            out = float(value)
+        except (TypeError, ValueError):
+            return str(value)
+        return out if math.isfinite(out) else str(value)
+    return str(value)
+
+
+def _pair_name(value: Any) -> str | None:
+    if isinstance(value, str):
+        return value
+    if isinstance(value, dict):
+        for key in ("m_Name", "name"):
+            if isinstance(value.get(key), str):
+                return value[key]
+    if value is None:
+        return None
+    return str(value)
+
+
+def _pair_duration(value: Any) -> float | str | None:
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        out = float(value)
+        return out if math.isfinite(out) else str(out)
+    if isinstance(value, str):
+        try:
+            out = float(value)
+        except ValueError:
+            return value
+        return out if math.isfinite(out) else value
+    return str(value)
+
+
+def parse_sda_mix(tt: dict[str, Any]) -> dict[str, Any]:
+    """Extract Unity ``SkeletonDataAsset`` mix metadata from its typetree.
+
+    The game stores the default animation mix in the SDA MonoBehaviour
+    (``defaultMix = 0.2``; Spine 3.8's ``SkeletonData``/.skel does not carry
+    it, so the runtime cannot recover it from the skeleton).  Per-pair
+    overrides live in the parallel ``fromAnimation / toAnimation / duration``
+    arrays; the game ships them empty, so they are recorded as metadata only
+    when non-empty.
+
+    ``default_mix`` keeps the raw finite numeric value (``0.20000000298023224``
+    for the game's float32 0.2).  Validity (finite and ``>= 0``) is reported
+    separately in ``default_mix_valid`` / ``default_mix_status`` so callers can
+    record provenance for invalid values too.
+    """
+    raw = tt.get("defaultMix")
+    value: float | None = None
+    if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+        f = float(raw)
+        if math.isfinite(f):
+            value = f
+    if value is None:
+        status = "missing" if raw is None else (
+            "not_finite" if isinstance(raw, (int, float)) and not isinstance(raw, bool) else "not_a_number"
+        )
+        valid = False
+    elif value < 0.0:
+        status = "negative"
+        valid = False
+    else:
+        status = "ok"
+        valid = True
+    out: dict[str, Any] = {
+        "default_mix": value,
+        "default_mix_valid": valid,
+        "default_mix_status": status,
+    }
+    if value is None and raw is not None:
+        out["default_mix_raw"] = _json_safe_scalar(raw)
+    from_anims = tt.get("fromAnimation")
+    to_anims = tt.get("toAnimation")
+    durations = tt.get("duration")
+    from_list = from_anims if isinstance(from_anims, list) else []
+    to_list = to_anims if isinstance(to_anims, list) else []
+    dur_list = durations if isinstance(durations, list) else []
+    if from_list or to_list or dur_list:
+        n = max(len(from_list), len(to_list), len(dur_list))
+        pairs: list[dict[str, Any]] = []
+        for i in range(n):
+            pairs.append(
+                {
+                    "fromAnimation": _pair_name(from_list[i]) if i < len(from_list) else None,
+                    "toAnimation": _pair_name(to_list[i]) if i < len(to_list) else None,
+                    "duration": _pair_duration(dur_list[i]) if i < len(dur_list) else None,
+                }
+            )
+        out["mix_pairs"] = pairs
+    return out
+
+
 def describe_sda(
     store: BundleStore,
     bundle_rel: str,
@@ -234,6 +335,8 @@ def describe_sda(
     if sda_obj is None:
         raise PipelineError(f"SkeletonDataAsset {sda_pid} not found in {bundle_rel}")
     tt = read_typetree(sda_obj)
+    mix_info = parse_sda_mix(tt)
+    sda_cpath = _container_path_for_pid(be, int(sda_pid))
     scale = float(tt.get("scale", 0.01) or 0.01)
     skel_ref = tt.get("skeletonJSON")
     skel_obj, skel_rel, skel_env = resolve_pptr(store, bundle_rel, be, skel_ref, candidates)
@@ -312,7 +415,12 @@ def describe_sda(
     if not atlas:
         raise PipelineError(f"atlas TextAsset not found for Spine unit {stem}")
     return {
-        "sda": {"bundle": bundle_rel, "pid": int(sda_pid), "name": str(tt.get("m_Name") or "")},
+        "sda": {
+            "bundle": bundle_rel,
+            "pid": int(sda_pid),
+            "name": str(tt.get("m_Name") or ""),
+            "container_path": sda_cpath,
+        },
         "scale": scale,
         "skeleton": {
             "name": skel_name,
@@ -322,6 +430,7 @@ def describe_sda(
         },
         "atlas": atlas,
         "textures": textures,
+        **mix_info,
     }
 
 
