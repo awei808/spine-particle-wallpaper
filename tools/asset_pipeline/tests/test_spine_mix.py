@@ -344,19 +344,25 @@ def _mix_meta(
 
 
 class SpineMixConfigTest(unittest.TestCase):
-    def test_writes_mix_in_and_mix_out_and_never_track_model(self):
+    def test_writes_mix_in_and_mix_out_and_mix_writer_never_writes_track_model(self):
         warnings: list[str] = []
         cfg, _ = build_config_document(
             _scene(_mix_meta(0.20000000298023224)),
             {"template": {}, "canvas": {}},
             warnings,
         )
+        # build_config_document defaults spine.trackModel to "replace" (game baseline),
+        # while apply_spine_mix itself still writes only mixIn/mixOut.
         self.assertEqual(
             cfg["spine"],
-            {"mixIn": 0.2, "mixOut": 0.2},
+            {"trackModel": "replace", "mixIn": 0.2, "mixOut": 0.2},
         )
-        self.assertNotIn("trackModel", cfg["spine"])
         self.assertEqual(warnings, [])
+        direct: dict[str, Any] = {}
+        report = apply_spine_mix(_scene(_mix_meta(0.20000000298023224)), direct, [])
+        self.assertEqual(direct, {"spine": {"mixIn": 0.2, "mixOut": 0.2}})
+        self.assertNotIn("trackModel", direct["spine"])
+        self.assertEqual(report["config"]["written"], {"mixIn": 0.2, "mixOut": 0.2})
 
     def test_writes_rounded_config_value_while_provenance_keeps_raw(self):
         warnings: list[str] = []
@@ -367,7 +373,9 @@ class SpineMixConfigTest(unittest.TestCase):
             warnings,
             spine_mix_out=out,
         )
-        self.assertEqual(cfg["spine"], {"mixIn": 0.2, "mixOut": 0.2})
+        self.assertEqual(
+            cfg["spine"], {"trackModel": "replace", "mixIn": 0.2, "mixOut": 0.2}
+        )
         # provenance keeps the faithful float32 original
         self.assertEqual(out["defaultMix"], 0.20000000298023224)
         self.assertEqual(out["config"]["written"], {"mixIn": 0.2, "mixOut": 0.2})
@@ -399,7 +407,10 @@ class SpineMixConfigTest(unittest.TestCase):
             warnings,
             spine_mix_out=out,
         )
-        self.assertEqual(cfg["spine"], {"mixIn": 0.5, "mixOut": 0.7})
+        self.assertEqual(
+            cfg["spine"],
+            {"trackModel": "replace", "mixIn": 0.5, "mixOut": 0.7},
+        )
         self.assertEqual(len([w for w in warnings if "explicitly set" in w]), 2)
         self.assertEqual(out["config"]["written"], {})
         self.assertEqual(out["config"]["keptExplicit"], {"mixIn": 0.5, "mixOut": 0.7})
@@ -432,7 +443,9 @@ class SpineMixConfigTest(unittest.TestCase):
                 warnings,
                 spine_mix_out=out,
             )
-            self.assertNotIn("spine", cfg)
+            # No mix is written when defaultMix is invalid/missing; only the
+            # build_config_document default trackModel remains.
+            self.assertEqual(cfg["spine"], {"trackModel": "replace"})
             self.assertTrue(any("defaultMix" in w and "not written" in w for w in warnings))
             self.assertFalse(out["available"])
             self.assertIn("skipped", out["config"])
@@ -446,7 +459,7 @@ class SpineMixConfigTest(unittest.TestCase):
             warnings,
             spine_mix_out=out,
         )
-        self.assertNotIn("spine", cfg)
+        self.assertEqual(cfg["spine"], {"trackModel": "replace"})
         self.assertEqual(warnings, [])
         self.assertEqual(out, {})
 
@@ -457,7 +470,7 @@ class SpineMixConfigTest(unittest.TestCase):
             {"template": {}, "canvas": {}, "config": {"spine": {"mixIn": 0.4}}},
             warnings,
         )
-        self.assertEqual(cfg["spine"], {"mixIn": 0.4})
+        self.assertEqual(cfg["spine"], {"trackModel": "replace", "mixIn": 0.4})
         self.assertEqual(warnings, [])
 
     def test_project_scene_manifest_records_spine_mix_provenance(self):
@@ -493,7 +506,7 @@ class SpineMixConfigTest(unittest.TestCase):
             cfg = json.loads((out / "assets" / "config.json").read_text(encoding="utf-8"))
             self.assertEqual(
                 cfg["spine"],
-                {"mixIn": 0.2, "mixOut": 0.2},
+                {"trackModel": "replace", "mixIn": 0.2, "mixOut": 0.2},
             )
             self.assertEqual(result["spineMix"]["source"]["sdaBundle"], "23_spine/dressspine/_batch7.ab")
             self.assertEqual(result["spineMix"]["defaultMix"], 0.20000000298023224)

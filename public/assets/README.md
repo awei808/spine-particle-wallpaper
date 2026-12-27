@@ -172,6 +172,28 @@ explicit profile `config.projection: "perspective"`).
 Takes effect after editing `config.json` and reloading (there is no settings-panel switch).
 Fields and math: `docs/design/PLAN_基础设定与游戏对齐_2026-12-27.md`.
 
+## Touch feedback mode
+
+`subtitle.touchFeedbackMode` decides what a click on a hit zone does while an action is playing:
+
+- `"legacy"` (default): while a touch action plays, clicks are ignored; while a greeting/chat
+  action (`greet` / `standby`) plays, a click replaces it with the new touch action.
+- `"immediate"`: a click always interrupts and plays the new action.
+- `"queue"`: a click waits for the current action to finish (1-slot pending queue; `single`
+  model uses the Spine track queue).
+- `"none"`: clicks do nothing while busy.
+- `"game"`: the game's state machine (2026-12-27). While a `touch` or `greet` action plays, a click
+  is ignored (counted as skipped); while a `standby` action plays, the click immediately replaces
+  it (`setAnimation(0, …, false)` + `mixIn` under `replace`); when idle it plays; it **never
+  queues**. Automatic sources (greet / standby / text-only events) are unchanged (rejected while
+  busy). `"game"` is only supported with `spine.trackModel: "replace"`; with `"overlay"` or
+  `"single"` it logs one warning and falls back to `"legacy"` (no silent behaviour change).
+
+`npm`-free / hand-authored configs that omit the field keep the old `"legacy"` behaviour.
+Pipeline-generated projects (`tools/asset_pipeline`) default to
+`"spine": {"trackModel": "replace"}` and `subtitle.touchFeedbackMode: "game"` since 2026-12-27
+(override explicitly in a profile `config` to opt out).
+
 ## Spine track / mix
 
 The optional top-level `spine` block controls the Spine track model and fade durations:
@@ -199,4 +221,10 @@ Known limits: `AttachmentTimeline` / `DrawOrderTimeline` are not alpha-interpola
 switch discretely during the fade); the ramp is not multiplied by `state.timeScale` (currently 1).
 
 Omit the whole `spine` block to keep the old behavior; changes take effect after reloading
-`config.json` (no panel switch). Details: `docs/design/PLAN_基础设定与游戏对齐_2026-12-27.md`.
+`config.json` (no panel switch). Pipeline-generated projects default to
+`spine.trackModel: "replace"` plus `subtitle.touchFeedbackMode: "game"` (template + `setdefault`;
+explicit profile/template values win, and old cached `scene.json` reprojects with the same
+defaults). The template does **not** write `mixIn` / `mixOut`: they come from the skin's SDA
+`defaultMix` via `apply_spine_mix`; an old cached `scene.json` without `spineMix` leaves them
+absent (engine falls back to `0.25`) until refreshed with `unpack --force` (or
+`batch --refresh-extracted`). Details: `docs/design/PLAN_基础设定与游戏对齐_2026-12-27.md`.

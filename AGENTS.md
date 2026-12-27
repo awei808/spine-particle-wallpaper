@@ -212,7 +212,11 @@ Both are config-only (edit + reload; no panel switch), and omitting them keeps o
 bit-for-bit. Pipeline-generated projects (`tools/asset_pipeline`) write
 `"projection": "orthographic"` by default (since 2026-12-27) unless a profile / template sets
 `config.projection` explicitly (e.g. `"perspective"` to opt back out); hand-authored configs still
-default to perspective. Fields/rules: `docs/design/PLAN_基础设定与游戏对齐_2026-12-27.md`.
+default to perspective. They also default to `spine.trackModel: "replace"` and
+`subtitle.touchFeedbackMode: "game"` (template + `build_config_document` `setdefault`; explicit
+profile / template values win; old cached `scene.json` reprojects with the same defaults, and its
+`mixIn` / `mixOut` stay absent until `unpack --force` refreshes `spineMix`). Fields/rules:
+`docs/design/PLAN_基础设定与游戏对齐_2026-12-27.md`.
 
 **Since 2026-10-19 `assets/events.jsonc` is the only truth** (see
 `docs/design/PLAN_事件配置文件_2026-10-19.md`). Events — built-in and custom alike — live in that one
@@ -253,7 +257,7 @@ half-capable editor is exactly what produced the "state the engine cannot see" b
 
 ```jsonc
 "subtitle": {
-  "touchFeedbackMode": "immediate", // legacy | immediate | queue | none
+  "touchFeedbackMode": "immediate", // legacy | immediate | queue | none | game (game: only trackModel replace)
   "standbyKinds": ["chat"],         // what may fire after a long idle: chat | greet | touch
   "touchKinds": ["touch"],          // what a hit-zone click may fire: chat | greet | touch
   "resumeKinds": ["greet"],         // what the four auto signals may fire (startup/visible/focus/resume)
@@ -298,6 +302,13 @@ The old boolean `greetInTouchPool` was **removed**; "clicks may also trigger gre
 `touchKinds: ["touch", "greet"]` **plus** those entries listing `on: ["touch"]`. The legacy
 booleans `standbyGreetEnabled` / `standbyTouchEnabled` are still read but only affect the
 `standby` channel.
+
+`subtitle.touchFeedbackMode: "game"` (2026-12-27) is the game's `SoulSpineCell` state machine:
+touch while a touch/greet action plays is skipped, touch while a standby action plays immediately
+replaces it, it never queues, and automatic sources are unchanged. It is only supported with
+`spine.trackModel: "replace"`; `overlay` / `single` warn once and fall back to `legacy`.
+Pipeline-generated projects default to `spine.trackModel: "replace"` + `touchFeedbackMode: "game"`
+(engine config defaults remain `overlay` + `legacy`, bit-identical); `_regress/148` pins it.
 
 Custom events created from the panel live **outside** config.json: they are an overlay in
 `localStorage` (`wb.swe.events.v1`, `{added, disabled}`) merged by `eventOverrides.ts` before
@@ -454,7 +465,7 @@ Other config knobs (meshes, layers, `minAspect` / `maxAspect`, `dpr: "auto"`, pa
 ## Regression
 
 `_regress/*_回归_*.ts` are offline ts-node scripts; run **`npm test`** (= `npm run build`
-then `scripts/runRegress.ts`, 77 scripts, exit-code gated) or one file with
+then `scripts/runRegress.ts`, 78 scripts, exit-code gated) or one file with
 `npx ts-node --transpile-only _regress/<name>.ts`. CI lives in `.github/workflows/ci.yml`
 (submodule build → `npm run typecheck` → `npm test`). The runner falls back from
 `public/assets` (local-only) to tracked `demo/S9_盛夏游乐场/assets` for CI. Probe-based

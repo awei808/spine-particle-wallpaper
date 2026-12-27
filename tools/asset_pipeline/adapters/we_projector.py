@@ -400,7 +400,8 @@ def apply_spine_mix(
     * an explicit ``spine.mixIn`` / ``spine.mixOut`` already in the merged
       config (template / profile / override) is never overwritten and produces
       a warning (per field: a missing field can still receive the SDA value);
-    * ``spine.trackModel`` is never written.
+    * ``spine.trackModel`` is never written *by this function* (the project
+      default ``replace`` comes from the base template / ``build_config_document``);
     """
     meta = scene.get("spineMix")
     if not isinstance(meta, dict):
@@ -491,6 +492,23 @@ def build_config_document(
     # An explicit config.projection from a profile / template is never
     # overwritten (e.g. {"projection": "perspective"} opts back out).
     cfg.setdefault("projection", "orthographic")
+    # Game-faithful Spine baseline (PLAN_基础设定与游戏对齐_2026-12-27 §5):
+    # generated projects default to the single-track `replace` model with the
+    # game state-machine touch gating (`game`).  The defaults live beside the
+    # other environment defaults in profiles/base.config.template.json; these
+    # setdefault fallbacks also cover library callers without a loaded template
+    # and old cached scene.json files.  An explicit profile / template value is
+    # never overwritten (e.g. trackModel "overlay" / touchFeedbackMode "legacy").
+    spine_default = cfg.get("spine")
+    if spine_default is None:
+        cfg["spine"] = {"trackModel": "replace"}
+    elif isinstance(spine_default, dict):
+        cfg["spine"] = dict(spine_default)
+        cfg["spine"].setdefault("trackModel", "replace")
+    subtitle_default = cfg.get("subtitle")
+    if isinstance(subtitle_default, dict):
+        cfg["subtitle"] = dict(subtitle_default)
+        cfg["subtitle"].setdefault("touchFeedbackMode", "game")
     canvas = scene.get("canvas") or {}
     profile_canvas = profile.get("canvas") if isinstance(profile.get("canvas"), dict) else {}
     # Geometry keys (fov/cameraX/width/height...) are baked into the extracted

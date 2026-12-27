@@ -80,6 +80,7 @@ tools/asset_pipeline/
     test_frame_thumbnail.py    # 最大画幅几何/缩略图生成与配置/CanvasScaler gameFraming/validator 缩略图检查
     test_game_framing.py       # 游戏基线：mainui.prefab CanvasScaler + 多 SerializedFile 场景相机/跨文件对象查找/推导单位/自洽/回退（2026-12-27）
     test_spine_mix.py          # Spine SDA defaultMix / scene spineMix / config.spine 写入与显式保留（2026-12-27）
+    test_spine_defaults.py     # 生成配置默认 spine.trackModel=replace / touchFeedbackMode=game、显式覆盖、旧缓存、校验器/golden（2026-12-27）
     smoke_real_sources.py      # P0 真实资源只读 smoke
     report_golden.py           # P1/P2 可重复 golden 对比摘要脚本（只打印指标，不含游戏文本）
     sync_golden_events.py      # 把部署 golden 的 events.jsonc 复制到 ignored work/golden-events/（本地生成用）
@@ -571,16 +572,37 @@ S9 产物：`build/wallpapers/Asuna_S9/`（含 `assets/`、`project_manifest.jso
   可选 `defaultMixRaw` / `mixPairs`）；旧 `scene.json` 或 mock 缺 `default_mix` 字段 ⇒ `spineMix` 缺失。
 - **写 config**（`tools/asset_pipeline/adapters/we_projector.py` 的 `apply_spine_mix`，由
   `build_config_document` 调用）：仅当 `spineMix.available` 且 `defaultMix` 为有限 `>= 0` 时写
-  `config.spine.mixIn` / `mixOut = round(defaultMix, 6)`（0.2）；**从不写 `trackModel`**。已有显式
+  `config.spine.mixIn` / `mixOut = round(defaultMix, 6)`（0.2）；`apply_spine_mix` 自身**从不写
+  `trackModel`**（工程默认 `replace` 来自下方「Spine 轨道模型与触摸反馈默认」）。已有显式
   `mixIn` / `mixOut` 逐字段保留并告警（缺的字段仍可接收 SDA 值）；`spineMix` 存在但无效 / `defaultMix` 缺失时告警
   `spine defaultMix <status> (value=...); config.spine.mixIn/mixOut not written (engine falls back to legacy 0.25)`；
   `config.spine` 不是对象时告警跳过；旧缓存无 `spineMix` ⇒ 不写不告警。`project_manifest.json` 带
   `spineMix` provenance（`available` / `defaultMix` / `defaultMixStatus` / `source` / 可选
   `defaultMixRaw` / `mixPairs` / `config.written` / `config.keptExplicit` / 可选 `config.skipped`）。
 - **为什么由管线写**：Spine 3.8 的 `SkeletonData` 无 `defaultMix`，`SkeletonJson` 不读 `skeleton.mix`，
-  `AnimationStateData.defaultMix` 缺省 0 ⇒ 引擎无法从 `.skel` 读出 0.2，必须写进配置。`trackModel`
-  缺省仍为 `overlay`（写入的显式 `mixIn` 在 overlay 下由引擎以 `TrackEntry.alpha` 0→1 斜坡实现进入
-  淡入）；设计真相与待决策见 `docs/design/PLAN_基础设定与游戏对齐_2026-12-27.md` §5 / §9。
+  `AnimationStateData.defaultMix` 缺省 0 ⇒ 引擎无法从 `.skel` 读出 0.2，必须写进配置。旧缓存
+  `scene.json` 无 `spineMix` 时 `mixIn` / `mixOut` 缺省（引擎回退 0.25），需 `unpack --force`
+  （或 `batch --refresh-extracted`）重新解包后才拿到 SDA 的 0.2；设计真相见
+  `docs/design/PLAN_基础设定与游戏对齐_2026-12-27.md` §5 / §9。
+
+## Spine 轨道模型与触摸反馈默认（2026-12-27）
+
+- **模板默认**（`profiles/base.config.template.json`，与 `projection: "orthographic"` 同一层）：
+  `"spine": {"trackModel": "replace"}` 与 `subtitle.touchFeedbackMode: "game"`。**不写**
+  `spine.mixIn` / `spine.mixOut`（二者来自主骨架 SDA 的 `defaultMix`，由 `apply_spine_mix` 写入）。
+- **兜底**：`build_config_document` 在 `_deep_merge(template, config)` 之后用 `setdefault` 补默认
+  （`cfg.setdefault("projection", "orthographic")` 的同一写法）；库调用方 / 无模板路径 / 旧缓存
+  `scene.json` 重新投影也会得到 `replace + game`（与场景元数据无关）。
+- **显式覆盖优先**：profile / template 的 `config.spine.trackModel` 与
+  `config.subtitle.touchFeedbackMode` 不被覆盖；要退回旧轨道/旧反馈，在手动 profile 的 `config` 里写
+  `"spine": {"trackModel": "overlay"}`（或 `"single"`）与
+  `"subtitle": {"touchFeedbackMode": "legacy"}`。引擎对**手工维护**、未写这些键的 config 缺省仍为
+  `overlay` + `legacy`（逐位不变）。
+- **旧缓存说明**：旧 `work/extracted/<slug>/scene.json` 重新投影会带 `replace + game` 默认，但无
+  `spineMix` 时 `mixIn` / `mixOut` 仍缺省（引擎回退 0.25）；需 `unpack --force`（或
+  `batch --refresh-extracted`）刷新后才拿到 SDA 的 0.2。
+- **校验器 / golden**：`validate/skeleton.py` 不校验 `spine` / `touchFeedbackMode` 的允许值；`validate/golden.py`
+  把嵌套路径 `spine.trackModel`、`subtitle.touchFeedbackMode` 纳入「双方都存在才比较」的配置比对。
 
 ## 投影模型（projection，2026-12-27）
 
@@ -730,11 +752,11 @@ npm run typecheck                                                   # TS 类型�
 - S6/S8：`validate --golden --ts` PASS；S9 结构/TS 通过，golden 仅保留 P1 已知 Spine 差异。
 - `batch`：S6/S8/S9 均 `ok`（失败隔离与 state 已落盘）。
 
-2026-12-27 补充验证（游戏基线 / Spine mix / 跨 SerializedFile 查找）：
-- 离线单测 **289 项 OK**（含 `test_game_framing.py` 16 项、`test_spine_mix.py` 18 项）；
-  子模块 `spine_particle_decoder` 的 Python 单测 **9 项 OK**。
+2026-12-27 补充验证（游戏基线 / Spine mix / 默认 replace+game / 跨 SerializedFile 查找）：
+- 离线单测 **303 项 OK**（含 `test_game_framing.py` 16 项、`test_spine_mix.py` 18 项、
+  `test_spine_defaults.py` 6 项）；子模块 `spine_particle_decoder` 的 Python 单测 **9 项 OK**。
 - 相关 TS 回归：`_regress/144`（163 项）、`_regress/145`（62 项）、`_regress/146`（46 项）、
-  `_regress/147`（41 项）均 0 FAIL。
+  `_regress/147`（41 项）、`_regress/148`（64 项）均 0 FAIL。
 
 ## 许可与素材红线
 

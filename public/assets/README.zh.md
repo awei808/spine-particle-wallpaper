@@ -169,6 +169,25 @@ profile 的 `config.projection` 显式写 `"perspective"`）。
 修改 `config.json` 后重载生效（没有面板开关）。字段与数学：
 `docs/design/PLAN_基础设定与游戏对齐_2026-12-27.md`。
 
+## 触摸反馈模式
+
+`subtitle.touchFeedbackMode` 决定动作正在播放时，再点击热区怎么处理：
+
+- `"legacy"`（缺省）：正在播触摸动作时点击被忽略；正在播问候/闲聊（`greet` / `standby`）时
+  点击会打断并改播新的触摸动作。
+- `"immediate"`：无论正在播什么，点击都打断并立刻播新的。
+- `"queue"`：点击排到当前动作之后（1 槽待播；`single` 模型走 Spine 轨道队列）。
+- `"none"`：忙碌时点击什么也不做。
+- `"game"`：游戏状态机（2026-12-27 新增）。正在播 `touch` 或 `greet` 时点击**忽略**（计一次
+  skipped）；正在播 `standby` 时点击**立即替换**（`replace` 下即 `setAnimation(0, …, false)` +
+  `mixIn`）；空闲时播放；**从不排队**。自动来源（greet / standby / 纯台词事件）规则不变
+  （忙碌即 reject）。`"game"` 仅支持 `spine.trackModel: "replace"`；配 `"overlay"` / `"single"`
+  时一次性 warn 并回退 `"legacy"`（不静默）。
+
+手工维护、不写该字段的 `config.json` 保持旧 `"legacy"` 行为。管线（`tools/asset_pipeline`）
+生成的工程自 2026-12-27 起默认写 `"spine": {"trackModel": "replace"}` 且
+`subtitle.touchFeedbackMode: "game"`（在 profile 的 `config` 里显式写可覆盖回旧值）。
+
 ## Spine 轨道 / 混合
 
 可选的顶层 `spine` 块控制 Spine 轨道模型与淡入淡出时长：
@@ -193,5 +212,10 @@ profile 的 `config.projection` 显式写 `"perspective"`）。
 已知边界：`AttachmentTimeline` / `DrawOrderTimeline` 不按 alpha 插值（淡入期间仍离散切换）；
 斜坡未乘 `state.timeScale`（当前恒 1）。
 
-不写整个 `spine` 块即保持旧行为；修改后重载 `config.json` 生效（无面板开关）。详见
+不写整个 `spine` 块即保持旧行为；修改后重载 `config.json` 生效（无面板开关）。管线生成的工程
+默认 `spine.trackModel: "replace"` + `subtitle.touchFeedbackMode: "game"`（模板 + `setdefault`；
+显式 profile / template 值优先，旧缓存 `scene.json` 重新投影同样带默认）。模板**不写**
+`mixIn` / `mixOut`：它们来自皮肤 SDA 的 `defaultMix`，由 `apply_spine_mix` 写入；旧缓存
+`scene.json` 无 `spineMix` 时二者缺省（引擎回退 0.25），需 `unpack --force`（或
+`batch --refresh-extracted`）重新解包后才拿到 SDA 的 0.2。详见
 `docs/design/PLAN_基础设定与游戏对齐_2026-12-27.md`。

@@ -3,6 +3,9 @@
   "height": 750,
   "fov": 75.0,
   "projection": "orthographic",
+  "spine": {
+    "trackModel": "replace"
+  },
   "dpr": "auto",
   "antialias": false,
   "maxFps": 60,
@@ -36,24 +39,13 @@
       "enabled": true,
       "volume": 0.8,
       "path": "./assets/voice/",
-      "extOrder": [
-        "ogg",
-        "mp3",
-        "wav",
-        "m4a"
-      ]
+      "extOrder": ["ogg", "mp3", "wav", "m4a"]
     },
     "greetMode": "time",
-    "touchFeedbackMode": "legacy",
-    "standbyKinds": [
-      "chat"
-    ],
-    "touchKinds": [
-      "touch"
-    ],
-    "resumeKinds": [
-      "greet"
-    ],
+    "touchFeedbackMode": "game",
+    "standbyKinds": ["chat"],
+    "touchKinds": ["touch"],
+    "resumeKinds": ["greet"],
     "eventFamilies": [
       {
         "id": "normal",

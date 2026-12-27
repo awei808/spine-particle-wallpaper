@@ -26,6 +26,16 @@ def _load_json(path: Path) -> Any:
     return json.loads(path.read_text(encoding="utf-8-sig"))
 
 
+def _nested_get(cfg: dict[str, Any], path: tuple[str, ...]) -> tuple[bool, Any]:
+    """Return ``(present, value)`` for a nested config key; absent ⇒ ``(False, None)``."""
+    cur: Any = cfg
+    for part in path:
+        if not isinstance(cur, dict) or part not in cur:
+            return False, None
+        cur = cur[part]
+    return True, cur
+
+
 def _close(a: float, b: float, abs_tol: float, rel_tol: float = 0.0) -> bool:
     if not (math.isfinite(a) and math.isfinite(b)):
         return a == b
@@ -332,6 +342,15 @@ def compare_golden(
         if key not in gen_cfg or key not in gold_cfg:
             continue
         _diff_values(gen_cfg.get(key), gold_cfg.get(key), key, cfg_diffs, tol["scalar"], 1e-6)
+    # Nested Spine baseline keys: compared only when both sides present it
+    # (same convention as flat keys above; old goldens without the keys are
+    # not flagged).
+    for path in (("spine", "trackModel"), ("subtitle", "touchFeedbackMode")):
+        gen_has, gen_val = _nested_get(gen_cfg, path)
+        gold_has, gold_val = _nested_get(gold_cfg, path)
+        if not (gen_has and gold_has):
+            continue
+        _diff_values(gen_val, gold_val, ".".join(path), cfg_diffs, tol["scalar"], 1e-6)
     report["config"] = {"diffs": cfg_diffs}
     _compare_meshes(report, gen_cfg, gold_cfg, tol)
     # events

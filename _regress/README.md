@@ -89,6 +89,7 @@ npx ts-node --transpile-only _regress/<脚本名>.ts [参数...]
 | `145_回归_正交投影取景.ts` | **无**（纯函数 + THREE 数学，不需要 DOM / WebGL / `dist/bundle.js`） | — | — |
 | `146_回归_正交粒子投影.ts` | **无**（合成 config + 场景桥桩） | — | — |
 | `147_回归_正交层补偿.ts` | **无**（纯函数 + DOM 桩，不需要外部文件） | — | — |
+| `148_回归_游戏状态门控.ts` | **无**（纯函数 + DOM 桩 + 合成骨架，不需要外部文件） | — | — |
 
 > ⚠️ **编号先看现状再取号**：`docs/design/PLAN_自定义事件系统_2026-10-18.md` §10 把自定义事件的
 > S1~S9 排在 **83~88**（77 = 触摸热区、82 = 多格式语音均已落地；78~81 留给并行工作线）。
@@ -107,7 +108,8 @@ npx ts-node --transpile-only _regress/<脚本名>.ts [参数...]
 > **140~143 已于 2026-12-26~27 落地**（140 倾斜节点球族三维采样 / 141 重力 Canvas 换算 / 142 附件切换清 deform / 143 Spine Multiply 混合）。
 > **144 / 145 / 146 已于 2026-12-27 落地**（144 Spine 轨道模型与混合时长 / 145 正交投影取景 / 146 正交粒子投影）。
 > **147 已于 2026-12-27 落地**（正交 2D 层基准平面补偿；144 / 145 项数已随 P1/P2 修复更新为 163 / 62）。
-> 新脚本落地前先 `ls _regress` 确认下一个可用号（**148** 起）。
+> **148 已于 2026-12-27 落地**（游戏状态门控 `touchFeedbackMode='game'` + `replace` 多骨架广播；64 项）。
+> 新脚本落地前先 `ls _regress` 确认下一个可用号（**149** 起）。
 
 例：
 
@@ -156,5 +158,6 @@ npx ts-node --transpile-only _regress/64_回归_触摸通道并池.ts
 | `145`       | **正交投影取景（2026-12-27，62 项）** —— 缺省 / `projection:'perspective'` 与改动前基线逐值相同；正交常数 `s`：`visibleRectAtZ(z)` / `designFrame.rectAtZ(z)` 对任意 z 同矩形、基准层映射与透视一致；B8 正交与透视同一套 `camY=125.12407758598647`（不再另算 190.19）；露黑逐边像素（`fitAspect` width/height × 16:9 / 21:9 / 4:3；C3 / C3b / C4 按锚点式有效矩形）；自由取景 `frameRect` 平移缩放 + 离轴 `viewOffset` 与 `projectFramePointToViewport` / `applyCameraFit` 同解；投影桥 `projectionBridgeOf` / `getProjection` / `getUnitScale` 与 `FitViewMetrics.projection` / `.unitScale`；D10：改 `fovDesign` 改变正交 `unitScale` 与可见世界矩形但设计 `viewRect` 不变 |
 | `146`       | **正交粒子投影（2026-12-27，46 项）** —— 缺省 / 桥未传新键 / 显式透视与改动前逐值相同；正交下不同 z 屏幕尺寸相同、所有 prefab→世界换算用常数 `s`（桥缺失 / 非法回退 `config.unitScale`）；3D 方向 / 形状 / 旋转 / `nodeQuat` / `simulationSpace='world'` 仿射按平行投影（无 z 分母）；`rViewportH` / `minParticleSize` 正交取 `visibleRectAtZ(z)` 高（相机视锥回退，不读正交相机不存在的 `fov`）；`sortingFudge` 只改排序 / 深度；场景桥新键 `getProjection` / `getUnitScale`、相机类型放宽、正交 `clipToDesignFrame` / `fadeBelowDesignFrame` |
 | `147`       | **正交 2D 层基准平面补偿（锚点式，2026-12-27，41 项）** —— A：`orthoLayerCompensation` / `anchorCompensatePosition` 纯函数（透视恒 1；S9 深度 k；z=0 / 非有限 / baseZ=0 / 非正守卫回退 `ORTHO_LAYER_COMPENSATION_FALLBACK = 1`；锚点式与旧 `p×k` 残差 `cameraX×(k−1)`）；B 透视各层逐位不变；C 正交解析式露黑（近层补偿后四边 0、cameraX/camY≠0 与透视逐边一致、`computeVisibleRectAtZ` 任意 z 同矩形）；D 各层锚点式 mesh 变换（Texture / slice / Video / Spine / Particle 尺寸 ×k、粒子不二次缩放；clipRect / TweenPosition / particle clip 与 fade；spine 骨架缩放；sub-emitter 不二次变换 WeakSet）；E **对照透视基线**：四类层 × 16:9 / 21:9 / 4:3 NDC 差（实测 `~1e-16`、断言 `<1e-9`）、16:9→21:9 resize（camY 400→343.84 锚点重算 + TweenPosition 保留）、自由取景 `viewOffset`（`~8.9e-16`）、热区设计坐标 `designPointToViewport` / `normalizeZones`、voiceBubble `resolveAnchor`、S9 数值复核（旧 `p×k` 误差约 8.65px / 1.4px）；F `pointerTrail` 正交近裁剪面（缺省 -100 无告警；-0.5（近裁剪内侧）与 5（同侧）均一次性告警返回 null） |
+| `148`       | **游戏状态门控与 replace 多骨架广播（2026-12-27，64 项）** —— A：`decideAction` / `decidePlay` / `resolveTouchFeedbackMode` 的 `game` 规则（touch/greet skip、standby play、空闲 play、自动 busy reject、interrupt 语义、三种 `trackModel` 组合）；B：`replace + game` 控制器四种忙碌处置、从不排队、自动来源与纯台词不变、缺省未写与显式 `legacy` 完整步骤逐位相同；C：`overlay` / `single + game` 一次性 warn 并回退 `legacy`；D：`game` 下 mix 优先级 `config > defaultMix > 0.25`；E：`replace` 多骨架广播（真实 `SpineAnimator` + 合成骨架：含该动画的层收到 track 0 `setAnimation(..., false)` + `mixIn`、无该动画层不动、完成后全部回 idle + `mixOut`，替换场景同验）；F：源码接线静态断言；不依赖 `dist/bundle.js` |
 
 退出码 `0` = 全通过，非 `0` = 有失败项。
