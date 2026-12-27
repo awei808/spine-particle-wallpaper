@@ -21,8 +21,13 @@ from pathlib import Path
 
 if __name__ in ("__main__", ""):
     _REPO_ROOT = Path(__file__).resolve().parents[3]
-    if str(_REPO_ROOT) not in sys.path:
-        sys.path.insert(0, str(_REPO_ROOT))
+    # The decoder lives in the `packages/spine-particle-runtime` submodule. Importing
+    # `tools.asset_pipeline` adds it to sys.path, but the decoder is imported first
+    # below, so add it here as well (same entry as `tools/asset_pipeline/__init__.py`).
+    _PARTICLE_SUBMODULE = _REPO_ROOT / "packages" / "spine-particle-runtime"
+    for _path in (_REPO_ROOT, _PARTICLE_SUBMODULE):
+        if _path.is_dir() and str(_path) not in sys.path:
+            sys.path.insert(0, str(_path))
 
 from spine_particle_decoder.ab_reader import unitypy_status
 from tools.asset_pipeline.errors import PipelineError
