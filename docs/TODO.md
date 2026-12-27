@@ -137,7 +137,8 @@
 1. `spine.trackModel` 缺省是否翻转为游戏模型 `replace`（会让所有现有壁纸的过渡帧变化）；或仅让管线为新生成的工程写 `replace`。
 2. Local scaling / 重力的「设计 px / 世界单位」采用推导值 `10` 还是 legacy `30`：`Colcher_S2` 的显式覆盖（`uiCanvasInverseScale: 30.0`）是否删除（其 11 个 Local 粒子会缩小 3×）；S6 重力位移约 1/3；Benten_S4 `cahihonghuan` 是否改按严格 Unity Local 语义；均需游戏实录 / 截图复核。
 3. 是否 bump `PIPELINE_VERSION`（或对已缓存的皮肤 `unpack --force`）以让旧缓存拿到新 `gameFraming`、推导值与 `spine` 块——bump 会改变全部 golden 配置。
-4. 生成的工程是否采用 `projection: 'orthographic'`。
+4. 已决定：生成工程采用 `projection: 'orthographic'`（2026-12-27；profile 显式
+   `config.projection` 可覆盖回 `'perspective'`，手工配置缺省仍为透视）。
 5. `replace + idleSequence` 尚不支持（强制回退 `single`）。
 
 ## 2. 已知限制

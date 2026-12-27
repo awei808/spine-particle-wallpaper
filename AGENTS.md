@@ -209,7 +209,10 @@ priority config > skeleton `defaultMix` > legacy `0.25`) selects the Spine track
 durations; in `overlay` mode an explicit `mixIn` / skeleton `defaultMix` drives a
 `TrackEntry.alpha` 0→1 ramp on `state.update(delta)`, while omitting it keeps the old behavior.
 Both are config-only (edit + reload; no panel switch), and omitting them keeps old behavior
-bit-for-bit. Fields/rules: `docs/design/PLAN_基础设定与游戏对齐_2026-12-27.md`.
+bit-for-bit. Pipeline-generated projects (`tools/asset_pipeline`) write
+`"projection": "orthographic"` by default (since 2026-12-27) unless a profile / template sets
+`config.projection` explicitly (e.g. `"perspective"` to opt back out); hand-authored configs still
+default to perspective. Fields/rules: `docs/design/PLAN_基础设定与游戏对齐_2026-12-27.md`.
 
 **Since 2026-10-19 `assets/events.jsonc` is the only truth** (see
 `docs/design/PLAN_事件配置文件_2026-10-19.md`). Events — built-in and custom alike — live in that one
@@ -416,8 +419,9 @@ Other config knobs (meshes, layers, `minAspect` / `maxAspect`, `dpr: "auto"`, pa
 5. **Frame-driven fades freeze on WE pause.** WE web wallpaper stops `requestAnimationFrame`
    on pause, but `Date.now()` keeps advancing. Any opacity/audio fade that is frame-driven
    will freeze mid-transition when paused — drive audio fades with `setTimeout` instead.
-6. **Projection is opt-in and has one constant.** `projection` absent / `'perspective'` stays
-   bit-identical; `frameGeometry.resolveProjection` is the only mode normalizer. In orthographic
+6. **Projection is opt-in in config.json and has one constant.** `projection` absent / `'perspective'` stays
+   bit-identical (pipeline-generated configs write `"orthographic"` by default since 2026-12-27;
+   hand-authored configs omitting it stay perspective); `frameGeometry.resolveProjection` is the only mode normalizer. In orthographic
    mode the single world-units-per-design-pixel constant `s` comes ONLY from `initScene`'s
    `getUnitScale()` projection bridge (`projectionBridgeOf` / `FitViewMetrics.unitScale`); every
    2D layer is **anchor-compensated** to the base plane through `orthoLayerCompensation`

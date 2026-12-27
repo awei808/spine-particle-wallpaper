@@ -318,7 +318,17 @@ def compare_golden(
     gen_cfg = _load_json(gen_assets / "config.json")
     gold_cfg = _load_json(gold_assets / "config.json")
     cfg_diffs: list[dict[str, Any]] = []
-    for key in ("width", "height", "fov", "fitAspect", "dpr", "antialias", "maxFps", "cameraX"):
+    for key in (
+        "width",
+        "height",
+        "fov",
+        "projection",
+        "fitAspect",
+        "dpr",
+        "antialias",
+        "maxFps",
+        "cameraX",
+    ):
         if key not in gen_cfg or key not in gold_cfg:
             continue
         _diff_values(gen_cfg.get(key), gold_cfg.get(key), key, cfg_diffs, tol["scalar"], 1e-6)

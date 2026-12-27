@@ -164,6 +164,11 @@ The `meshes` array can also play videos
   coordinates (changing it changes `s` and the visible world rect, not the design `viewRect`).
   `fitAspect` / `fitAdaptive` / `frameRect` / `cameraX` / `dpr` work as usual.
 
+Pipeline-generated projects (`tools/asset_pipeline`) default to writing
+`"projection": "orthographic"` since 2026-12-27; hand-authored `config.json` files (or configs
+omitting the key) still default to `"perspective"` (pipeline projects can opt back out with an
+explicit profile `config.projection: "perspective"`).
+
 Takes effect after editing `config.json` and reloading (there is no settings-panel switch).
 Fields and math: `docs/design/PLAN_基础设定与游戏对齐_2026-12-27.md`.
 

@@ -73,6 +73,26 @@ def validate_project(project_dir: Path | str, *, audio_resolved: bool | None = N
             errors.append(f"events.jsonc parse error: {exc}")
             events = []
 
+    # projection (top-level config.json): omitted = legacy perspective; only
+    # the two documented values are valid (mirrors frameGeometry.resolveProjection).
+    projection_present = "projection" in cfg
+    projection = cfg.get("projection")
+    projection_ok = not projection_present or (
+        isinstance(projection, str)
+        and projection in ("perspective", "orthographic")
+    )
+    if not projection_ok:
+        errors.append(
+            f"invalid config.projection: {projection!r} "
+            '(must be "perspective" or "orthographic")'
+        )
+    report["checks"]["projection"] = {
+        "present": projection_present,
+        "value": projection if projection_present else None,
+        "effective": "orthographic" if projection == "orthographic" else "perspective",
+        "ok": projection_ok,
+    }
+
     # ---- audio: only judge files the projector was asked to produce -------
     manifest = _read_json(project / "project_manifest.json") or {}
     if audio_resolved is None:

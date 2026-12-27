@@ -582,12 +582,30 @@ S9 产物：`build/wallpapers/Asuna_S9/`（含 `assets/`、`project_manifest.jso
   缺省仍为 `overlay`（写入的显式 `mixIn` 在 overlay 下由引擎以 `TrackEntry.alpha` 0→1 斜坡实现进入
   淡入）；设计真相与待决策见 `docs/design/PLAN_基础设定与游戏对齐_2026-12-27.md` §5 / §9。
 
+## 投影模型（projection，2026-12-27）
+
+- 引擎 `config.json` 顶层 `projection: 'perspective' | 'orthographic'`，缺省 `'perspective'`
+  （旧配置逐位不变）；`'orthographic'` 对齐游戏 `MainCity` 的 `Main Camera`，数学见
+  `docs/design/PLAN_基础设定与游戏对齐_2026-12-27.md` §3。
+- **管线生成的工程自 2026-12-27 起默认写 `"projection": "orthographic"`**（`project` / `batch`，
+  含旧缓存 `scene.json`）：默认值在 `profiles/base.config.template.json`，并由
+  `we_projector.build_config_document` 的 `setdefault` 兜底（与场景元数据无关）。
+- **显式覆盖优先**：profile / template 的 `config.projection` 不被覆盖。要保留透视，在手动
+  profile 的 `config` 里写 `"projection": "perspective"`（例如
+  `profiles/overrides/<slug>.json` 的 `"config": {"projection": "perspective"}`）。
+- 缩略图：`frame_geometry.py` 的设计画幅几何与投影无关（两种投影的 `maxFrameRectOf` 逐值相同），
+  `frame_thumb.py` 用工程自身 `index.html` / `bundle.js` + 当前 `config.json` 渲染，只注入
+  free-framing / idle 的 localStorage（不覆盖 `projection`），因此缩略图跟随工程投影。
+  校验器 `validate/skeleton.py` 接受缺省 / `'perspective'` / `'orthographic'` 并拒绝其他值。
+
 ## 关键实现口径（与 PLAN §2 对齐）
 
 - 坐标：design 画布 1700×750；`s(z) = 2|z|·tan(fov/2)/H`；引擎可选 `projection: 'orthographic'`
   （缺省 `perspective`）改用基准深度常数 `s = 2·|base.z|·tan(fov/2)/H`，并按
   `p' = cam + (p − cam)·k`（`k = |base.z|/|z|`，尺寸 ×k，resize 经 `registerLayerAnchor` 同步）
-  锚点式补偿到基准平面，见 `docs/design/PLAN_基础设定与游戏对齐_2026-12-27.md`。S9 override 的 `calibration.designOffset`
+  锚点式补偿到基准平面，见 `docs/design/PLAN_基础设定与游戏对齐_2026-12-27.md`。管线生成的配置自
+  2026-12-27 起默认写 `"projection": "orthographic"`（profile 显式 `config.projection` 可覆盖；
+  手工配置缺省仍为 `'perspective'`；见上节「投影模型」）。S9 override 的 `calibration.designOffset`
   记录 golden 遗留的视图校准（x=`cameraX/s_base`、y=33.6086），`origin` 设为 0；没有 override 的皮肤
   按 PLAN 公式 `world = cameraX + design*s(z)`。
 - 层 z：S9 用 `calibration.zLayout`（图片按含 inactive 的顺序 -1520 起步长 10；主骨架 -1000；

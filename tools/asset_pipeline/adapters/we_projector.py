@@ -483,6 +483,14 @@ def build_config_document(
     template.pop("meshes", None)
     config_override = profile.get("config") or {}
     cfg = _deep_merge(template, config_override)
+    # Projection model: generated projects use the game's orthographic camera
+    # (PLAN_基础设定与游戏对齐_2026-12-27 §3/§9).  The default lives beside the
+    # other environment defaults in profiles/base.config.template.json; this
+    # fallback also covers library callers whose profile has no template and
+    # old cached scene.json files (projection is independent of scene metadata).
+    # An explicit config.projection from a profile / template is never
+    # overwritten (e.g. {"projection": "perspective"} opts back out).
+    cfg.setdefault("projection", "orthographic")
     canvas = scene.get("canvas") or {}
     profile_canvas = profile.get("canvas") if isinstance(profile.get("canvas"), dict) else {}
     # Geometry keys (fov/cameraX/width/height...) are baked into the extracted

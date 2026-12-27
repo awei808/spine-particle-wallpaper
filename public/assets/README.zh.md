@@ -162,6 +162,10 @@ or
   （改它会改变 `s` 与可见世界矩形，但设计 `viewRect` 不变）；`fitAspect` / `fitAdaptive` /
   `frameRect` / `cameraX` / `dpr` 照常生效。
 
+管线（`tools/asset_pipeline`）生成的工程自 2026-12-27 起默认写 `"projection": "orthographic"`；
+手工维护 / 未写该键的 `config.json` 缺省仍为 `"perspective"`（管线生成的工程若需透视，在
+profile 的 `config.projection` 显式写 `"perspective"`）。
+
 修改 `config.json` 后重载生效（没有面板开关）。字段与数学：
 `docs/design/PLAN_基础设定与游戏对齐_2026-12-27.md`。
 

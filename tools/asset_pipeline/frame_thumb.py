@@ -6,6 +6,12 @@ full **maximum frame** on the idle pose (no greeting/touch animation, no UI
 overlays).  Geometry comes from :mod:`tools.asset_pipeline.frame_geometry`
 (single Python mirror of ``src/frameGeometry.ts``).
 
+The thumbnail is rendered by the project's own engine shell from its current
+``assets/config.json``, so it uses the same ``projection`` (including
+orthographic) as the wallpaper; the injected localStorage payload only pins
+free framing / idle state and never overrides ``projection`` (config-only).
+Geometry is projection-independent (see :mod:`frame_geometry`).
+
 The browser renderer uses Playwright lazily; callers that cannot render
 (missing shell, missing Playwright, timeout) get ``generated: False`` with an
 actionable reason instead of a crash.
@@ -38,6 +44,7 @@ def _slug_from_project(project_dir: Path, config: dict[str, Any]) -> str:
 def _local_storage_payload(cfg: dict[str, Any]) -> dict[str, Any]:
     bounds = frame_bounds_rect(cfg)
     return {
+        # Projection comes from config.json only; never pin it in localStorage.
         "fitAdaptive": False,
         "frameFill": "contain",
         # Explicit full max-frame rect: post-P1 the runtime default is
@@ -100,7 +107,11 @@ def _render_with_playwright(
     timeout_ms: int,
     settle_ms: int,
 ) -> dict[str, Any]:
-    """Render the project's idle max frame to ``out_path`` via Playwright."""
+    """Render the project's idle max frame to ``out_path`` via Playwright.
+
+    The page loads the project's own config.json, so the capture follows its
+    ``projection``; only free-framing / idle localStorage switches are injected.
+    """
     try:
         from playwright.sync_api import sync_playwright
     except Exception as exc:  # pragma: no cover - environment dependent

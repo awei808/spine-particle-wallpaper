@@ -41,6 +41,11 @@ def frame_bounds(cfg: dict[str, Any]) -> tuple[float, float, float, float]:
     The design canvas is vertically centered on the prefab root (world y=0);
     it is never anchored to the bottom edge of the bottom-most texture.  With no
     texture layer it falls back to the whole design canvas.
+
+    No projection branch is needed: ``frameBoundsOfBaseLayer`` / ``maxFrameRectOf``
+    return the same design-pixel rect for ``projection: 'perspective'`` and
+    ``'orthographic'`` (the orthographic constant ``s`` is exactly the base-depth
+    ``s(base.z)`` used here).
     """
     W = _positive_or(cfg.get("width"), 1700.0)
     H = _positive_or(cfg.get("height"), 750.0)

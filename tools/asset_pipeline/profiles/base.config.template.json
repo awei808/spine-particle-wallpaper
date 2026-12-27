@@ -2,6 +2,7 @@
   "width": 1700,
   "height": 750,
   "fov": 75.0,
+  "projection": "orthographic",
   "dpr": "auto",
   "antialias": false,
   "maxFps": 60,
