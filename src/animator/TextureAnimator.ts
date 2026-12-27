@@ -119,28 +119,46 @@ function buildSlicedGeometry(
  */
 function applyClipRectShader(
   material: THREE.MeshBasicMaterial,
-  clipRect: TextureClipRect | undefined
-): void {
-  if (!clipRect) return;
-  const cx = Number(clipRect.cx);
-  const cy = Number(clipRect.cy);
-  const halfW = Number(clipRect.halfW);
-  const halfH = Number(clipRect.halfH);
+  clipRect: TextureClipRect | undefined,
+  compensation: number = 1,
+  anchorX: number = 0,
+  anchorY: number = 0
+): THREE.Vector2 | null {
+  if (!clipRect) return null;
+  const cxRaw = Number(clipRect.cx);
+  const cyRaw = Number(clipRect.cy);
+  const halfWRaw = Number(clipRect.halfW);
+  const halfHRaw = Number(clipRect.halfH);
   if (
-    !Number.isFinite(cx) ||
-    !Number.isFinite(cy) ||
-    !Number.isFinite(halfW) ||
-    !Number.isFinite(halfH) ||
-    halfW <= 0 ||
-    halfH <= 0
+    !Number.isFinite(cxRaw) ||
+    !Number.isFinite(cyRaw) ||
+    !Number.isFinite(halfWRaw) ||
+    !Number.isFinite(halfHRaw) ||
+    halfWRaw <= 0 ||
+    halfHRaw <= 0
   ) {
-    return;
+    return null;
   }
+  // 正交层锚点补偿：clipRect 与层几何同为「按 s(z) 烘焙的世界坐标」，整层绕相机轴
+  // p' = cam + (p-cam)*k 时，遮罩中心同式、半宽/半高 ×k（透视 k=1 逐位不变）。
+  const center = Scene.anchorCompensatePosition(
+    cxRaw,
+    cyRaw,
+    anchorX,
+    anchorY,
+    compensation
+  );
+  const cx = center.x;
+  const cy = center.y;
+  const halfW = halfWRaw * compensation;
+  const halfH = halfHRaw * compensation;
   const rad = ((Number(clipRect.rotation) || 0) * Math.PI) / 180;
   const cos = Math.cos(rad);
   const sin = Math.sin(rad);
+  /** 共享同一个 Vector2：resize 锚点变化时原地更新即可驱动 uniform（无需重编译） */
+  const centerVec = new THREE.Vector2(cx, cy);
   material.onBeforeCompile = (shader) => {
-    shader.uniforms.uClipCenter = { value: new THREE.Vector2(cx, cy) };
+    shader.uniforms.uClipCenter = { value: centerVec };
     shader.uniforms.uClipHalf = { value: new THREE.Vector2(halfW, halfH) };
     shader.uniforms.uClipCos = { value: cos };
     shader.uniforms.uClipSin = { value: sin };
@@ -164,6 +182,7 @@ function applyClipRectShader(
       );
   };
   material.customProgramCacheKey = () => 'wallpaper-texture-clip-v1';
+  return centerVec;
 }
 
 /**
@@ -188,6 +207,18 @@ export class TextureAnimator {
   private motions: TextureMotionConfig[];
   /** 补间已累计的时间（秒） */
   private motionElapsed: number;
+  /**
+   * 正交基准平面补偿系数 `k = orthoLayerCompensation(z, baseZ, projection)`：
+   * 尺寸 ×k、位置绕相机锚点 `p' = cam + (p-cam)*k`（透视恒 1）。TweenPosition
+   * 位移也按同一系数缩放，否则补间跑起来时偏移会退回 `s(z)` 尺度。
+   */
+  private readonly compensation: number;
+  /** 原始 config 位置（锚点变化时重算 base） */
+  private cfgX: number;
+  private cfgY: number;
+  /** 最近一次 TweenPosition 位移（resize 改锚点时要保留位移，不能覆盖掉） */
+  private lastOffX: number;
+  private lastOffY: number;
 
   /**
    *
@@ -198,6 +229,31 @@ export class TextureAnimator {
     if (!texture) {
       throw 'texture does not fully loaded';
     }
+    /**
+     * 正交下把本层（世界坐标/尺寸按 `s(z)` 烘焙）补偿到基准平面：
+     * 尺寸 ×k；位置绕相机轴锚定 `p' = cam + (p-cam)*k`（`cam` 随 resize 的 camY 变，
+     * 见 `registerLayerAnchor`）；z 不变；透视 `k=1` 逐位不变。
+     */
+    const layerZ = meshConfig?.position?.z ?? -1000;
+    const layerK = Scene.layerCompensation(layerZ);
+    this.compensation = layerK;
+    const cfgX = meshConfig?.position?.x ?? 0;
+    const cfgY = meshConfig?.position?.y ?? 0;
+    this.cfgX = cfgX;
+    this.cfgY = cfgY;
+    this.lastOffX = 0;
+    this.lastOffY = 0;
+    const anchor = Scene.getCameraAnchor();
+    const initialPos =
+      layerK === 1
+        ? { x: cfgX, y: cfgY }
+        : Scene.anchorCompensatePosition(
+            cfgX,
+            cfgY,
+            anchor.x,
+            anchor.y,
+            layerK
+          );
     // [MODIFIED] 原模板为 { map, side: DoubleSide, alphaTest: 1 }。
     // alphaTest:1 会让着色器丢弃一切 a < 1.0 的片元（three r149 的 alphatest_fragment），
     // 于是"半透明贴图"被硬边裁掉：实测 13 张分层背景里 _05/_08 会 100% 消失、
@@ -212,7 +268,13 @@ export class TextureAnimator {
       depthWrite: false,
       alphaTest: 0,
     });
-    applyClipRectShader(material, meshConfig?.clipRect);
+    const clipCenter = applyClipRectShader(
+      material,
+      meshConfig?.clipRect,
+      layerK,
+      anchor.x,
+      anchor.y
+    );
     var geometry = meshConfig?.slice
       ? buildSlicedGeometry(
           meshConfig.width,
@@ -225,14 +287,14 @@ export class TextureAnimator {
       meshConfig.scale ?? 1,
       meshConfig.scale ?? 1
     );
+    if (layerK !== 1) {
+      // 只放大 x/y（平面 z=0）；九宫格边框同属几何坐标，一起随层尺寸缩放。
+      geometry.scale(layerK, layerK, 1);
+    }
     var textureMesh = new THREE.Mesh(geometry, material);
-    this.baseX = meshConfig?.position?.x ?? 0;
-    this.baseY = meshConfig?.position?.y ?? 0;
-    textureMesh.position.set(
-      this.baseX,
-      this.baseY,
-      meshConfig?.position?.z ?? -1000
-    );
+    this.baseX = initialPos.x;
+    this.baseY = initialPos.y;
+    textureMesh.position.set(this.baseX, this.baseY, layerZ);
     Scene.scene?.add(textureMesh);
 
     this.texture = texture;
@@ -253,6 +315,39 @@ export class TextureAnimator {
     // ★ 自转（可选）。`PlaneGeometry` 以平面中心为原点 ⇒ `rotation.z`
     //   就是绕贴图中心转，与 Unity UI 的 pivot=(0.5,0.5) 一致，无需额外偏移。
     this.textureMesh = textureMesh;
+    if (layerK !== 1) {
+      // resize 后 camY 变化：重算锚点 base，但保留最近一次 TweenPosition 位移
+      Scene.registerLayerAnchor((camX, camY) => {
+        const p = Scene.anchorCompensatePosition(
+          this.cfgX,
+          this.cfgY,
+          camX,
+          camY,
+          layerK
+        );
+        this.baseX = p.x;
+        this.baseY = p.y;
+        this.textureMesh.position.x =
+          this.baseX + this.lastOffX * this.compensation;
+        this.textureMesh.position.y =
+          this.baseY + this.lastOffY * this.compensation;
+        /** 遮罩中心与层同绕相机轴锚定（否则 camY 变化后 mask 相对层漂移） */
+        if (clipCenter && meshConfig?.clipRect) {
+          const cxRaw = Number(meshConfig.clipRect.cx);
+          const cyRaw = Number(meshConfig.clipRect.cy);
+          if (Number.isFinite(cxRaw) && Number.isFinite(cyRaw)) {
+            const c = Scene.anchorCompensatePosition(
+              cxRaw,
+              cyRaw,
+              camX,
+              camY,
+              layerK
+            );
+            clipCenter.set(c.x, c.y);
+          }
+        }
+      });
+    }
     this.spinDegPerSec = meshConfig?.spinDegPerSec ?? 0;
     // ★ 静态初始角：prefab 节点的世界 Z 旋转（度）。`PlaneGeometry` 以贴图中心为原点，
     //   与 Unity UI 的 pivot=(0.5,0.5) 一致，直接设 `rotation.z`；未给则保持 0（旧行为）。
@@ -346,8 +441,10 @@ export class TextureAnimator {
         offX += (Number(m.dx) || 0) * p;
         offY += (Number(m.dy) || 0) * p;
       }
-      this.textureMesh.position.x = this.baseX + offX;
-      this.textureMesh.position.y = this.baseY + offY;
+      this.lastOffX = offX;
+      this.lastOffY = offY;
+      this.textureMesh.position.x = this.baseX + offX * this.compensation;
+      this.textureMesh.position.y = this.baseY + offY * this.compensation;
     }
 
     const milliSec = 1000 * delta;

@@ -62,8 +62,29 @@ export type Configs = {
    * 探针口径取 **-33.96**：与 config 里的 `org_x = -31.2834`（= cameraX / k(z_12)）配对，
    * 效果是让大层 `_12` 落到画面正中（消掉右侧残余黑边）。两者是同一取景动作的两半，
    * **不能只改一边**（只改这边 = 整层横移 |cameraX|·k(z) 个像素）。
+   *
+   * ★ 正交模式下 2D 层的共面补偿绕**相机轴**锚定（`p' = cam + (p − cam)·k`），
+   *   其正确性依赖 `cameraX` 与 `designOffset` / `org_x` 的配对约定 —— 不可单边修改；
+   *   `camY` 随视口变化时由 `initScene.syncLayerAnchors()` 在 resize 路径重算层位置。
    */
   cameraX?: number;
+  /**
+   * 投影模型。缺省 `'perspective'`（= 既有透视取景，逐位不变）。
+   *
+   * - `'perspective'`：`THREE.PerspectiveCamera` + fov + 合成 z + 每层 `s(z)` 补偿
+   *   （原有行为，全部旧工程 / golden 保持）；
+   * - `'orthographic'`：`THREE.OrthographicCamera`（对齐游戏 `MainCity` 的 `Main Camera`）。
+   *   所有深度层共用**同一常数 `s`**（= 透视基准深度的 `s(base.z)`，世界单位 / 设计像素；
+   *   基准层映射不变，只消除近大远小）。z 只决定绘制顺序，**不改变屏幕尺寸**。
+   *   `fov` 不进入正交相机投影（只作为既有 config 世界坐标的标定来源）；`fitAspect` /
+   *   `fitAdaptive` / `frameRect` / `cameraX` / `dpr` 均照常生效。
+   *   ★ 正交模式下 2D 层的共面补偿绕**相机轴**锚定（`p' = cam + (p − cam)·k`），
+   *   其正确性依赖 `cameraX` 与 `designOffset` / `org_x` 的配对约定 —— 不可单边修改；
+   *   `camY` 随视口变化时由 `initScene.syncLayerAnchors()` 在 resize 路径重算层位置。
+   *
+   * 仅走 `config.json` + 重载（无面板开关 / 无 localStorage 覆盖）。
+   */
+  projection?: 'perspective' | 'orthographic';
   /**
    * 渲染缓冲倍率。缺省 1.0。
    *

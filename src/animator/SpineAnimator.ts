@@ -34,6 +34,8 @@ export class SpineAnimator {
   private readonly meshGeometry: THREE.BufferGeometry;
   private readonly meshMaterial: THREE.MeshBasicMaterial;
   private disposed = false;
+  /** 正交锚点监听退订（resize 后 camY 变化重算 mesh.position）；透视/基准层为 null */
+  private unregisterLayerAnchor: (() => void) | null = null;
   /**
    * 当前常驻动画名（track 0）。构造时取 `meshConfig.animationName`，动作族换名时由
    * `setIdleAnimation` 同步 —— `forceIdle` 要用它把角色拉回正确的常驻动画
@@ -75,11 +77,30 @@ export class SpineAnimator {
     this.meshMaterial = material;
     const mesh = new THREE.Mesh(geometry, material);
     this.mesh = mesh;
-    mesh.position.set(
-      meshConfig?.position?.x ?? 0,
-      meshConfig?.position?.y ?? 0,
-      meshConfig?.position?.z ?? 0
-    );
+    /**
+     * 正交下把本层（世界坐标/尺寸按 `s(z)` 烘焙）补偿到基准平面：
+     * 骨架数据缩放 ×k；位置绕相机轴锚定 `p' = cam + (p-cam)*k`（camY 随 resize
+     * 变化时经 `registerLayerAnchor` 重算）；z 不变；透视 `k=1` 逐位不变。
+     * `flipX` 仍由 `mesh.scale.x = -1` 镜像（与 `k` 无关），镜像轴保持在 mesh 原点；
+     * 骨架数据缩放 `skeletonJsonOrBinary.scale` 同乘 `k`，所以骨骼跟随的
+     * `cursorWorldOnPlane - mesh.position → worldToLocal` 在两种投影下同尺度。
+     */
+    const layerZ = meshConfig?.position?.z ?? 0;
+    const layerK = Scene.layerCompensation(layerZ);
+    const cfgX = meshConfig?.position?.x ?? 0;
+    const cfgY = meshConfig?.position?.y ?? 0;
+    const anchor = Scene.getCameraAnchor();
+    const initialPos =
+      layerK === 1
+        ? { x: cfgX, y: cfgY }
+        : Scene.anchorCompensatePosition(
+            cfgX,
+            cfgY,
+            anchor.x,
+            anchor.y,
+            layerK
+          );
+    mesh.position.set(initialPos.x, initialPos.y, layerZ);
     /**
      * ★ 水平镜像（`config.meshes[].flipX`）：复刻 Unity UI 的 `localEulerAngles.y=180°`。
      * 给父节点设 `scale.x = -1` 即可绕**本 mesh 的原点**镜像 —— 与 Unity 绕节点 pivot
@@ -90,6 +111,19 @@ export class SpineAnimator {
       mesh.scale.x = -1;
     }
     Scene.scene?.add(mesh);
+    if (layerK !== 1) {
+      this.unregisterLayerAnchor = Scene.registerLayerAnchor((camX, camY) => {
+        const p = Scene.anchorCompensatePosition(
+          cfgX,
+          cfgY,
+          camX,
+          camY,
+          layerK
+        );
+        mesh.position.x = p.x;
+        mesh.position.y = p.y;
+      });
+    }
 
     const atlas = spineAssetManager.get(meshConfig.atlasFileName);
     const atlasLoader = new threejsSpine.AtlasAttachmentLoader(atlas);
@@ -104,7 +138,7 @@ export class SpineAnimator {
       throw 'please provide a skeleton file';
     }
 
-    skeletonJsonOrBinary.scale = meshConfig.scale ?? 1;
+    skeletonJsonOrBinary.scale = (meshConfig.scale ?? 1) * layerK;
     const skeletonData = skeletonJsonOrBinary.readSkeletonData(
       spineAssetManager.get(
         meshConfig.jsonFileName ?? meshConfig.skeletonFileName
@@ -237,6 +271,8 @@ export class SpineAnimator {
       return;
     }
     this.disposed = true;
+    this.unregisterLayerAnchor?.();
+    this.unregisterLayerAnchor = null;
     this.pointerUnsubscribe();
     this.mesh.remove(this.skeletonMesh);
     if (this.mesh.parent) {
@@ -537,6 +573,38 @@ export const subscribeSkeletonPointer = (
 };
 
 /**
+ * 指针 NDC（`Scene.cursorX/Y`，-1..1）→ 目标平面（`planeZ`）上的世界坐标。
+ *
+ * ## 正交相机分支（2026-12-27 修正，投影子代理交接）
+ *
+ * `THREE.Vector3(ndcX, ndcY, 0).unproject(orthoCamera)` 的 **x/y 已经是该 NDC 对应的
+ * 正确世界坐标**，但 z 是相机 `near/far` 的视锥中点 `-(near+far)/2`（本工程
+ * near=1, far=5000 ⇒ z=-2500.5）。旧实现接着做
+ * `sub(cam.position).normalize().multiplyScalar((planeZ - cam.position.z) / dir.z)`
+ * 的透视射线缩放，会把 x/y 再乘 `|planeZ| / 2500.5`（planeZ=-1000 ⇒ 0.4×，
+ * -1455 ⇒ 0.58×）⇒ 跟随点朝画面中心缩。正交下应直接取 x/y，z 置为 `planeZ`。
+ *
+ * ## 透视分支
+ *
+ * **逐位保留旧实现**：先取 unproject 点（z=0 平面）相对相机的位置作方向向量并归一化，
+ * 再按 `(planeZ - cam.z) / dir.z` 缩放（返回相机相对向量；调用方随后减去 mainMesh
+ * 位置得到 mesh 局部坐标）。调用方不要改动这段的运算顺序。
+ */
+export const cursorWorldOnPlane = (
+  cam: THREE.PerspectiveCamera | THREE.OrthographicCamera,
+  ndcX: number,
+  ndcY: number,
+  planeZ: number
+): THREE.Vector3 => {
+  const unprojected = new THREE.Vector3(ndcX, ndcY, 0).unproject(cam);
+  if ((cam as THREE.OrthographicCamera).isOrthographicCamera === true) {
+    return new THREE.Vector3(unprojected.x, unprojected.y, planeZ);
+  }
+  const dir = unprojected.sub(cam.position).normalize();
+  return dir.multiplyScalar((planeZ - cam.position.z) / dir.z);
+};
+
+/**
  * generate a function which is executed in each render round to follow the cursor
  *
  * @param skeletonMesh the Spine mesh
@@ -574,15 +642,15 @@ const generateCursorActionAnimationUpdateFunc = (
     const mainMesh = skeletonMesh.parent;
     const cam = Scene.camera;
     if (mainMesh && cursorBone && cam) {
-      const cursorPositionInDom = new THREE.Vector3(
+      /**
+       * 目标平面上的世界坐标（正交 / 透视两分支见 `cursorWorldOnPlane`：正交直接
+       * 取 unproject 的 x/y，不再做会朝画面中心缩的透视射线缩放；透视逐位不变）。
+       */
+      const cursoPositionInWorld = cursorWorldOnPlane(
+        cam,
         Scene.cursorX,
         Scene.cursorY,
-        0
-      );
-      let cursoPositionInWorld = cursorPositionInDom.unproject(cam);
-      cursoPositionInWorld = cursoPositionInWorld.sub(cam.position).normalize();
-      cursoPositionInWorld = cursoPositionInWorld.multiplyScalar(
-        (mainMesh.position.z - cam.position.z) / cursoPositionInWorld.z
+        mainMesh.position.z
       );
 
       const cursoPositionInSpine = cursoPositionInWorld.sub(

@@ -52,6 +52,101 @@ export const resolveFitAspect = (cfg: {
   fitAspect?: string;
 }): 'width' | 'height' => (cfg.fitAspect === 'height' ? 'height' : 'width');
 
+/**
+ * 投影模型（`Configs.projection`，缺省 `'perspective'`）。
+ *
+ * 单一口径：和 `resolveFitAspect` 一样，只有显式 `'orthographic'` 才启用正交，
+ * 缺省 / 未知值一律回落 `'perspective'`（旧工程逐位不变）。
+ */
+export type ProjectionMode = 'perspective' | 'orthographic';
+
+export const resolveProjection = (cfg: {
+  projection?: string;
+}): ProjectionMode =>
+  cfg.projection === 'orthographic' ? 'orthographic' : 'perspective';
+
+/**
+ * 正交投影下**2D 层的基准平面补偿系数**（唯一来源）。
+ *
+ * 管线把每一层的世界坐标与尺寸按**该层自己的** `s(z) = 2·|z|·tan(fovDesign/2)/designH`
+ * 烘焙进 config（见 `tools/asset_pipeline/adapters/scene_model.py` 的 `_s_at`）。透视相机
+ * 下「近层世界尺寸小、但看着不小」恰好抵消；正交相机没有近大远小，所有 z 共用常数
+ * `s = s(base.z)`，于是近层（|z| < |base.z|）会真的缩小 `|z|/|base.z|` 倍并产生偏移。
+ *
+ * 把每层尺寸同乘
+ *
+ * ```text
+ * k(z) = |base.z| / |z| = s(base.z) / s(z)
+ * ```
+ *
+ * 后，`设计px × s(z) × k = 设计px × s(base.z)`。**位置**不能简单 `p × k`：管线烘焙
+ * 位置含与 `cameraX` 配对的偏移项（见 `anchorCompensatePosition` 的推导），必须绕
+ * 相机轴锚定 `p' = cam + (p − cam) × k`；尺寸仍为 `× k`，`z` 只决定绘制顺序。
+ * 透视下恒为 1（逐位不变）。
+ *
+ * 守卫（明确取什么）：
+ * - 非正交投影 ⇒ 1；
+ * - `z` / `baseZ` 非有限、或 `|z| === 0`、或 `|baseZ| === 0`（无意义/除零）⇒ 1（不补偿，
+ *   而不是 `Infinity`/`NaN`）—— 正交下 `z=0` 不应用于 2D 层（z 仅作排序，应为负值）；
+ * - 结果非有限/非正（极端下溢）⇒ 1。
+ */
+export const ORTHO_LAYER_COMPENSATION_FALLBACK = 1;
+export const orthoLayerCompensation = (
+  z: number,
+  baseZ: number,
+  projection: ProjectionMode
+): number => {
+  if (projection !== 'orthographic') {
+    return ORTHO_LAYER_COMPENSATION_FALLBACK;
+  }
+  if (!isFiniteNum(z) || !isFiniteNum(baseZ)) {
+    return ORTHO_LAYER_COMPENSATION_FALLBACK;
+  }
+  const az = Math.abs(z);
+  const ab = Math.abs(baseZ);
+  if (!(az > 0) || !(ab > 0)) {
+    return ORTHO_LAYER_COMPENSATION_FALLBACK;
+  }
+  const k = ab / az;
+  return isFinite(k) && k > 0 ? k : ORTHO_LAYER_COMPENSATION_FALLBACK;
+};
+
+/**
+ * 正交层位置锚点补偿：`p' = cam + (p - cam) × k`（x 以 camX、y 以 camY 为锚）。
+ *
+ * 为什么不是 `p × k`：管线烘焙位置含与相机偏移 `cameraX` 配对的项
+ * （`scene_model.py` 的 `project`：`origin + (ui + designOffset) × s(z)`，
+ *  `cameraX = designOffset.x × s(base.z)`）。若要每个层点在屏幕上与透视逐点等价：
+ *
+ * ```text
+ * (p' − cam) / halfH_ortho ≡ (p − cam) / (|z|·tanHalfFov)
+ * 且 halfH_ortho = |base.z|·tanHalfFov,  k = |base.z| / |z|
+ * ⇒ p' − cam = (p − cam) × k
+ * ```
+ *
+ * 绕世界原点 `p × k` 只有在 `cam = 0` 时等价，`cameraX ≠ 0` 时会留下
+ * `cameraX × (k − 1)` 的残余横移（S9 主角约 8.65 屏幕 px）。
+ *
+ * `k === 1`（透视 / 基准层）原样返回，保证逐位不变；`cam` 非有限按 0 处理。
+ */
+export const anchorCompensatePosition = (
+  x: number,
+  y: number,
+  camX: number,
+  camY: number,
+  k: number
+): { x: number; y: number } => {
+  if (!(k > 0) || !isFinite(k) || k === 1) {
+    return { x, y };
+  }
+  const cx = isFiniteNum(camX) ? camX : 0;
+  const cy = isFiniteNum(camY) ? camY : 0;
+  return {
+    x: cx + (x - cx) * k,
+    y: cy + (y - cy) * k,
+  };
+};
+
 const isFiniteNum = (v: unknown): v is number =>
   typeof v === 'number' && isFinite(v);
 
@@ -444,6 +539,11 @@ export const bottomTextureLayerOf = (
  *   - 因此 layer 世界矩形直接线性换算成设计 px 即可。
  *
  * 没有 texture 层（spine/particle-only）⇒ 回落到整张设计画布。
+ *
+ * ★ 正交投影（`projection: 'orthographic'`）不需要另算一套：最大画幅永远取
+ *   **最底层 texture**，而正交的常数 `s` 就定义为该基准深度的 `s(base.z)`
+ *   （`2·|base.z|·tan(fovDesign/2) / designH`），所以本函数的换算在两种投影下
+ *   逐值相同 —— 正交只是让所有其它 z 层共用这个基准深度比例。
  */
 export const frameBoundsOfBaseLayer = (
   layer: FrameBaseLayer | null | undefined,
@@ -509,6 +609,7 @@ export const frameBoundsOfBaseLayer = (
 /**
  * 直接从 `config` 算最大画幅（设置持久化 / 面板预览 / 引擎共用同一口径）：
  * 最底层 texture 覆盖 ∪ 设计画布（垂直中心锚画布中心 world y=0）。
+ * 两种投影模式结果相同（正交的常数 `s` 就是基准深度换算，见 `frameBoundsOfBaseLayer`）。
  */
 export const maxFrameRectOf = (
   cfg: Pick<Configs, 'width' | 'height' | 'fov' | 'cameraX' | 'meshes'>

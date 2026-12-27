@@ -509,10 +509,9 @@ class TrailEmitter {
     const cam = Scene.camera;
     const el = Scene.renderer ? Scene.renderer.domElement : null;
     const h = el ? el.clientHeight : 0;
-    if (!cam || !(h > 0) || !Number.isFinite(cam.fov)) {
+    if (!cam || !(h > 0)) {
       return 1;
     }
-    const d = Math.abs(this.planeZ - cam.position.z);
     /**
      * 自由取景（关闭自适应）下相机固定拍最大画幅，只靠 `setViewOffset` 裁出显示区：
      * 实际在画布上看到的垂直世界高度要再乘裁剪窗口占参考图的比例
@@ -523,7 +522,27 @@ class TrailEmitter {
       view && view.enabled && view.fullHeight > 0
         ? view.height / view.fullHeight
         : 1;
-    return (2 * d * Math.tan((cam.fov * DEG2RAD) / 2) * viewScale) / h;
+    /**
+     * 正交相机（`config.projection: 'orthographic'`）：z 不改变屏幕尺寸，可见世界高度
+     * 与 `planeZ` 无关 ⇒ 直接取参考视锥高 `(top - bottom) / zoom` × 裁剪占比。
+     * `OrthographicCamera` 没有 `fov`（旧实现只读 `cam.fov` 会静默 `return 1`）。
+     */
+    if ((cam as THREE.OrthographicCamera).isOrthographicCamera === true) {
+      const ortho = cam as THREE.OrthographicCamera;
+      const zoom =
+        ortho.zoom > 0 && Number.isFinite(ortho.zoom) ? ortho.zoom : 1;
+      const span = (ortho.top - ortho.bottom) / zoom;
+      if (!(span > 0) || !Number.isFinite(span)) {
+        return 1;
+      }
+      return (span * viewScale) / h;
+    }
+    const persp = cam as THREE.PerspectiveCamera;
+    if (!Number.isFinite(persp.fov)) {
+      return 1;
+    }
+    const d = Math.abs(this.planeZ - persp.position.z);
+    return (2 * d * Math.tan((persp.fov * DEG2RAD) / 2) * viewScale) / h;
   }
 
   /**
@@ -531,6 +550,12 @@ class TrailEmitter {
    *
    * 与 `SpineAnimator` 的 cursorFollow 同一套 unproject 口径（射线与目标平面求交）。
    * 返回 `null` 表示射线与平面平行、或交点落在相机背后 —— 此时本帧跳过发射。
+   *
+   * ★ 正交投影（2026-12-27）：`unproject(ndcX, ndcY, 0)` 的 x/y **已经**是相机
+   *   平面上的世界坐标（含 viewOffset 裁剪），与 z 无关。透视那套
+   *   「取点 → 减相机 → 沿射线缩放 `(planeZ - cam.z)/dir.z`」在正交下会把 x/y
+   *   按视锥中点的 z（`-(near+far)/2`）错缩（例如 near=1/far=5000/planeZ=-100 时
+   *   缩成 ~0.04 倍），所以正交必须直接返回 `p.x/p.y`。
    */
   private ndcToWorld(
     ndcX: number,
@@ -540,12 +565,55 @@ class TrailEmitter {
     if (!cam) {
       return null;
     }
-    const p = new THREE.Vector3(ndcX, ndcY, 0).unproject(cam);
-    const dir = p.sub(cam.position);
+    if ((cam as THREE.OrthographicCamera).isOrthographicCamera === true) {
+      const ortho = cam as THREE.OrthographicCamera;
+      const p = new THREE.Vector3(ndcX, ndcY, 0).unproject(ortho);
+      if (!Number.isFinite(p.x) || !Number.isFinite(p.y)) {
+        return null;
+      }
+      /**
+       * 同侧 / 相机平面 / 落在近裁剪面内侧（`-near < planeZ < 0`，相机在 z=0、
+       * 朝 −z、near 缺省 1）都会被近裁剪面裁掉：正交下 planeZ 不参与 x/y 换算，
+       * 只决定深度，裁掉后整条拖尾都不会发射。各提示一次（缺省 planeZ=-100 不受影响）。
+       */
+      const near =
+        Number.isFinite(ortho.near) && ortho.near > 0 ? ortho.near : 1;
+      const nearZ = ortho.position.z - near;
+      if (this.planeZ >= ortho.position.z) {
+        if (!this.warnedPlaneZ) {
+          this.warnedPlaneZ = true;
+          console.warn(
+            'pointerTrail: planeZ=%s 与相机(z=%s，朝 −z)同侧或重合，正交下会被近裁剪面裁掉 ' +
+              '⇒ 不会发射任何粒子。请把 planeZ 设为负值（缺省 -100）。',
+            this.planeZ,
+            ortho.position.z
+          );
+        }
+        return null;
+      }
+      if (this.planeZ > nearZ) {
+        if (!this.warnedPlaneZ) {
+          this.warnedPlaneZ = true;
+          console.warn(
+            'pointerTrail: planeZ=%s 落在正交相机(z=%s, near=%s)的近裁剪面内侧（需 planeZ ≤ %s）' +
+              '⇒ 会被近裁剪面裁掉、不会发射任何粒子。请把 planeZ 设为更小的负值（缺省 -100）。',
+            this.planeZ,
+            ortho.position.z,
+            near,
+            nearZ
+          );
+        }
+        return null;
+      }
+      return { x: p.x, y: p.y };
+    }
+    const persp = cam as THREE.PerspectiveCamera;
+    const p = new THREE.Vector3(ndcX, ndcY, 0).unproject(persp);
+    const dir = p.sub(persp.position);
     if (Math.abs(dir.z) < 1e-6) {
       return null;
     }
-    const t = (this.planeZ - cam.position.z) / dir.z;
+    const t = (this.planeZ - persp.position.z) / dir.z;
     if (!(t > 0)) {
       /**
        * 交点在相机背后 —— 最典型的成因是 `planeZ` 与相机同侧的符号给反了
@@ -557,12 +625,12 @@ class TrailEmitter {
           'pointerTrail: planeZ=%s 与相机(z=%s，朝 −z)同侧，射线交点在相机背后 ' +
             '⇒ 不会发射任何粒子。请把 planeZ 设为负值（缺省 -100）。',
           this.planeZ,
-          cam.position.z
+          persp.position.z
         );
       }
       return null;
     }
-    return { x: cam.position.x + dir.x * t, y: cam.position.y + dir.y * t };
+    return { x: persp.position.x + dir.x * t, y: persp.position.y + dir.y * t };
   }
 
   /* ── 只读快照（验收脚本 / 单测用，不改行为）──────────────────────────── */
@@ -594,6 +662,10 @@ class TrailEmitter {
     worldPerPx: number;
   } {
     const wpp = this.worldPerPx();
+    const snapCam = Scene.camera;
+    const snapIsOrtho =
+      !!snapCam &&
+      (snapCam as THREE.OrthographicCamera).isOrthographicCamera === true;
     return {
       alive: this.particles.length,
       travel: this.travel,
@@ -612,8 +684,11 @@ class TrailEmitter {
       lastStep: this.lastStep,
       lastWorldDist: this.lastWorldDist,
       cursor: { x: Scene.cursorX, y: Scene.cursorY },
-      cameraZ: Scene.camera ? Scene.camera.position.z : null,
-      fov: Scene.camera ? Scene.camera.fov : null,
+      cameraZ: snapCam ? snapCam.position.z : null,
+      fov:
+        snapCam && !snapIsOrtho
+          ? (snapCam as THREE.PerspectiveCamera).fov
+          : null,
       planeZ: this.planeZ,
       worldPerPx: wpp,
     };

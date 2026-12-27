@@ -33,9 +33,13 @@ import {
   fullFrameRect,
   isFullFrameRect,
   normalizeFrameRect,
+  orthoLayerCompensation,
+  anchorCompensatePosition,
   panFrameRect,
   projectFrameRectToViewport,
+  ProjectionMode,
   resolveFrameRectForViewport,
+  resolveProjection,
   scaleFrameRect,
   sameFrameRect,
   resolveFitAspect,
@@ -52,18 +56,28 @@ export {
   fullFrameRect,
   isFullFrameRect,
   normalizeFrameRect,
+  orthoLayerCompensation,
+  anchorCompensatePosition,
   panFrameRect,
   projectFrameRectToViewport,
   resolveFrameRectForViewport,
+  resolveProjection,
   scaleFrameRect,
   sameFrameRect,
 };
+export type { ProjectionMode };
 
 export let scene: THREE.Scene | null = null;
 export let renderer: THREE.WebGLRenderer | null = null;
 export let cursorX: number = 0;
 export let cursorY: number = 0;
-export let camera: THREE.PerspectiveCamera | null = null;
+/**
+ * 当前相机。缺省透视（`PerspectiveCamera`）；`config.projection === 'orthographic'`
+ * 时为 `OrthographicCamera`（`initScene` 装配）。两者都支持 `.position` / `unproject()` /
+ * `projectionMatrix`；需要区分时读 `(camera as any).isOrthographicCamera` 或 `projectionMode`。
+ */
+export let camera: THREE.PerspectiveCamera | THREE.OrthographicCamera | null =
+  null;
 
 export type DesignFrameRect = {
   left: number;
@@ -92,14 +106,129 @@ export const designFrame = {
    *   `clipToDesignFrame` / `fadeBelowDesignFrame` 的语义是"还原原游戏可见范围/
    *   原游戏画幅下缘"，必须始终用这一份（见 `ParticleAnimator`）。
    *   要取"当前相机在本帧真正看到的范围"请用 `visibleRectAtZ`。
+   * ★ 正交投影（`projection:'orthographic'`）下 z 不改变屏幕尺寸 ⇒ 任意 z 返回同一矩形
+   *   （半高 `|base.z|·tan(fovDesign/2)`）；透视保持按 `|z|` 缩放。
    */
   rectAtZ: (_z: number): DesignFrameRect | null => null,
   /**
    * **当前可见范围**（当前相机视锥在给定 z 平面的世界矩形切片）。
    * 随 `fitAspect` / `fitAdaptive` / 自由取景的平移缩放与窗口比例变化。
+   * ★ 正交下对任意 z 返回同一矩形（常数 `s` 投影）。
    */
   visibleRectAtZ: (_z: number): DesignFrameRect | null => null,
 };
+
+/**
+ * 当前生效的投影模型（`initScene` 装配前缺省 `'perspective'`）。
+ * 与 `config.projection` 同源，经 `resolveProjection` 归一。
+ */
+export let projectionMode: ProjectionMode = 'perspective';
+
+/**
+ * 正交投影的常数缩放 `s`（**世界单位 / 设计像素**，= `computeFitView` 的 `unitScale`/
+ * `pxWorld` = `2·|base.z|·tan(fovDesign/2) / designH`）。
+ *
+ * - 正交模式：所有深度层共用这一个常数（基准层映射与透视模式逐位一致，只消除近大远小）；
+ * - 透视模式：`null`（每层 `s(z)` 随 z 变，没有单一常数）。
+ */
+export let orthoUnitScale: number | null = null;
+
+/**
+ * 正交投影的**基准层 z**（`computeFitBase` 选出的最底层 texture 的 z；透视 / 装配前
+ * 为 `null`）。与 `orthoLayerCompensation(z, baseZ, projection)` 的 `baseZ` 同一个值；
+ * 各 animator 通过 `layerCompensation(z)` 拿校验过的 `k`，不自己重抄公式。
+ */
+export let orthoBaseZ: number | null = null;
+
+/** 正交基准层 z（透视 / 未初始化 ⇒ `null`） */
+export const getOrthoBaseZ = (): number | null => orthoBaseZ;
+
+/**
+ * 当前场景某深度层应乘的基准平面补偿系数（**唯一消费入口**；纯公式在
+ * `frameGeometry.orthoLayerCompensation`）：
+ * - 正交：`k = |base.z| / |z|`（位置 x/y 与尺寸同乘；z 不变）；
+ * - 透视 / 未初始化 / z=0 或非有限：`1`（逐位不变）。
+ *
+ * animator 在构造层几何时调用一次（建好的变换即基准平面坐标，resize/自由取景只动相机，
+ * 不会覆盖它）。
+ */
+export const layerCompensation = (z: number): number =>
+  orthoLayerCompensation(z, orthoBaseZ ?? 0, projectionMode);
+
+/** 当前相机锚点（`camera.position` 的 x/y；未装配 / 非有限 ⇒ (0,0)） */
+export type CameraAnchor = { x: number; y: number };
+export const getCameraAnchor = (): CameraAnchor => {
+  const cam = camera;
+  if (!cam) {
+    return { x: 0, y: 0 };
+  }
+  const x = cam.position.x;
+  const y = cam.position.y;
+  return {
+    x: typeof x === 'number' && isFinite(x) ? x : 0,
+    y: typeof y === 'number' && isFinite(y) ? y : 0,
+  };
+};
+
+/**
+ * 正交层锚点监听（`applyPendingResize` 在 `applyCameraFit` 后调用 `syncLayerAnchors`）。
+ * `camX` 自适应下静态，`camY` 随视口比例（垂直覆盖最小平移）变化，所以 y 锚点不能只在
+ * 构造时算一次。监听器收到的是**当前相机锚点绝对值**，由层按 `cfg + (raw-cfg)*k` 重算。
+ */
+type LayerAnchorListener = (camX: number, camY: number) => void;
+const layerAnchorListeners = new Set<LayerAnchorListener>();
+
+/** 注册锚点监听（立即用当前相机锚点调用一次；返回幂等退订） */
+export const registerLayerAnchor = (
+  listener: LayerAnchorListener
+): (() => void) => {
+  layerAnchorListeners.add(listener);
+  const a = getCameraAnchor();
+  listener(a.x, a.y);
+  return () => {
+    layerAnchorListeners.delete(listener);
+  };
+};
+
+/** 相机锚点变化后重算所有已注册层的位置（resize / 重新取景后调用；幂等） */
+export const syncLayerAnchors = (): void => {
+  if (!layerAnchorListeners.size) {
+    return;
+  }
+  const a = getCameraAnchor();
+  layerAnchorListeners.forEach((fn) => {
+    try {
+      fn(a.x, a.y);
+    } catch (e) {
+      console.error('[fit] layer anchor sync failed:', e);
+    }
+  });
+};
+
+/** 投影桥（给粒子运行时「#5 粒子投影/深度」）：投影模式 + 正交常数缩放 */
+export type ProjectionBridgeInfo = {
+  projection: ProjectionMode;
+  /**
+   * 正交：常数 `s`（世界单位 / 设计像素）；透视：`null`。
+   */
+  unitScale: number | null;
+};
+
+/**
+ * 纯函数版投影桥（`initScene.calc()` 的 `projection`/`unitScale` → 桥语义）。
+ * 回归 `_regress/145` 与 `projectionBridgeOf` 共用同一口径。
+ */
+export const projectionBridgeOf = (
+  view: Pick<FitViewMetrics, 'projection' | 'unitScale'>
+): ProjectionBridgeInfo => ({
+  projection: view.projection,
+  unitScale: view.projection === 'orthographic' ? view.unitScale : null,
+});
+
+/** 当前投影模式（实时读 `initScene` 装配结果；缺省 `'perspective'`） */
+export const getProjection = (): ProjectionMode => projectionMode;
+/** 正交常数缩放 `s`（世界单位/设计像素）；透视模式 `null` */
+export const getUnitScale = (): number | null => orthoUnitScale;
 
 /**
  * P2 culling helper: current camera visible world rect at depth `z` (delegates to
@@ -114,13 +243,26 @@ export const visibleRectAtZ = (z: number): DesignFrameRect | null =>
  * to this host scene. Closures read the live exported bindings and
  * `designFrame` callbacks, so tests that temporarily override
  * `designFrame.rectAtZ` / `visibleRectAtZ` keep working.
+ *
+ * ★ 投影桥（#5，2026-12-27）：`getProjection` / `getUnitScale` 两个可选键把当前投影模型
+ *   （`projectionMode`）与正交常数缩放 `s`（`orthoUnitScale`，透视下 `null`）交给粒子
+ *   运行时。透视 / 未绑定这两个键 ⇒ 运行时按原透视行为逐位不变；正交下运行时用常数 `s`
+ *   取代每层 `s(z_mesh)` 的 `unitScale`，并用 `visibleRectAtZ(z).top−bottom` 求
+ *   `min/maxParticleSize` 的视口世界高度（不再读不存在的正交相机 `.fov`）。
  */
-bindParticleScene({
+const particleSceneBinding = {
   getScene: () => scene,
   getCamera: () => camera,
-  designFrameRectAtZ: (z) => designFrame.rectAtZ(z),
-  visibleRectAtZ: (z) => designFrame.visibleRectAtZ(z),
-});
+  designFrameRectAtZ: (z: number) => designFrame.rectAtZ(z),
+  visibleRectAtZ: (z: number) => designFrame.visibleRectAtZ(z),
+  getProjection: () => getProjection(),
+  getUnitScale: () => getUnitScale(),
+  getLayerCompensation: (z: number) => layerCompensation(z),
+  getCameraAnchor: () => getCameraAnchor(),
+  registerLayerAnchor: (listener: (camX: number, camY: number) => void) =>
+    registerLayerAnchor(listener),
+};
+bindParticleScene(particleSceneBinding);
 
 /**
  * 最近一次**光标位置更新**的时刻（ms）。
@@ -182,14 +324,15 @@ type FitResult = {
   h: number;
   /** 本帧视口比例（不再夹到任何区间） */
   aspect: number;
-  /** 该视口下应保持的垂直 FOV（度） */
+  /** 该视口下应保持的垂直 FOV（度）。正交下仅记录（= 基准深度的透视等价值），不进入相机 */
   fov: number;
   /** `tan(fov/2)`（与 `computeFitView` 同源，供 `visibleRectAtZ` 等使用） */
   tanHalfFov: number;
   /** 相机 y（垂直锚点补偿） */
   camY: number;
   /**
-   * 本帧**可见半高**（世界单位）= `|底层 z| × tan(fov/2)`。
+   * 本帧**可见半高**（世界单位）：透视 = `|底层 z| × tan(fov/2)`（每层随 z 变）；
+   * 正交 = 所有 z 共用的常数半高（基准深度 `|base.z| × tan(fov/2)` 的等价值）。
    *
    * ★ 给"设计画幅坐标 → 视口归一化"用（`touch.zones[].design` 与任何需要
    *   跨分辨率稳定的屏幕矩形）：`fitAspect: 'width'` 下可见**宽**恒定、可见**高**
@@ -230,6 +373,14 @@ type FitResult = {
   freeFrame: boolean;
   /** 自由取景生效的留边/填充策略（自适应模式恒 `'contain'`） */
   frameFill: FrameFillMode;
+  /** 生效的投影模型（`config.projection`，缺省 `'perspective'`） */
+  projection: ProjectionMode;
+  /**
+   * 世界单位 / 设计像素（基准深度 `s(base.z)`，即 `pxWorld`）。
+   * 透视下只是基准深度换算（其它 z 的 `s(z)` 已烘进 config 几何）；
+   * 正交下就是**所有深度层共用的常数 `s`**（也经投影桥 `getUnitScale()` 暴露）。
+   */
+  unitScale: number;
   /**
    * `contain` 留边时被遮住的一侧矩形（视口归一化，0~1）；无留边 / 自适应 / cover = null。
    * `initScene` 据此渲染不透明边条，避免把边条误判成「露黑」。
@@ -405,6 +556,18 @@ export type FitViewMetrics = {
   freeFrame: boolean;
   /** 生效的留边/填充策略（自适应模式恒 `'contain'`） */
   frameFill: FrameFillMode;
+  /** 生效的投影模型（`opts.projection`；缺省 `'perspective'`） */
+  projection: ProjectionMode;
+  /**
+   * 世界单位 / 设计像素（基准深度 `s(base.z)`，即 `pxWorld`）。
+   * 正交下是所有深度层共用的常数 `s`；透视下仅基准深度换算。
+   */
+  unitScale: number;
+  /**
+   * 基准层 z（`computeFitBase` 的 `base.z`，负值）。正交层补偿
+   * `k = |baseZ| / |z|` 的锚点；`computeLeak` 据此把每层世界矩形换算到基准平面。
+   */
+  baseZ: number;
 };
 
 /**
@@ -423,7 +586,7 @@ export type ViewOffsetRect = {
 /**
  * 自适应取景的垂直相机 y：优先画布中心 `0`，只在覆盖不足时做最小平移。
  *
- * 与 `detectLeak` 的逐层透视投影同解：对每个带宽高的层 i，投影底/顶边满足
+ * 与 `detectLeak` 的逐层投影同解：对每个带宽高的层 i，投影底/顶边满足
  *   底覆盖：`(b_i - camY)/(|z_i|·tanHalfFov) <= -1` ⇔ `camY >= b_i + |z_i|·tanHalfFov`
  *   顶覆盖：`(t_i - camY)/(|z_i|·tanHalfFov) >=  1` ⇔ `camY <= t_i - |z_i|·tanHalfFov`
  * 因此「至少一层盖住底」要求 `camY >= min_i(b_i + halfH_i)`，
@@ -431,6 +594,13 @@ export type ViewOffsetRect = {
  * - 区间包含 0 ⇒ `camY=0`（画布中心，游戏口径）；
  * - 区间不含 0 ⇒ 取最近边界（最小平移，不露黑）；
  * - 区间为空（覆盖高度 < 可见高，按宽超宽屏等）⇒ 取中点把两边缺口均分。
+ *
+ * ★ 正交投影（2026-12-27 修正）：渲染层用**锚点式**补偿
+ *   `p' = cam + (p - cam)·k`（见 `anchorCompensatePosition`），层相对相机的偏移被乘
+ *   `k`，等价于该层在透视下的屏幕投影；且正交 `tanHalfFov` 与透视同一套（正交
+ *   `halfH = baseDepth·tanHalfFov`）。所以覆盖判据对两种投影**同一公式**：
+ *   `halfH_i = |z_i|·tanHalfFov = orthoHalfH / k(z_i)`，无需正交专用分支，
+ *   正交与透视得到同一个 `camY`。
  */
 const camYForVerticalCoverage = (
   cov: FitBase['cov'],
@@ -492,6 +662,18 @@ const camYForVerticalCoverage = (
  * 返回的 `contentRect` 是 `displayRect` 在视口里的归一化矩形：`contain` 时在
  * `[0,1]²` 内（外侧留边），`cover` 时超出视口（被裁切）。`initScene` 用它对露黑
  * 检测做目标区域裁剪，并在 `contain` 留边处盖不透明边条。
+ *
+ * ★ 正交投影（`opts.projection === 'orthographic'`，2026-12-27；锚点修正）：
+ *   - 所有 z 共用**常数** `s = pxWorld = 2·|base.z|·tan(fovDesign/2)/designH`
+ *     （世界单位/设计像素；基准层映射与透视基准深度逐值一致，只消除近大远小）；
+ *   - 自适应：透视/正交共用同一套 `fov` / `tanHalfFov` / `halfH = baseDepth·tanHalfFov` /
+ *     `camX` / `camY`；正交层渲染用锚点补偿 `p' = cam + (p-cam)·k`（`k=|baseZ|/|z|`），
+ *     使任意层点的 NDC 与透视逐点相同（只去掉近大远小）；
+ *   - 自由取景：参考相机覆盖 `frameBounds`（`halfH = frameBounds.h/2 × s`），`viewOffset`
+ *     裁剪与透视同语义；相机轴上的锚点补偿让四类层同样与透视参考投影等价；
+ *   - `fov`/`tanHalfFov` 不进入正交相机投影（不产生视角/近大远小），但 `fovDesign`
+ *     仍是常数 `s` 的**标定来源**；`fov`/`tanHalfFov` 在指标里是基准深度的等价记录值；
+ *   - `camY` 覆盖检测与透视同一公式（`camYForVerticalCoverage(base.cov, tanHalfFov)`）。
  */
 export const computeFitView = (
   base: Pick<FitBase, 'z' | 'cov'> & Partial<Pick<FitBase, 'baseLayer'>>,
@@ -516,9 +698,13 @@ export const computeFitView = (
     frameBounds?: FrameRect;
     /** 自适应模式的相机 x / 设计画布中心 x（`config.cameraX`），缺省 0 */
     cameraX?: number;
+    /** 投影模型；缺省 `'perspective'`（逐位保持旧行为）；`'orthographic'` 见函数头注释 */
+    projection?: ProjectionMode;
   }
 ): FitViewMetrics => {
   const { fitAspect, fovDesign, tanHalfDesign, aspectD, vw, vh } = opts;
+  const projection: ProjectionMode =
+    opts.projection === 'orthographic' ? 'orthographic' : 'perspective';
   const a = vw / vh;
   const designH =
     typeof opts.designH === 'number' &&
@@ -569,15 +755,20 @@ export const computeFitView = (
   let viewOffset: ViewOffsetRect | null = null;
 
   if (!freeFrame) {
-    // ── 自适应：保留旧公式逐位不变 ──
-    // 水平锁定（`'width'`）：tan(fov/2) = tan(fov_d/2) · aspect_d / aspect_w
-    // 画幅高锁定（`'height'`）：tan(fov/2) 恒定 = tan(fov_d/2)
+    /**
+     * ── 自适应：透视 / 正交共用同一套取景相机（camX / camY / fov / halfH）──
+     * 水平锁定（`'width'`）：tan(fov/2) = tan(fov_d/2) · aspect_d / aspect_w
+     * 画幅高锁定（`'height'`）：tan(fov/2) 恒定 = tan(fov_d/2)
+     *
+     * ★ 正交（2026-12-27 锚点修正）：`halfH = baseDepth·tanHalfFov` 就是正交常数半高
+     *   （= 可见设计高/2 × s(base.z)），camY 覆盖与透视同一公式；正交相机与透视相机
+     *   位置/垂直平移完全相同，层用锚点补偿 `cam+(p-cam)k` 后逐点 NDC 与透视等价。
+     */
     fov =
       fitAspect === 'height'
         ? fovDesign
         : (2 * Math.atan((tanHalfDesign * aspectD) / a) * 180) / Math.PI;
     tanHalfFov = Math.tan((fov * Math.PI) / 360);
-    // 垂直锚点：画布中心（world y=0）优先；覆盖不足时最小平移（见 helper 注释）
     halfH = baseDepth * tanHalfFov;
     camY = camYForVerticalCoverage(base.cov, tanHalfFov);
     camX = designCenterX;
@@ -625,9 +816,16 @@ export const computeFitView = (
     const refCenterY = frameBounds.y + frameBounds.h / 2;
     camX = designCenterX + (refCenterX - designW / 2) * pxWorld;
     camY = designCamY + (designH / 2 - refCenterY) * pxWorld;
-    tanHalfFov = tanHalfDesign * (frameBounds.h / designH);
-    fov = (2 * Math.atan(tanHalfFov) * 180) / Math.PI;
-    halfH = baseDepth * tanHalfFov;
+    if (projection === 'orthographic') {
+      // 参考相机竖直覆盖 frameBounds.h 设计 px ⇒ 世界高 = frameBounds.h × s（常数）
+      halfH = (frameBounds.h * pxWorld) / 2;
+      tanHalfFov = baseDepth > 0 ? halfH / baseDepth : tanHalfDesign;
+      fov = (2 * Math.atan(tanHalfFov) * 180) / Math.PI;
+    } else {
+      tanHalfFov = tanHalfDesign * (frameBounds.h / designH);
+      fov = (2 * Math.atan(tanHalfFov) * 180) / Math.PI;
+      halfH = baseDepth * tanHalfFov;
+    }
     viewOffset = {
       fullWidth: frameBounds.w,
       fullHeight: frameBounds.h,
@@ -653,6 +851,9 @@ export const computeFitView = (
     contentRect: projectFrameRectToViewport(displayRect, viewRect),
     freeFrame,
     frameFill,
+    projection,
+    unitScale: pxWorld,
+    baseZ: base.z,
   };
 };
 
@@ -663,15 +864,26 @@ export const computeFitView = (
  *
  * ★ 自由取景：相机是固定的最大画幅参考相机，实际可见范围是参考投影上
  *   `viewOffset` 裁剪窗口在 z 平面的世界矩形（不是绕相机中心对称的视锥）。
+ *
+ * ★ 正交投影（`projection === 'orthographic'`）：z 不改变屏幕尺寸 ⇒ 任意 z 返回
+ *   **同一矩形**（用 `view.halfH` 这个常数半高，而不是 `|z|·tanHalfFov`）。渲染层
+ *   已按 `k=|baseZ|/|z|` 补偿到基准平面，所以这个常数矩形就是所有层共同的有效
+ *   世界坐标平面（粒子 `visibleRectAtZ` 取高 / 露黑 / 设计点投影都消费它）；
+ *   `camY` 由 `computeFitView` 按补偿后的有效覆盖计算。
  */
 export const computeVisibleRectAtZ = (
   view: Pick<
     FitViewMetrics,
     'camX' | 'camY' | 'tanHalfFov' | 'a' | 'viewOffset'
-  >,
+  > &
+    Partial<Pick<FitViewMetrics, 'projection' | 'halfH'>>,
   z: number
 ): DesignFrameRect => {
-  const halfH = Math.abs(z) * view.tanHalfFov;
+  const ortho =
+    view.projection === 'orthographic' &&
+    typeof view.halfH === 'number' &&
+    isFinite(view.halfH);
+  const halfH = ortho ? (view.halfH as number) : Math.abs(z) * view.tanHalfFov;
   const vo = view.viewOffset;
   if (
     vo &&
@@ -698,6 +910,184 @@ export const computeVisibleRectAtZ = (
     right: view.camX + halfW,
     bottom: view.camY - halfH,
     top: view.camY + halfH,
+  };
+};
+
+/**
+ * 原始设计画幅在深度 `z` 的世界矩形（`designFrame.rectAtZ` 的纯实现）。
+ *
+ * - 透视：半高 `|z|·tanHalfDesign`（每层随 z 透视放大/缩小）；
+ * - 正交：半高恒 = 基准深度设计半高 `baseDepth·tanHalfDesign`（z 不改变尺寸 ⇒ 任意 z 同矩形）。
+ */
+export const computeDesignFrameRectAtZ = (
+  projection: ProjectionMode,
+  z: number,
+  baseDepth: number,
+  tanHalfDesign: number,
+  aspectD: number,
+  camX: number
+): DesignFrameRect => {
+  const halfH =
+    projection === 'orthographic'
+      ? baseDepth * tanHalfDesign
+      : Math.abs(z) * tanHalfDesign;
+  const halfW = halfH * aspectD;
+  return {
+    left: camX - halfW,
+    right: camX + halfW,
+    bottom: -halfH,
+    top: halfH,
+  };
+};
+
+/**
+ * 正交相机的**参考视锥**（世界单位，相对相机中心；`viewOffset` 裁剪前）。
+ *
+ * 垂直半高 = `v.halfH`（所有 z 共用的常数 `s` 在参考窗口上的半高）；宽高比 =
+ * `viewOffset` 的 `fullWidth/fullHeight`（自由取景参考最大画幅），否则 = 视口比例 `a`。
+ * `applyCameraFit` 与 `_regress/145` 的 THREE 相机校验共用这一份，不重抄公式。
+ */
+export type OrthoFrustum = {
+  left: number;
+  right: number;
+  top: number;
+  bottom: number;
+  aspect: number;
+};
+
+export const orthoFrustumOf = (
+  v: Pick<FitViewMetrics, 'halfH' | 'a' | 'viewOffset'>
+): OrthoFrustum => {
+  const vo = v.viewOffset;
+  const aspect =
+    vo && vo.fullWidth > 1e-9 && vo.fullHeight > 1e-9
+      ? vo.fullWidth / vo.fullHeight
+      : v.a;
+  const halfW = v.halfH * aspect;
+  return {
+    left: -halfW,
+    right: halfW,
+    top: v.halfH,
+    bottom: -v.halfH,
+    aspect,
+  };
+};
+
+/**
+ * 逐边算露黑（纯函数版，`initScene.detectLeak` 与 `_regress/145` 共用），
+ * 返回 **CSS px**（0 = 该边铺满）。
+ *
+ * 屏幕归一化坐标（NDC）：右/上 = `+1`，左/下 = `−1`。某边露黑 ⇔ 覆盖并集没够到目标矩形：
+ * 左缺口 `= covL − targetL`、右缺口 `= targetR − covR`、下缺口 `= covB − targetB`、
+ * 上缺口 `= targetT − covT`。自适应 / cover 的目标是整屏 `[-1,1]²`；
+ * contain 留边的目标是 **contentRect**（`displayRect` 在屏幕上的实际展示区），
+ * 这样留边不会被误报成露黑，同时展示区内的真实覆盖不足仍会报出来。
+ *
+ * ★ 投影：透视下每层按自己的 `|z|·tanHalfFov` 缩放（`span = d * tanHalfFov`）；
+ *   正交下所有 z 共用 `view.halfH`（`span = view.halfH`）—— z 不再改变屏幕尺寸。
+ *
+ * ★★ 正交层补偿（2026-12-27 锚点修正）：渲染层把世界点映射为
+ *   `p' = cam + (p − cam)·k`（`k = |baseZ|/|z|`，见 `anchorCompensatePosition`），
+ *   尺寸 `×k`。所以解析式覆盖也必须用同一**锚点有效矩形**：
+ *   中心 `cam + (L.center − cam)·k`、宽高 `L.w/h·k`；其 NDC 与透视逐点等价
+ *   （`span = |z|·tanHalfFov = halfH/k`）。透视下 k ≡ 1 逐位不变。
+ */
+export const computeLeak = (
+  cov: FitBase['cov'],
+  view: Pick<
+    FitViewMetrics,
+    'tanHalfFov' | 'camY' | 'camX' | 'a' | 'viewOffset'
+  > &
+    Partial<Pick<FitViewMetrics, 'projection' | 'halfH' | 'baseZ'>>,
+  vw: number,
+  vh: number,
+  target: { l: number; r: number; b: number; t: number }
+): {
+  left: number;
+  right: number;
+  top: number;
+  bottom: number;
+  noCover: boolean;
+} => {
+  let covL = Infinity;
+  let covR = -Infinity;
+  let covB = Infinity;
+  let covT = -Infinity;
+  const tanHalfFov = view.tanHalfFov;
+  const ortho =
+    view.projection === 'orthographic' &&
+    typeof view.halfH === 'number' &&
+    isFinite(view.halfH) &&
+    view.halfH > 0;
+  const orthoBaseZ =
+    typeof view.baseZ === 'number' && isFinite(view.baseZ) ? view.baseZ : 0;
+  const vo = view.viewOffset;
+  const camAspect = vo ? vo.fullWidth / vo.fullHeight : view.a;
+  const cropL = vo ? -1 + (2 * vo.offsetX) / vo.fullWidth : -1;
+  const cropR = vo ? -1 + (2 * (vo.offsetX + vo.width)) / vo.fullWidth : 1;
+  const cropT = vo ? 1 - (2 * vo.offsetY) / vo.fullHeight : 1;
+  const cropB = vo ? 1 - (2 * (vo.offsetY + vo.height)) / vo.fullHeight : -1;
+  const cropW = cropR - cropL;
+  const cropH = cropT - cropB;
+  if (ortho || tanHalfFov > 0) {
+    for (let i = 0; i < cov.length; i++) {
+      const L = cov[i];
+      const d = Math.abs(L.z);
+      if (d <= 0) {
+        continue;
+      }
+      let lx = L.x;
+      let ly = L.y;
+      let lw = L.w;
+      let lh = L.h;
+      if (ortho) {
+        const k = orthoLayerCompensation(L.z, orthoBaseZ, 'orthographic');
+        if (k !== 1) {
+          const p = anchorCompensatePosition(L.x, L.y, view.camX, view.camY, k);
+          lx = p.x;
+          ly = p.y;
+          lw = L.w * k;
+          lh = L.h * k;
+        }
+      }
+      const span = ortho ? (view.halfH as number) : d * tanHalfFov;
+      const kx = 1 / (span * camAspect);
+      const ky = 1 / span;
+      let l = (lx - lw / 2 - view.camX) * kx;
+      let r = (lx + lw / 2 - view.camX) * kx;
+      let b = (ly - lh / 2 - view.camY) * ky;
+      let t = (ly + lh / 2 - view.camY) * ky;
+      if (vo && cropW > 1e-9 && cropH > 1e-9) {
+        // 参考相机 NDC → 离轴裁剪后的输出 NDC（crop 映射到 [-1,1]）
+        l = ((l - cropL) / cropW) * 2 - 1;
+        r = ((r - cropL) / cropW) * 2 - 1;
+        b = ((b - cropB) / cropH) * 2 - 1;
+        t = ((t - cropB) / cropH) * 2 - 1;
+      }
+      if (l < covL) {
+        covL = l;
+      }
+      if (r > covR) {
+        covR = r;
+      }
+      if (b < covB) {
+        covB = b;
+      }
+      if (t > covT) {
+        covT = t;
+      }
+    }
+  }
+  /** 归一化缺口 → 像素：一个归一化单位 = 半屏 */
+  const toPx = (gap: number, side: number) => (gap > 0 ? (gap * side) / 2 : 0);
+  return {
+    noCover: cov.length === 0,
+    // ★ 左边/下边的缺口是 `cov − target`（写反成 `target − cov` 会把"覆盖超出屏幕"
+    //   误判成"没铺到" —— 2026-10-10 踩过，dev config @1.20 因此假报"左 129px"）
+    left: isFinite(covL) ? toPx(covL - target.l, vw) : 0,
+    right: isFinite(covR) ? toPx(target.r - covR, vw) : 0,
+    bottom: isFinite(covB) ? toPx(covB - target.b, vh) : 0,
+    top: isFinite(covT) ? toPx(target.t - covT, vh) : 0,
   };
 };
 
@@ -739,23 +1129,55 @@ const resolveDpr = (raw: Configs['dpr']): number => {
 };
 
 /**
- * 把 `computeFitView` 的结果应用到 `PerspectiveCamera`。
+ * 把 `computeFitView` 的结果应用到相机（透视 / 正交）。
  *
- * - 自适应：相机位置/fov/aspect 照旧（清掉任何遗留离轴裁剪）；
- * - 自由取景：相机固定为最大画幅参考相机，`viewOffset` 用 `setViewOffset` 做离轴裁剪；
+ * - 透视 · 自适应：相机位置/fov/aspect 照旧（清掉任何遗留离轴裁剪）；
+ * - 透视 · 自由取景：相机固定为最大画幅参考相机，`viewOffset` 用 `setViewOffset` 做离轴裁剪；
  *   此时 `setViewOffset` 会把相机 `aspect` 设为参考图宽高比，最终投影宽高比由裁剪窗口
  *   `width/height`（= 当前视口比例）决定。
+ * - 正交（两种取景）：相机位置 `(camX, camY, 0)`，参考视锥 `orthoFrustumOf(v)`（垂直半高
+ *   = 常数 `v.halfH`，所有 z 共用）；自由取景同样用 `setViewOffset` 裁 `displayRect`
+ *   （OrthographicCamera 的 `view` 语义与透视一致，见 three r149 `updateProjectionMatrix`）。
+ *   正交相机不使用 `v.fov` 写相机参数（`fov` 仅记录在指标里；配置的 `fov` 已在
+ *   `computeFitView` 里作为常数 `s` 的标定来源参与计算）。
  */
-const applyCameraFit = (
-  cam: THREE.PerspectiveCamera,
-  v: Pick<FitViewMetrics, 'fov' | 'camX' | 'camY' | 'a' | 'viewOffset'>
+export const applyCameraFit = (
+  cam: THREE.PerspectiveCamera | THREE.OrthographicCamera,
+  v: Pick<
+    FitViewMetrics,
+    'fov' | 'camX' | 'camY' | 'a' | 'viewOffset' | 'halfH' | 'projection'
+  >
 ): void => {
   const vo = v.viewOffset;
   cam.position.x = v.camX;
   cam.position.y = v.camY;
-  cam.fov = v.fov;
+  if ((cam as THREE.OrthographicCamera).isOrthographicCamera === true) {
+    const ortho = cam as THREE.OrthographicCamera;
+    const frustum = orthoFrustumOf(v);
+    ortho.left = frustum.left;
+    ortho.right = frustum.right;
+    ortho.top = frustum.top;
+    ortho.bottom = frustum.bottom;
+    ortho.zoom = 1;
+    if (vo && vo.fullWidth > 1e-9 && vo.fullHeight > 1e-9) {
+      ortho.setViewOffset(
+        vo.fullWidth,
+        vo.fullHeight,
+        vo.offsetX,
+        vo.offsetY,
+        vo.width,
+        vo.height
+      );
+    } else {
+      ortho.clearViewOffset();
+    }
+    ortho.updateProjectionMatrix();
+    return;
+  }
+  const persp = cam as THREE.PerspectiveCamera;
+  persp.fov = v.fov;
   if (vo && vo.fullWidth > 1e-9 && vo.fullHeight > 1e-9) {
-    cam.setViewOffset(
+    persp.setViewOffset(
       vo.fullWidth,
       vo.fullHeight,
       vo.offsetX,
@@ -764,15 +1186,17 @@ const applyCameraFit = (
       vo.height
     );
   } else {
-    cam.aspect = v.a;
-    cam.clearViewOffset();
+    persp.aspect = v.a;
+    persp.clearViewOffset();
   }
-  cam.updateProjectionMatrix();
+  persp.updateProjectionMatrix();
 };
 
 export const initScene = (configs: Configs) => {
   const width = configs.width ?? 2048;
   const height = configs.height ?? 2048;
+  /** 重新装配场景时丢掉上一轮层的锚点监听（旧实例可能已 dispose/被替换） */
+  layerAnchorListeners.clear();
 
   //#region 全屏适配（水平锁定 + 垂直自由）
   const fit = (() => {
@@ -780,6 +1204,8 @@ export const initScene = (configs: Configs) => {
     const w0 = width;
     const h0 = height;
     const fovDesign = configs.fov ?? 75;
+    /** 投影模型（`config.projection`；缺省 `'perspective'` 逐位不变） */
+    const projection: ProjectionMode = resolveProjection(configs);
 
     /**
      * 底层锚定事实（`cov` 覆盖清单 / 最底层 texture 的 `z`）。
@@ -788,6 +1214,9 @@ export const initScene = (configs: Configs) => {
      * ⚠️ `spine` / `particle` / `video` 都不参与 z 选取（base 仍只从 texture 里挑）。
      */
     const base = computeFitBase(configs.meshes, height, fovDesign);
+    const baseDepth = Math.abs(base.z);
+    /** 正交基准层 z（各 animator 的 `layerCompensation(z)` 锚点；透视 ⇒ null） */
+    orthoBaseZ = projection === 'orthographic' ? base.z : null;
 
     /**
      * 对齐基准（见 `config.type.ts` 的 `fitAspect`）。
@@ -850,86 +1279,23 @@ export const initScene = (configs: Configs) => {
     const frameFillCfg: FrameFillMode =
       configs.frameFill === 'cover' ? 'cover' : 'contain';
 
-    /**
-     * 逐边算露黑，返回 **CSS px**（0 = 该边铺满）。
-     *
-     * 屏幕归一化坐标（NDC）：右/上 = `+1`，左/下 = `−1`。某边露黑 ⇔ 覆盖并集没够到目标矩形：
-     * 左缺口 `= covL − targetL`、右缺口 `= targetR − covR`、下缺口 `= covB − targetB`、
-     * 上缺口 `= targetT − covT`。自适应 / cover 的目标是整屏 `[-1,1]²`；
-     * contain 留边的目标是 **contentRect**（`displayRect` 在屏幕上的实际展示区），
-     * 这样留边不会被误报成露黑，同时展示区内的真实覆盖不足仍会报出来。
-     */
+    /** 逐边算露黑（纯实现见顶层 `computeLeak`；这里只绑定本场景的 `base.cov`） */
     const detectLeak = (
       vw: number,
       vh: number,
       view: Pick<
         FitViewMetrics,
-        'tanHalfFov' | 'camY' | 'camX' | 'a' | 'viewOffset'
+        | 'tanHalfFov'
+        | 'camY'
+        | 'camX'
+        | 'a'
+        | 'viewOffset'
+        | 'halfH'
+        | 'projection'
+        | 'baseZ'
       >,
       target: { l: number; r: number; b: number; t: number }
-    ) => {
-      let covL = Infinity;
-      let covR = -Infinity;
-      let covB = Infinity;
-      let covT = -Infinity;
-      const tanHalfFov = view.tanHalfFov;
-      const vo = view.viewOffset;
-      const camAspect = vo ? vo.fullWidth / vo.fullHeight : view.a;
-      const cropL = vo ? -1 + (2 * vo.offsetX) / vo.fullWidth : -1;
-      const cropR = vo ? -1 + (2 * (vo.offsetX + vo.width)) / vo.fullWidth : 1;
-      const cropT = vo ? 1 - (2 * vo.offsetY) / vo.fullHeight : 1;
-      const cropB = vo
-        ? 1 - (2 * (vo.offsetY + vo.height)) / vo.fullHeight
-        : -1;
-      const cropW = cropR - cropL;
-      const cropH = cropT - cropB;
-      if (tanHalfFov > 0) {
-        for (let i = 0; i < base.cov.length; i++) {
-          const L = base.cov[i];
-          const d = Math.abs(L.z);
-          if (d <= 0) {
-            continue;
-          }
-          const kx = 1 / (d * tanHalfFov * camAspect);
-          const ky = 1 / (d * tanHalfFov);
-          let l = (L.x - L.w / 2 - view.camX) * kx;
-          let r = (L.x + L.w / 2 - view.camX) * kx;
-          let b = (L.y - L.h / 2 - view.camY) * ky;
-          let t = (L.y + L.h / 2 - view.camY) * ky;
-          if (vo && cropW > 1e-9 && cropH > 1e-9) {
-            // 参考相机 NDC → 离轴裁剪后的输出 NDC（crop 映射到 [-1,1]）
-            l = ((l - cropL) / cropW) * 2 - 1;
-            r = ((r - cropL) / cropW) * 2 - 1;
-            b = ((b - cropB) / cropH) * 2 - 1;
-            t = ((t - cropB) / cropH) * 2 - 1;
-          }
-          if (l < covL) {
-            covL = l;
-          }
-          if (r > covR) {
-            covR = r;
-          }
-          if (b < covB) {
-            covB = b;
-          }
-          if (t > covT) {
-            covT = t;
-          }
-        }
-      }
-      /** 归一化缺口 → 像素：一个归一化单位 = 半屏 */
-      const toPx = (gap: number, side: number) =>
-        gap > 0 ? (gap * side) / 2 : 0;
-      return {
-        noCover: base.cov.length === 0,
-        // ★ 左边/下边的缺口是 `cov − target`（写反成 `target − cov` 会把"覆盖超出屏幕"
-        //   误判成"没铺到" —— 2026-10-10 踩过，dev config @1.20 因此假报"左 129px"）
-        left: isFinite(covL) ? toPx(covL - target.l, vw) : 0,
-        right: isFinite(covR) ? toPx(target.r - covR, vw) : 0,
-        bottom: isFinite(covB) ? toPx(covB - target.b, vh) : 0,
-        top: isFinite(covT) ? toPx(target.t - covT, vh) : 0,
-      };
-    };
+    ) => computeLeak(base.cov, view, vw, vh, target);
 
     /** 旧闸门字段已废弃 —— 留一条日志，免得有人改了 config 却怎么都不生效 */
     if (configs.minAspect !== undefined || configs.maxAspect !== undefined) {
@@ -968,6 +1334,7 @@ export const initScene = (configs: Configs) => {
         frameFill: frameFillCfg,
         frameRect: configs.frameRect ?? null,
         cameraX: designCamX,
+        projection,
       });
 
       /**
@@ -1026,6 +1393,8 @@ export const initScene = (configs: Configs) => {
         contentRect: view.contentRect,
         freeFrame: view.freeFrame,
         frameFill: view.frameFill,
+        projection: view.projection,
+        unitScale: view.unitScale,
         letterbox,
         leak,
         bad:
@@ -1118,6 +1487,14 @@ export const initScene = (configs: Configs) => {
       const baseNote = v.noTextureBase
         ? '\n底图锚定：没有任何可用的 texture 贴图层（video 层不参与底图锚定）⇒ 相机深度/垂直锚点已回退到设计深度（避免 y=Infinity / 整屏 NaN）。'
         : '';
+      /**
+       * 正交模式：fov 不产生视角效果，但仍是常数 `s` 的标定来源（改 fov 会经 s
+       * 改变映射），不能写成「改它不改变取景」；透视提示保持原文。
+       */
+      const fovHint =
+        v.projection === 'orthographic'
+          ? '② 正交模式：fov 不产生视角效果（无近大远小），仅作为配置坐标的标定来源；'
+          : '② 调小 config.json 的 fov（可见范围整体变小）；';
       el.textContent =
         '[露黑] 视口 ' +
         v.rw +
@@ -1131,7 +1508,7 @@ export const initScene = (configs: Configs) => {
         reason +
         baseNote +
         '\n怎么改：① 调窗口比例（露在左右就把窗口调窄、露在上下就调矮）；' +
-        '② 调小 config.json 的 fov（可见范围整体变小）；' +
+        fovHint +
         '③ 换对齐基准（按高 ⇄ 按宽，两者锁的方向相反）。' +
         '\n根治：给素材补一层更宽/更高的背景，或把它摆到能盖住的位置。' +
         '\n（判据是"真的露没露"，config 的 minAspect / maxAspect 已不再生效。）';
@@ -1160,17 +1537,20 @@ export const initScene = (configs: Configs) => {
      * （`tanHalfDesign`）、垂直中心固定在画布中心 world y=0（游戏 CanvasScaler
      * 按高匹配 1334×750 的口径），不随当前视口比例变化。
      * 与 `calc()` 使用同一组 `base` / `aspectD` / `camX`，避免第二份取景数学。
+     *
+     * ★ 正交投影：z 不改变屏幕尺寸 ⇒ 任意 z 返回同一矩形（半高 = 基准深度设计半高
+     *   `baseDepth·tanHalfDesign`），供粒子 `clipToDesignFrame` / `fadeBelowDesignFrame`
+     *   在世界坐标里拿到不随 z 变的画幅边界。
      */
-    const designFrameRectAtZ = (z: number): DesignFrameRect => {
-      const halfH = Math.abs(z) * tanHalfDesign;
-      const halfW = halfH * aspectD;
-      return {
-        left: designCamX - halfW,
-        right: designCamX + halfW,
-        bottom: -halfH,
-        top: halfH,
-      };
-    };
+    const designFrameRectAtZ = (z: number): DesignFrameRect =>
+      computeDesignFrameRectAtZ(
+        projection,
+        z,
+        baseDepth,
+        tanHalfDesign,
+        aspectD,
+        designCamX
+      );
 
     /**
      * 当前相机在实际 z 平面的可见范围（与原始设计画幅区分；`calc()` 是唯一真相）。
@@ -1188,13 +1568,30 @@ export const initScene = (configs: Configs) => {
   const fit0 = fit.calc();
   //#endregion
 
+  // 投影桥状态（粒子运行时 #5 读取；与本场景同一份 `fit0` 结果）
+  projectionMode = fit0.projection;
+  orthoUnitScale = fit0.projection === 'orthographic' ? fit0.unitScale : null;
+
   //#region BASIC SETUP
   // Create an empty scene
   scene = new THREE.Scene();
 
-  // Create a basic perspective camera
   // ★ FOV / aspect / 相机偏移全部由上面的适配模块给出，缺省值保持模板原行为。
-  camera = new THREE.PerspectiveCamera(fit0.fov, fit0.a, 1, 5000);
+  // 正交模式：`THREE.OrthographicCamera` + 常数 s（参考视锥 = `orthoFrustumOf(fit0)`），
+  // 近远裁剪面与透视相同（1, 5000），z 只决定绘制顺序 / 深度测试。
+  if (fit0.projection === 'orthographic') {
+    const frustum = orthoFrustumOf(fit0);
+    camera = new THREE.OrthographicCamera(
+      frustum.left,
+      frustum.right,
+      frustum.top,
+      frustum.bottom,
+      1,
+      5000
+    );
+  } else {
+    camera = new THREE.PerspectiveCamera(fit0.fov, fit0.a, 1, 5000);
+  }
   applyCameraFit(camera, fit0);
   camera.position.z = 0;
   // Create a renderer with Antialiasing
@@ -1355,6 +1752,8 @@ export const initScene = (configs: Configs) => {
     }
     pendingFit = null;
     applyCameraFit(cam, v);
+    // 正交层锚点 y 随 camY（垂直覆盖最小平移）变化：相机更新后统一重算层位置
+    syncLayerAnchors();
     // dpr 一并刷新：`"auto"` 下屏幕 DPI 变化（如跨屏）时，setSize 会沿用旧倍率
     ren.setPixelRatio(v.dpr);
     ren.setSize(v.w, v.h);

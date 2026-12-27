@@ -48,6 +48,26 @@ export class VideoAnimator {
       map: videoTexture,
       side: THREE.FrontSide,
     });
+    /**
+     * 正交下把本层（世界坐标/尺寸按 `s(z)` 烘焙）补偿到基准平面：
+     * 尺寸 ×k；位置绕相机轴 `p' = cam + (p-cam)*k`（camY 随 resize 变化，
+     * 注册锚点监听重算）；z 不变；透视 `k=1` 逐位不变。
+     */
+    const layerZ = meshConfig?.position?.z ?? -1000;
+    const layerK = Scene.layerCompensation(layerZ);
+    const cfgX = meshConfig?.position?.x ?? 0;
+    const cfgY = meshConfig?.position?.y ?? 0;
+    const anchor = Scene.getCameraAnchor();
+    const initialPos =
+      layerK === 1
+        ? { x: cfgX, y: cfgY }
+        : Scene.anchorCompensatePosition(
+            cfgX,
+            cfgY,
+            anchor.x,
+            anchor.y,
+            layerK
+          );
     const geometry = new THREE.PlaneGeometry(
       videoElement.width,
       videoElement.height
@@ -57,12 +77,24 @@ export class VideoAnimator {
       meshConfig.scale ?? 1,
       meshConfig.scale ?? 1
     );
+    if (layerK !== 1) {
+      geometry.scale(layerK, layerK, 1);
+    }
     const videoScreenMesh = new THREE.Mesh(geometry, videoMaterial);
-    videoScreenMesh.position.set(
-      meshConfig?.position?.x ?? 0,
-      meshConfig?.position?.y ?? 0,
-      meshConfig?.position?.z ?? -1000
-    );
+    videoScreenMesh.position.set(initialPos.x, initialPos.y, layerZ);
+    if (layerK !== 1) {
+      Scene.registerLayerAnchor((camX, camY) => {
+        const p = Scene.anchorCompensatePosition(
+          cfgX,
+          cfgY,
+          camX,
+          camY,
+          layerK
+        );
+        videoScreenMesh.position.x = p.x;
+        videoScreenMesh.position.y = p.y;
+      });
+    }
     Scene.scene?.add(videoScreenMesh);
   }
 
