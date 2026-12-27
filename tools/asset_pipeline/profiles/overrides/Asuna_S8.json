@@ -1,5 +1,5 @@
 {
-  "_note_flags": "materialTint off: the deployed golden folded 2 x _TintColor into startColor by hand (1.358491 = 2 x 0.6792456); applying the decoded tint again would double it.",
+  "_note_flags": "materialTint off: the deployed golden folded 2 x _TintColor into startColor by hand (1.358491 = 2 x 0.6792456); applying the decoded tint again would double it. emitIsCharacter on (2026-12-27): the S8 background carries two MainUI_Cloud spine skeletons; without an explicit isCharacter the engine falls back to animation count, judges the clouds as characters too and lets the last one take over touch/standby, so no event can play.",
   "materialTint": false,
   "respectColorModuleEnabled": false,
   "skin": "Asuna_S8",
@@ -13,7 +13,7 @@
   },
   "particleSchema": "extended",
   "particleRendererStyle": "alignment_only",
-  "emitIsCharacter": false,
+  "emitIsCharacter": true,
   "emitTextureScaleX": false,
   "calibration": {
     "includeLimitLayers": false,
