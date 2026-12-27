@@ -942,6 +942,14 @@ def _project_scene_into(
                 "width": int(round(float(scene_canvas.get("width", cfg.get("width", 1700)) or 1700))),
                 "height": int(round(float(scene_canvas.get("height", cfg.get("height", 750)) or 750))),
             },
+            "world_units_per_prefab_unit": None,
+            "design_px_per_world_unit": None,
+            "unit_scale": {
+                "source": "legacy_default",
+                "baseline_available": False,
+                "design_px_per_world_unit": 30.0,
+                "legacy_design_px_per_world_unit": 30.0,
+            },
         }
         warnings.append(
             "scene has no gameFraming metadata (extracted before CanvasScaler parsing); "

@@ -588,29 +588,16 @@ def _scene_canvas(
     return out
 
 
-def _game_framing_metadata(
-    scaler: Any,
+def _scaler_fit_fields(
+    scaler: dict[str, Any],
     width: float,
     height: float,
     warnings: list[str],
+    *,
+    label: str = "prefab CanvasScaler",
 ) -> dict[str, Any]:
-    """Record the prefab CanvasScaler as the game's framing baseline.
-
-    Desktop generation deliberately defaults to adaptive width framing; this
-    metadata preserves the game-authored reference (height/width/mixed) for
-    verification and for game-faithful / mobile 20:9 manual profiles.
-    """
+    """Map a parsed CanvasScaler to the pre-existing framing metadata fields."""
     design_canvas = {"width": int(round(width)), "height": int(round(height))}
-    if not isinstance(scaler, dict):
-        return {
-            "available": False,
-            "source": "prefab_canvas_scaler_unavailable",
-            "reason": "prefab walk found no CanvasScaler component",
-            "fit_aspect": None,
-            "match_width_or_height": None,
-            "reference_resolution": None,
-            "design_canvas": design_canvas,
-        }
     mode = scaler.get("ui_scale_mode")
     screen_mode = scaler.get("screen_match_mode")
     match = scaler.get("match_width_or_height")
@@ -642,12 +629,10 @@ def _game_framing_metadata(
         and not matches_design
     ):
         warnings.append(
-            f"prefab CanvasScaler reference resolution {rw}x{rh} differs from "
+            f"{label} reference resolution {rw}x{rh} differs from "
             f"design canvas {int(round(width))}x{int(round(height))}"
         )
     return {
-        "available": True,
-        "source": "prefab_canvas_scaler",
         "node_path": scaler.get("node_path"),
         "ui_scale_mode": mode,
         "screen_match_mode": screen_mode,
@@ -661,6 +646,135 @@ def _game_framing_metadata(
     }
 
 
+def _unit_scale_block(
+    baseline: Any,
+    *,
+    source: str,
+    design_px_per_world_unit: float,
+    profile_override: bool = False,
+    override_value: float | None = None,
+    local_scale_ui_px_hint: float = 5.0,
+) -> dict[str, Any]:
+    """Provenance block telling derived / profile-override / legacy apart."""
+    base = baseline if isinstance(baseline, dict) else {}
+    base_unit = base.get("unit_scale") if isinstance(base.get("unit_scale"), dict) else {}
+    derived = base_unit.get("design_px_per_world_unit")
+    if not isinstance(derived, (int, float)) and isinstance(base.get("design_px_per_world_unit"), (int, float)):
+        derived = base.get("design_px_per_world_unit")
+    world_units = base_unit.get("world_units_per_prefab_unit")
+    if not isinstance(world_units, (int, float)) and isinstance(base.get("world_units_per_prefab_unit"), (int, float)):
+        world_units = base.get("world_units_per_prefab_unit")
+    baseline_source = base_unit.get("source") or (
+        "derived_from_scene_camera" if isinstance(derived, (int, float)) else "legacy_default"
+    )
+    return {
+        "source": source,
+        "baseline_source": baseline_source,
+        "baseline_available": bool(base.get("available")),
+        "formula": base_unit.get("formula")
+        or "2*orthographic_size/reference_resolution.y",
+        "world_units_per_prefab_unit": world_units,
+        "derived_design_px_per_world_unit": derived,
+        "design_px_per_world_unit": float(design_px_per_world_unit),
+        "legacy_design_px_per_world_unit": float(
+            base_unit.get("legacy_design_px_per_world_unit", 30.0)
+        ),
+        "profile_override": bool(profile_override),
+        "profile_override_value": override_value,
+        "local_scale_ui_px_hint": float(local_scale_ui_px_hint),
+        "self_check": base_unit.get("self_check"),
+    }
+
+
+def _game_framing_metadata(
+    scaler: Any,
+    width: float,
+    height: float,
+    warnings: list[str],
+    *,
+    baseline: Any = None,
+    unit_scale: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Record the game's framing baseline (mainui CanvasScaler + scene camera).
+
+    Priority: the real game baseline read from ``03_prefabs/ui.ab`` +
+    ``01_scenes/maincity.ab`` (``baseline["available"]``) wins over the legacy
+    skin-prefab CanvasScaler.  Without a baseline (old ``scene.json`` / offline
+    CI / missing bundles) the pre-existing behaviour is preserved verbatim:
+    ``available=False`` and the legacy 30.0 design-px-per-world-unit default.
+    All legacy keys keep their names and meanings; the new keys (canvas,
+    scene_camera, world_canvas, worldUnitsPerPrefabUnit, unit_scale, …) are
+    purely additive.
+    """
+    design_canvas = {"width": int(round(width)), "height": int(round(height))}
+    base = baseline if isinstance(baseline, dict) else {}
+    baseline_available = bool(base.get("available"))
+    game_scaler = base.get("canvas_scaler") if isinstance(base.get("canvas_scaler"), dict) else None
+    if baseline_available and game_scaler is not None:
+        fields = _scaler_fit_fields(
+            game_scaler, width, height, warnings, label="game CanvasScaler"
+        )
+        out: dict[str, Any] = {
+            "available": True,
+            "source": "game_mainui_prefab",
+            **fields,
+        }
+    elif isinstance(scaler, dict):
+        fields = _scaler_fit_fields(
+            scaler, width, height, warnings, label="prefab CanvasScaler"
+        )
+        out = {
+            "available": True,
+            "source": "prefab_canvas_scaler",
+            **fields,
+        }
+    else:
+        reason = "prefab walk found no CanvasScaler component"
+        if isinstance(base.get("reason"), str) and base["reason"]:
+            reason = f"{reason}; game framing: {base['reason']}"
+        out = {
+            "available": False,
+            "source": "prefab_canvas_scaler_unavailable",
+            "reason": reason,
+            "fit_aspect": None,
+            "match_width_or_height": None,
+            "reference_resolution": None,
+            "design_canvas": design_canvas,
+        }
+
+    derived = base.get("design_px_per_world_unit")
+    if unit_scale is None:
+        if baseline_available and isinstance(derived, (int, float)) and float(derived) > 0:
+            unit_scale = _unit_scale_block(
+                base,
+                source="derived_from_scene_camera",
+                design_px_per_world_unit=float(derived),
+            )
+        else:
+            unit_scale = _unit_scale_block(
+                base,
+                source="legacy_default",
+                design_px_per_world_unit=30.0,
+            )
+    out.update(
+        {
+            "canvas": base.get("canvas"),
+            "scene_camera": base.get("scene_camera"),
+            "world_canvas": base.get("world_canvas"),
+            "spine_root": base.get("spine_root"),
+            "point_root": base.get("point_root"),
+            "serialized_files": list(base.get("serialized_files") or []),
+            "world_units_per_prefab_unit": base.get("world_units_per_prefab_unit"),
+            "worldUnitsPerPrefabUnit": base.get("world_units_per_prefab_unit"),
+            "design_px_per_world_unit": base.get("design_px_per_world_unit"),
+            "designPxPerWorldUnit": base.get("design_px_per_world_unit"),
+            "sources": base.get("sources"),
+            "unit_scale": unit_scale,
+        }
+    )
+    return out
+
+
 def build_scene_model(
     store: BundleStore,
     raw_prefab: dict[str, Any],
@@ -670,6 +784,7 @@ def build_scene_model(
     profile: dict[str, Any],
     *,
     base_dir: Path,
+    game_framing_baseline: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     default_canvas = DEFAULT_PROFILE["canvas"]
     default_calib = DEFAULT_PROFILE["calibration"]
@@ -689,6 +804,13 @@ def build_scene_model(
         origin_x, origin_y = camera_x, 0.0
     z_layout = calib.get("zLayout") or {}
     warnings: list[str] = list(raw_prefab.get("warnings") or [])
+    game_baseline = (
+        game_framing_baseline if isinstance(game_framing_baseline, dict) else None
+    )
+    if game_baseline:
+        for gw in game_baseline.get("warnings") or []:
+            if isinstance(gw, str) and gw not in warnings:
+                warnings.append(gw)
     unsupported: list[dict[str, Any]] = []
     include_sprites = set(calib.get("includeSprites") or [])
     exclude_sprites = set(calib.get("excludeSprites") or [])
@@ -725,17 +847,60 @@ def build_scene_model(
     shape_box_fields_all = bool(
         profile.get("shapeBoxFieldsAll", calib.get("shapeBoxFieldsAll", False))
     )
-    ui_canvas_inverse_scale = float(
-        profile.get(
-            "uiCanvasInverseScale",
-            calib.get("uiCanvasInverseScale", 30.0),
+    # Design px per Unity world unit for Local particle scaling and
+    # gravityUnitScale.  Precedence: explicit profile/calibration override >
+    # game framing derivation (mainui CanvasScaler + MainCity orthographic
+    # camera: 750px / 75 world units = 10) > legacy 30.0 default.  The legacy
+    # default keeps old scene.json / offline CI byte-identical.
+    explicit_unit_raw: float | None = None
+    for holder in (profile, calib):
+        if isinstance(holder, dict) and holder.get("uiCanvasInverseScale") is not None:
+            try:
+                explicit_unit_raw = float(holder["uiCanvasInverseScale"])
+            except (TypeError, ValueError):
+                explicit_unit_raw = None
+            if explicit_unit_raw is not None:
+                break
+    derived_design_px: float | None = None
+    if game_baseline and game_baseline.get("available"):
+        cand = game_baseline.get("design_px_per_world_unit")
+        if not isinstance(cand, (int, float)):
+            bu = game_baseline.get("unit_scale")
+            if isinstance(bu, dict):
+                cand = bu.get("design_px_per_world_unit")
+        if isinstance(cand, (int, float)) and math.isfinite(float(cand)) and float(cand) > 0:
+            derived_design_px = float(cand)
+    if explicit_unit_raw is not None:
+        ui_canvas_inverse_scale = explicit_unit_raw
+        unit_scale_source = "profile_override"
+    elif derived_design_px is not None:
+        ui_canvas_inverse_scale = derived_design_px
+        unit_scale_source = "derived_from_scene_camera"
+    else:
+        ui_canvas_inverse_scale = 30.0
+        unit_scale_source = "legacy_default"
+    if (
+        unit_scale_source == "profile_override"
+        and derived_design_px is not None
+        and abs(ui_canvas_inverse_scale - derived_design_px) > 1e-6
+    ):
+        warnings.append(
+            f"profile override uiCanvasInverseScale={ui_canvas_inverse_scale:g} "
+            f"overrides game-derived design_px_per_world_unit={derived_design_px:g}"
         )
-    )
     local_scale_ui_px_hint = float(
         profile.get(
             "localScaleUiPxHint",
             calib.get("localScaleUiPxHint", 5.0),
         )
+    )
+    unit_scale_effective = _unit_scale_block(
+        game_baseline,
+        source=unit_scale_source,
+        design_px_per_world_unit=ui_canvas_inverse_scale,
+        profile_override=explicit_unit_raw is not None,
+        override_value=explicit_unit_raw,
+        local_scale_ui_px_hint=local_scale_ui_px_hint,
     )
     normalize_action_root_scale = bool(
         profile.get(
@@ -1411,6 +1576,10 @@ def build_scene_model(
         meta["z"] = z
         meta["ui_x"] = float(raw_pt.get("ui_x", 0.0))
         meta["ui_y"] = float(raw_pt.get("ui_y", 0.0))
+        # Provenance (scene.json only; stripped before config.json): tells a
+        # derived 10 from a profile override / legacy 30 default.
+        meta["design_px_per_world_unit"] = ui_canvas_inverse_scale
+        meta["scale_source"] = unit_scale_source
         return {"model": model, "meta": meta}
 
     particle_models: list[dict[str, Any]] = []
@@ -1697,7 +1866,12 @@ def build_scene_model(
         "extra_textures": extra_textures,
         "cv_point": raw_prefab.get("cv_point"),
         "gameFraming": _game_framing_metadata(
-            raw_prefab.get("canvas_scaler"), width, height, warnings
+            raw_prefab.get("canvas_scaler"),
+            width,
+            height,
+            warnings,
+            baseline=game_baseline,
+            unit_scale=unit_scale_effective,
         ),
         "hit_areas": raw_prefab.get("hit_areas") or [],
         "events": events_doc,

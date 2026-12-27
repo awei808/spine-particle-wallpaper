@@ -87,6 +87,7 @@ from tools.asset_pipeline.frame_thumb import (
     write_frame_thumbnail_config,
 )
 from spine_particle_decoder.bundle_store import BundleStore
+from spine_particle_decoder.game_framing import read_game_baseline
 from spine_particle_decoder.prefab_walk import walk_prefab_scene
 from tools.asset_pipeline.extracted import (
     ASSETS_DIRNAME,
@@ -824,6 +825,48 @@ def _select_prefab_paths(
     return bg_asset, ent_asset
 
 
+_GAME_FRAMING_ARG_MAP = {
+    "ui_bundle": "game_ui_bundle",
+    "ui_prefab": "game_ui_prefab",
+    "scene_bundle": "game_scene_bundle",
+    "scene_camera": "game_scene_camera",
+    "world_canvas": "game_world_canvas",
+}
+
+
+def _game_framing_overrides(args: argparse.Namespace) -> dict[str, str]:
+    """Optional source overrides from CLI flags (relative paths / names)."""
+    out: dict[str, str] = {}
+    for key, attr in _GAME_FRAMING_ARG_MAP.items():
+        value = getattr(args, attr, None)
+        if isinstance(value, str) and value.strip():
+            out[key] = value.strip()
+    return out
+
+
+def _add_game_framing_args(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--game-ui-bundle",
+        help="覆盖游戏 UI 资源包（默认 03_prefabs/ui.ab，相对资源根）",
+    )
+    parser.add_argument(
+        "--game-ui-prefab",
+        help="覆盖 mainui prefab 路径（默认 assets/03_prefabs/ui/mainui.prefab）",
+    )
+    parser.add_argument(
+        "--game-scene-bundle",
+        help="覆盖场景资源包（默认 01_scenes/maincity.ab，相对资源根）",
+    )
+    parser.add_argument(
+        "--game-scene-camera",
+        help="覆盖场景相机名称（默认 Main Camera）",
+    )
+    parser.add_argument(
+        "--game-world-canvas",
+        help="覆盖场景 WorldSpace Canvas 名称（默认 Weather）",
+    )
+
+
 def _make_store(root: Path, max_envs: int = 8) -> BundleStore:
     cache_path = DEFAULT_WORK_DIR / "asset-cache" / "cab_map.json"
     return BundleStore(root, max_envs=max_envs, cache_path=cache_path)
@@ -906,6 +949,21 @@ def cmd_extract(args: argparse.Namespace) -> int:
             spine_scale_name=str(calib.get("spineScaleName") or "Spine_Scale"),
             cv_point_name=str(calib.get("cvPointName") or "Cv_Point"),
         )
+        # Game framing baseline: mainui.prefab CanvasScaler (ui.ab) + MainCity
+        # scene camera/Canvas (maincity.ab).  Missing sources fall back to the
+        # legacy skin-prefab path + 30.0 unit default (never fatal).
+        try:
+            game_baseline = read_game_baseline(
+                store,
+                profile=profile,
+                overrides=_game_framing_overrides(args),
+                cache_path=DEFAULT_WORK_DIR / "asset-cache" / "game_framing.json",
+            )
+        except Exception as exc:
+            game_baseline = None
+            raw_scene.setdefault("warnings", []).append(
+                f"game framing baseline read failed: {type(exc).__name__}: {exc}"
+            )
         scene = build_scene_model(
             store,
             raw_scene,
@@ -914,6 +972,7 @@ def cmd_extract(args: argparse.Namespace) -> int:
             repo,
             profile,
             base_dir=REPO_ROOT,
+            game_framing_baseline=game_baseline,
         )
         if prefab_warnings:
             scene.setdefault("warnings", []).extend(prefab_warnings)
@@ -1546,6 +1605,10 @@ def _unpack_target(
     ]
     if getattr(args, "override", None):
         cmd += ["--override", str(args.override)]
+    for _key, attr in _GAME_FRAMING_ARG_MAP.items():
+        value = getattr(args, attr, None)
+        if isinstance(value, str) and value.strip():
+            cmd += ["--" + attr.replace("_", "-"), value.strip()]
     ff = _ffmpeg_exe(args)
     if ff:
         cmd += ["--ffmpeg", ff]
@@ -2363,6 +2426,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--override", help="per-skin override JSON（默认 profiles/overrides/<slug>.json）")
     p.add_argument("--profiles-dir", help="profiles 目录（默认 tools/asset_pipeline/profiles）")
     _add_generated_profiles_arg(p)
+    _add_game_framing_args(p)
     p.add_argument("--json", action="store_true", help="输出 JSON")
     p.set_defaults(handler=cmd_extract)
 
@@ -2413,6 +2477,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--override", help="per-skin override JSON")
     p.add_argument("--profiles-dir", help="profiles 目录")
     _add_generated_profiles_arg(p)
+    _add_game_framing_args(p)
     p.add_argument("--skip-audio", action="store_true", help="不解包 voice/bgm（之后需要音频时需重新 unpack）")
     p.add_argument("--festival-dir", help=f"节日语音缓存目录（默认 {DEFAULT_FESTIVAL_DIR}）")
     p.add_argument("--no-festival", action="store_true", help="不解包/不准备节日特殊语音")
@@ -2446,6 +2511,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--override", help="per-skin override JSON")
     p.add_argument("--profiles-dir", help="profiles 目录")
     _add_generated_profiles_arg(p)
+    _add_game_framing_args(p)
     p.add_argument("--shell-from", help="可选：引擎壳目录")
     p.add_argument("--skip-audio", action="store_true", help="跳过 voice/bgm 提取")
     p.add_argument("--festival-dir", help=f"节日语音缓存目录（默认 {DEFAULT_FESTIVAL_DIR}）")
