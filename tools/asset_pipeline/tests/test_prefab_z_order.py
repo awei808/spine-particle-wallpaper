@@ -1,0 +1,472 @@
+"""Offline tests for prefab-z ordering inside draw_schedule (synthetic fixtures).
+
+Covers the 2026-12-28 z-order fix:
+  * same-order entity nodes use real prefab z (smaller z = closer/front)
+  * HarmoniousMask clouds (z=-10) land in front of the character
+  * missing z falls back to legacy DFS ordering
+  * manual spineOrder / fixedZ stay authoritative
+  * cross-order ordering still follows SortedComponentOrder``order``
+"""
+
+from __future__ import annotations
+
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from tools.asset_pipeline.adapters.scene_model import (
+    _prefab_order_z_by_path,
+    _slot_prefab_z,
+    _sort_draw_schedule_slots,
+    build_scene_model,
+)
+
+_ENTITY_PREFIX = "Point_Root/SoulSpineCell/SpineRoot/"
+
+
+class _Repo:
+    def lookup_one(self, prefix: str, key):
+        if prefix == "CfgCVTable":
+            return {"Id": key, "Text": f"line-{key}", "SoundID": 100, "TextTime": 5}
+        if prefix == "CfgSoundTable":
+            return {"Id": key, "FileName": "CV/Test/voice.ogg", "Loop": True}
+        return None
+
+    def get_single(self, name: str):
+        return {}
+
+
+class _SceneBuilder:
+    def __init__(self):
+        self.spine_names: dict[int, str] = {}
+
+    def spine(
+        self,
+        name: str,
+        *,
+        pid: int,
+        order: int = 3,
+        dfs: int,
+        ui_wz: float | None = None,
+        path: str | None = None,
+        from_entity: bool = True,
+    ) -> dict:
+        self.spine_names[pid] = name
+        node = name.split("/")[-1]
+        record = {
+            "node_name": node,
+            "path": path
+            if path is not None
+            else f"{_ENTITY_PREFIX}SoulDress_X/{name}",
+            "order": order,
+            "dfs": dfs,
+            "ui_x": 0.0,
+            "ui_y": 0.0,
+            "wsx": 0.86,
+            "wsy": 0.86,
+            "from_entity": from_entity,
+            "sda": {"bundle": "b.ab", "pid": pid},
+            "starting_animation": "idle",
+        }
+        if ui_wz is not None:
+            record["ui_wz"] = ui_wz
+        return record
+
+    def image(
+        self,
+        seq: int,
+        sprite: str,
+        *,
+        order: int = 3,
+        dfs: int,
+        ui_wz: float | None = None,
+        node_name: str | None = None,
+        path: str | None = None,
+        from_entity: bool = True,
+    ) -> dict:
+        node = node_name or f"Image_{seq}"
+        record = {
+            "node_name": node,
+            "path": path if path is not None else f"{_ENTITY_PREFIX}SoulDress_X/{node}",
+            "order": order,
+            "dfs": dfs,
+            "image_seq": seq,
+            "active": True,
+            "component": "SpriteRenderer" if from_entity else "Image",
+            "ui_x": 0.0,
+            "ui_y": 0.0,
+            "ui_w": 100.0,
+            "ui_h": 50.0,
+            "wscale": (1.0, 1.0),
+            "color": [1, 1, 1, 1],
+            "zdeg": 0.0,
+            "image_type": 0,
+            "border": [0, 0, 0, 0],
+            "sprite": {"name": sprite, "bundle": "b.ab", "pid": seq},
+        }
+        if from_entity:
+            record["from_entity"] = True
+        if ui_wz is not None:
+            record["ui_wz"] = ui_wz
+        return record
+
+    def particle(
+        self,
+        node: str,
+        *,
+        order: int = 3,
+        dfs: int,
+        ui_wz: float | None = None,
+        path: str | None = None,
+        from_entity: bool = True,
+    ) -> dict:
+        record = {
+            "node_name": node,
+            "path": path if path is not None else f"{_ENTITY_PREFIX}SoulDress_X/{node}",
+            "order": order,
+            "dfs": dfs,
+            "ui_x": 0.0,
+            "ui_y": 0.0,
+        }
+        if from_entity:
+            record["from_entity"] = True
+        if ui_wz is not None:
+            record["ui_wz"] = ui_wz
+        return record
+
+    def build(
+        self,
+        *,
+        images: list[dict] | None = None,
+        spines: list[dict] | None = None,
+        particles: list[dict] | None = None,
+        order_nodes: list[dict] | None = None,
+        point_root: dict | None = None,
+        spine_scale_local: list[float] | None = None,
+        calibration: dict | None = None,
+        selected: dict | None = None,
+        store=None,
+    ) -> dict:
+        raw = {
+            "images": images or [],
+            "spines": spines or [],
+            "particles": particles or [],
+            "animations": [],
+            "warnings": [],
+            "order_nodes": order_nodes or [],
+        }
+        if point_root is not None:
+            raw["point_root"] = point_root
+        if spine_scale_local is not None:
+            raw["spine_scale_local"] = spine_scale_local
+        profile = {
+            "canvas": {"width": 1700, "height": 750, "fov": 29.990158, "cameraX": 0.0},
+            "calibration": calibration or {},
+            "template": {},
+        }
+        selected_doc = {
+            "skin_key": "T",
+            "slug": "T",
+            "runtime": "spine",
+            "control_id": None,
+            "prefabs": [],
+        }
+        if selected:
+            selected_doc.update(selected)
+
+        def fake_describe(_store, _bundle, pid, _cands):
+            name = self.spine_names.get(int(pid), f"spine_{pid}")
+            return {
+                "scale": 0.01,
+                "skeleton": {"name": name.split("/")[-1] + ".skel"},
+                "atlas": {"name": name.split("/")[-1] + ".atlas"},
+            }
+
+        def fake_particle(_store, raw_pt, *_args, **_kwargs):
+            return {
+                "model": {
+                    "type": "particle",
+                    "name": raw_pt["node_name"],
+                    "renderer": {"alignment": 2},
+                    "localScale": 1.0,
+                },
+                "meta": {},
+            }
+
+        with mock.patch(
+            "tools.asset_pipeline.adapters.scene_model.describe_sda",
+            side_effect=fake_describe,
+        ), mock.patch(
+            "tools.asset_pipeline.adapters.scene_model.read_skel_bytes",
+            return_value=b"",
+        ), mock.patch(
+            "tools.asset_pipeline.adapters.scene_model.animation_exists",
+            return_value=True,
+        ), mock.patch(
+            "tools.asset_pipeline.adapters.scene_model.pick_animation",
+            return_value="idle",
+        ), mock.patch(
+            "tools.asset_pipeline.adapters.scene_model.build_particle_model",
+            side_effect=fake_particle,
+        ):
+            return build_scene_model(
+                store=store,  # type: ignore[arg-type]
+                raw_prefab=raw,
+                selected=selected_doc,
+                catalog={},
+                repo=_Repo(),
+                profile=profile,
+                base_dir=Path("."),
+            )
+
+
+def _tex_z(scene: dict, sprite: str) -> float:
+    for t in scene["textures"]:
+        if t["sprite_name"] == sprite:
+            return float(t["position"]["z"])
+    raise AssertionError(f"texture {sprite} not found")
+
+
+def _spine_z(scene: dict, skeleton: str) -> float:
+    for s in scene["spines"]:
+        if s["skeletonFileName"] == skeleton:
+            return float(s["position"]["z"])
+    raise AssertionError(f"spine {skeleton} not found")
+
+
+def _particle_z(scene: dict, name: str) -> float:
+    for p in scene["particles"]:
+        if p["model"]["name"] == name:
+            return float(p["model"]["position"]["z"])
+    raise AssertionError(f"particle {name} not found")
+
+
+class PrefabZOrderTest(unittest.TestCase):
+    def setUp(self):
+        self.b = _SceneBuilder()
+
+    # ① same order, entity children local z decides front/back (Dreizehn_S4).
+    def test_same_order_entity_spines_and_images_sorted_by_real_z(self):
+        spine = self.b.spine
+        image = self.b.image
+        scene = self.b.build(
+            images=[
+                image(1, "Front", dfs=20, ui_wz=-2.0, node_name="Image_01"),
+                image(2, "Sofa", dfs=21, ui_wz=2.0, node_name="Image_02"),
+            ],
+            spines=[
+                spine("Cloud", pid=1, dfs=17, ui_wz=-10.0),
+                spine("Main", pid=2, dfs=19, ui_wz=0.0),
+                spine("BG_02_MR", pid=3, dfs=22, ui_wz=1.0),
+                spine("BG_01_MR", pid=4, dfs=23, ui_wz=1.0),
+            ],
+        )
+        z_sofa = _tex_z(scene, "Sofa")
+        z_front = _tex_z(scene, "Front")
+        z_main = _spine_z(scene, "Main.skel")
+        z_bg02 = _spine_z(scene, "BG_02_MR.skel")
+        z_bg01 = _spine_z(scene, "BG_01_MR.skel")
+        z_cloud = _spine_z(scene, "Cloud.skel")
+        # Bottom → top (config z ascending): +2 sofa, +1 BG_MR (dfs order),
+        # character 0, -2 front image, -10 cloud.
+        self.assertLess(z_sofa, z_bg02)
+        self.assertLess(z_bg02, z_bg01)
+        self.assertLess(z_bg01, z_main)
+        self.assertLess(z_main, z_front)
+        self.assertLess(z_front, z_cloud)
+
+    # ①b entity image z is resolved by re-walking the entity prefab standalone
+    # (image records do not carry ui_wz in raw_prefab yet).
+    def test_entity_image_without_ui_wz_uses_entity_walk_z(self):
+        spine = self.b.spine
+        image = self.b.image
+        fake_entity_raw = {
+            "order_nodes": [
+                {
+                    "path": "SoulDress_X/Main/Image_01",
+                    "ui_x": 0.0,
+                    "ui_y": 0.0,
+                    "wz": -2.0,
+                },
+                {
+                    "path": "SoulDress_X/Main/Image_02",
+                    "ui_x": 0.0,
+                    "ui_y": 0.0,
+                    "wz": 2.0,
+                },
+            ]
+        }
+        with mock.patch(
+            "spine_particle_decoder.prefab_walk.walk_prefab_scene",
+            return_value=fake_entity_raw,
+        ) as walk_mock:
+            scene = self.b.build(
+                images=[
+                    image(
+                        1,
+                        "Front",
+                        dfs=20,
+                        node_name="Image_01",
+                        path=f"{_ENTITY_PREFIX}SoulDress_X/Main/Image_01",
+                    ),
+                    image(
+                        2,
+                        "Sofa",
+                        dfs=21,
+                        node_name="Image_02",
+                        path=f"{_ENTITY_PREFIX}SoulDress_X/Main/Image_02",
+                    ),
+                ],
+                spines=[spine("Main", pid=2, dfs=19, ui_wz=0.0)],
+                point_root={"wx": 1.0, "wy": 2.0, "wz": 0.0, "wsx": 1.0, "wsy": 1.0, "wsz": 1.0},
+                spine_scale_local=[0.1, 0.1, 1.0],
+                selected={"prefabs": [{"asset": "Assets/03_Prefabs/Art/DressSpine/X/SoulDress_X.prefab"}]},
+                store=object(),
+            )
+        walk_mock.assert_called_once()
+        z_main = _spine_z(scene, "Main.skel")
+        self.assertLess(_tex_z(scene, "Sofa"), z_main)
+        self.assertLess(z_main, _tex_z(scene, "Front"))
+
+    # ② HarmoniousMask cloud at z=-10 is drawn in front of the character.
+    def test_harmonious_mask_cloud_in_front_of_character(self):
+        spine = self.b.spine
+        scene = self.b.build(
+            spines=[
+                spine(
+                    "Cloud",
+                    pid=1,
+                    dfs=18,
+                    ui_wz=-10.0,
+                    path=f"{_ENTITY_PREFIX}SoulDress_N/HarmoniousMask/SoulDress_Cloud_Person",
+                ),
+                spine("Main", pid=2, dfs=20, ui_wz=0.0),
+            ]
+        )
+        self.assertGreater(
+            _spine_z(scene, "Cloud.skel"), _spine_z(scene, "Main.skel")
+        )
+
+    # ③ missing z info falls back to legacy DFS order.
+    def test_missing_z_falls_back_to_dfs(self):
+        spine = self.b.spine
+        image = self.b.image
+        scene = self.b.build(
+            images=[image(1, "Chair", dfs=3, node_name="Image_01")],
+            spines=[
+                spine("Main", pid=1, dfs=4),
+                spine("Evil", pid=2, dfs=5),
+            ],
+        )
+        self.assertLess(_tex_z(scene, "Chair"), _spine_z(scene, "Main.skel"))
+        self.assertLess(_spine_z(scene, "Main.skel"), _spine_z(scene, "Evil.skel"))
+
+    def test_helper_falls_back_to_dfs_when_group_has_no_z(self):
+        slots = [
+            {"kind": "spine", "order": 3, "dfs": 5.0, "item": {"node_name": "B"}},
+            {"kind": "spine", "order": 3, "dfs": 3.0, "item": {"node_name": "A"}},
+        ]
+        ordered = _sort_draw_schedule_slots(slots, {}, {})
+        self.assertEqual([s["item"]["node_name"] for s in ordered], ["A", "B"])
+
+    def test_background_only_order_group_keeps_dfs(self):
+        # In a real (entity-aware) scene only entity order groups use z; a
+        # background-only group keeps its authored DFS layer order.
+        slots = [
+            {"kind": "particle", "order": 4, "dfs": 1.0, "item": {"ui_wz": 0.0, "name": "p0"}},
+            {"kind": "particle", "order": 4, "dfs": 2.0, "item": {"ui_wz": -90.0, "name": "p1"}},
+            {
+                "kind": "spine",
+                "order": 3,
+                "dfs": 3.0,
+                "item": {"ui_wz": 0.0, "name": "main", "from_entity": True},
+            },
+        ]
+        ordered = _sort_draw_schedule_slots(slots, {}, {})
+        self.assertEqual([s["item"]["name"] for s in ordered], ["main", "p0", "p1"])
+
+    def test_synthetic_raw_without_entity_flags_uses_z_generically(self):
+        slots = [
+            {"kind": "particle", "order": 4, "dfs": 1.0, "item": {"ui_wz": -90.0, "name": "front"}},
+            {"kind": "particle", "order": 4, "dfs": 2.0, "item": {"ui_wz": 0.0, "name": "back"}},
+        ]
+        ordered = _sort_draw_schedule_slots(slots, {}, {})
+        # Generic same-order rule: larger raw z is further back (drawn first).
+        self.assertEqual([s["item"]["name"] for s in ordered], ["back", "front"])
+
+    def test_slot_z_uses_order_nodes_for_background_images(self):
+        order_z = _prefab_order_z_by_path(
+            {"order_nodes": [{"path": "Root/Layer/Image_1", "wz": 4.5}]}
+        )
+        slot = {"item": {"path": "Root/Layer/Image_1"}}
+        self.assertEqual(_slot_prefab_z(slot, order_z, {}), 4.5)
+
+    # ④ manual spineOrder stays authoritative even when raw z disagrees.
+    def test_manual_spine_order_overrides_z(self):
+        spine = self.b.spine
+        scene = self.b.build(
+            spines=[
+                # z ordering would put A in front of B (A z=-10 < B z=0).
+                spine("A", pid=1, dfs=10, ui_wz=-10.0),
+                spine("B", pid=2, dfs=11, ui_wz=0.0),
+            ],
+            calibration={
+                "zLayout": {
+                    "mode": "draw_schedule",
+                    "spineOrder": ["B.skel", "A.skel"],
+                }
+            },
+        )
+        # spineOrder [B, A] = B bottom, A top, regardless of raw z.
+        self.assertLess(_spine_z(scene, "B.skel"), _spine_z(scene, "A.skel"))
+
+    def test_fixed_z_is_still_pinned(self):
+        image = self.b.image
+        scene = self.b.build(
+            images=[
+                image(1, "A", dfs=1, ui_wz=5.0, order=1, from_entity=False),
+                image(2, "B", dfs=2, ui_wz=-5.0, order=1, from_entity=False),
+            ],
+            calibration={
+                "zLayout": {
+                    "mode": "draw_schedule",
+                    "start": -1000.0,
+                    "step": 10.0,
+                    "fixedZ": {"texture:B": -1234.0},
+                }
+            },
+        )
+        self.assertEqual(_tex_z(scene, "B"), -1234.0)
+        self.assertEqual(_tex_z(scene, "A"), -1000.0)
+
+    # ⑤ cross-order ordering still follows ``order``.
+    def test_cross_order_stays_by_order(self):
+        spine = self.b.spine
+        scene = self.b.build(
+            spines=[
+                # order 1 has a smaller raw z (would be "closer") yet must stay
+                # below order 2.
+                spine("LowOrder", pid=1, order=1, dfs=1, ui_wz=-100.0),
+                spine("HighOrder", pid=2, order=2, dfs=2, ui_wz=100.0),
+            ]
+        )
+        self.assertLess(_spine_z(scene, "LowOrder.skel"), _spine_z(scene, "HighOrder.skel"))
+
+    def test_dreizehn_particle_follows_z_inside_entity_group(self):
+        spine = self.b.spine
+        scene = self.b.build(
+            spines=[
+                spine("Main", pid=1, dfs=2, ui_wz=0.0),
+                spine("Cloud", pid=2, dfs=3, ui_wz=-10.0),
+            ],
+            particles=[
+                self.b.particle("fx", order=3, dfs=4, ui_wz=-3.0, from_entity=True),
+            ],
+        )
+        # -3 sits between character 0 and cloud -10.
+        self.assertLess(_spine_z(scene, "Main.skel"), _particle_z(scene, "fx"))
+        self.assertLess(_particle_z(scene, "fx"), _spine_z(scene, "Cloud.skel"))
+
+
+if __name__ == "__main__":
+    unittest.main()

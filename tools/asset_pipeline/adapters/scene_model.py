@@ -537,6 +537,263 @@ def _slot_matches(mapping: dict[str, Any], keys: list[str]) -> Any:
     return None
 
 
+def _finite_float(value: Any, default: float | None = None) -> float | None:
+    if isinstance(value, bool) or value is None:
+        return default
+    try:
+        out = float(value)
+    except (TypeError, ValueError):
+        return default
+    return out if math.isfinite(out) else default
+
+
+def _entity_rel_path(path: Any) -> str:
+    """Strip the mount prefix from an entity-prefab node path.
+
+    The entity prefab is walked under
+    ``<point_root>/SoulSpineCell/SpineRoot/<entity root>/...``; walking the
+    entity prefab standalone (origin, scale 1) yields paths without the mount
+    prefix, so the two are matched on the suffix after ``SpineRoot/``.
+    """
+    text = str(path or "").replace("\\", "/")
+    marker = "/SoulSpineCell/SpineRoot/"
+    idx = text.find(marker)
+    if idx < 0:
+        return ""
+    return text[idx + len(marker):]
+
+
+def _prefab_order_z_by_path(raw_prefab: dict[str, Any]) -> dict[str, float]:
+    """World z of every walked prefab node, keyed by its hierarchy path.
+
+    ``prefab_walk`` records ``wz`` for every node in ``order_nodes`` (images
+    included — unlike spine/particle records, image records do not carry
+    ``ui_wz`` yet).  Values are in the background prefab's world space, the
+    same space an entity prefab is mounted into.
+    """
+    out: dict[str, float] = {}
+    for node in raw_prefab.get("order_nodes") or []:
+        if not isinstance(node, dict):
+            continue
+        path = str(node.get("path") or "")
+        z = _finite_float(node.get("wz"))
+        if path and z is not None:
+            out[path] = z
+    return out
+
+
+def _slot_prefab_z(
+    slot: dict[str, Any],
+    order_z_by_path: dict[str, float],
+    entity_z_by_path: dict[str, float],
+) -> float | None:
+    """Real prefab z for a draw slot, or ``None`` when unknown.
+
+    Fresh decodes carry ``ui_wz`` on spine/particle records (and will on image
+    records once the decoder records it); background image records are
+    resolved through ``order_nodes`` by path.  Older/odd raw documents have no
+    z anywhere — those keep the legacy DFS ordering.
+    """
+    item = slot.get("item") if isinstance(slot.get("item"), dict) else {}
+    for key in ("ui_wz", "wz"):
+        z = _finite_float(item.get(key))
+        if z is not None:
+            return z
+    path = str(item.get("path") or "")
+    if path and path in order_z_by_path:
+        return order_z_by_path[path]
+    rel = _entity_rel_path(path)
+    if rel and rel in entity_z_by_path:
+        return entity_z_by_path[rel]
+    return None
+
+
+def _entity_prefab_z_by_path(
+    store: Any,
+    raw_prefab: dict[str, Any],
+    selected: dict[str, Any],
+    calib: dict[str, Any],
+    candidates: list[str],
+    needed_paths: list[str],
+) -> dict[str, float]:
+    """Mounted world z of entity-prefab nodes, keyed by entity-relative path.
+
+    Entity image records do not carry a z field yet, so when an entity image
+    participates in an order group that is re-sorted by real z, re-walk the
+    entity prefab standalone (at the origin, unit scale) and transform its
+    world positions into the mounted space:
+
+        p_mount = point_root.pos + qrot(point_root.wq, base_scale * p_entity)
+        base_scale = point_root.ws * spine_scale_local
+
+    Mirrors ``prefab_walk.mount_entity``; fails soft to an empty map so
+    missing z falls back to DFS (legacy behaviour).
+    """
+    if store is None or not needed_paths:
+        return {}
+    root_name = ""
+    for path in needed_paths:
+        rel = _entity_rel_path(path)
+        if not rel:
+            continue
+        if not root_name:
+            root_name = rel.split("/")[0]
+    if not root_name:
+        return {}
+    entity_asset: str | None = None
+    for pf in selected.get("prefabs") or []:
+        if not isinstance(pf, dict):
+            continue
+        asset = str(pf.get("asset") or "").replace("\\", "/")
+        if asset.lower().endswith("/" + root_name.lower() + ".prefab"):
+            entity_asset = asset
+            break
+    if not entity_asset:
+        return {}
+    try:
+        from spine_particle_decoder.prefab_walk import walk_prefab_scene
+
+        ent_raw = walk_prefab_scene(
+            store,
+            bg_asset_path=entity_asset,
+            entity_asset_path=None,
+            candidates=list(candidates),
+            point_root_name=str(calib.get("pointRootName") or "Point_Root"),
+            spine_scale_name=str(calib.get("spineScaleName") or "Spine_Scale"),
+            cv_point_name=str(calib.get("cvPointName") or "Cv_Point"),
+        )
+    except Exception:
+        return {}
+    raw_root = raw_prefab.get("point_root") if isinstance(raw_prefab.get("point_root"), dict) else {}
+    ssl_raw = raw_prefab.get("spine_scale_local")
+    ssl = (
+        list(ssl_raw)
+        if isinstance(ssl_raw, (list, tuple)) and len(ssl_raw) >= 3
+        else [0.1, 0.1, 1.0]
+    )
+    base = (
+        (_finite_float(raw_root.get("wsx"), 1.0) or 1.0) * (_finite_float(ssl[0], 0.1) or 0.1),
+        (_finite_float(raw_root.get("wsy"), 1.0) or 1.0) * (_finite_float(ssl[1], 0.1) or 0.1),
+        (_finite_float(raw_root.get("wsz"), 1.0) or 1.0) * (_finite_float(ssl[2], 1.0) or 1.0),
+    )
+    origin_z = _finite_float(raw_root.get("wz"), 0.0) or 0.0
+    wq_raw = raw_root.get("wq")
+    if isinstance(wq_raw, (list, tuple)) and len(wq_raw) >= 4:
+        wq = tuple(
+            _finite_float(v, d) or d
+            for v, d in zip(wq_raw[:4], (0.0, 0.0, 0.0, 1.0))
+        )
+    else:
+        wq = (0.0, 0.0, 0.0, 1.0)
+    out: dict[str, float] = {}
+    for node in ent_raw.get("order_nodes") or []:
+        if not isinstance(node, dict):
+            continue
+        path = str(node.get("path") or "")
+        nz = _finite_float(node.get("wz"))
+        if not path or nz is None:
+            continue
+        _, _, rz = qrot(
+            wq,
+            (
+                (_finite_float(node.get("ui_x"), 0.0) or 0.0) * base[0],
+                (_finite_float(node.get("ui_y"), 0.0) or 0.0) * base[1],
+                nz * base[2],
+            ),
+        )
+        out[path] = origin_z + rz
+    return out
+
+
+def _sort_draw_schedule_slots(
+    slots: list[dict[str, Any]],
+    order_z_by_path: dict[str, float],
+    entity_z_by_path: dict[str, float],
+) -> list[dict[str, Any]]:
+    """Order draw_schedule slots bottom→top.
+
+    Primary key stays ``order`` (Unity SortedComponentOrder) and across-order
+    semantics are unchanged.  Inside an order group that contains entity-prefab
+    nodes (``from_entity``), real prefab z replaces the pre-order ``dfs``:
+    Unity Canvas draws smaller local/world z closer to the camera (front), so
+    bottom→top is descending raw z, with ``dfs`` only as a tie-break.  Groups
+    without entity nodes keep the legacy ``(order, dfs)`` order — background
+    prefabs already author their layer order and their particles' z offsets are
+    out of scope here.  A raw document with no ``from_entity`` flags at all
+    (synthetic/legacy) applies the same-order z rule to every group.
+
+    Nodes without z info keep legacy DFS placement relative to their neighbours
+    (an unknown slot inherits the nearest known z in old DFS order, so a group
+    that is entirely unknown sorts exactly as before).
+    """
+    if not slots:
+        return []
+    z_by_idx: dict[int, float | None] = {}
+    entity_orders: set[int] = set()
+    has_entity_slots = False
+    for idx, slot in enumerate(slots):
+        z_by_idx[idx] = _slot_prefab_z(slot, order_z_by_path, entity_z_by_path)
+        item = slot.get("item") if isinstance(slot.get("item"), dict) else {}
+        if item.get("from_entity"):
+            has_entity_slots = True
+            try:
+                entity_orders.add(int(slot.get("order", 0) or 0))
+            except (TypeError, ValueError):
+                pass
+    by_order: dict[int, list[int]] = {}
+    for idx, slot in enumerate(slots):
+        try:
+            order = int(slot.get("order", 0) or 0)
+        except (TypeError, ValueError):
+            order = 0
+        by_order.setdefault(order, []).append(idx)
+    # A walked project always marks its entity-prefab nodes (`from_entity`);
+    # only those order groups are re-sorted by z.  A synthetic/legacy raw
+    # document with no entity flags at all follows the generic same-order rule
+    # instead.
+    affected_orders = entity_orders if has_entity_slots else set(by_order)
+    z_sorted_orders: set[int] = set()
+    for order, idxs in by_order.items():
+        if order not in affected_orders:
+            continue
+        if not any(z_by_idx[i] is not None for i in idxs):
+            continue
+        z_sorted_orders.add(order)
+        ordered = sorted(
+            idxs,
+            key=lambda i: (_finite_float(slots[i].get("dfs"), 0.0) or 0.0, i),
+        )
+        last: float | None = None
+        for i in ordered:
+            if z_by_idx[i] is not None:
+                last = z_by_idx[i]
+            elif last is not None:
+                z_by_idx[i] = last
+        nxt: float | None = None
+        for i in reversed(ordered):
+            if z_by_idx[i] is not None:
+                nxt = z_by_idx[i]
+            elif nxt is not None:
+                z_by_idx[i] = nxt
+        for i in ordered:
+            if z_by_idx[i] is None:
+                z_by_idx[i] = 0.0
+
+    def _key(idx: int) -> tuple[int, float, float]:
+        slot = slots[idx]
+        try:
+            order = int(slot.get("order", 0) or 0)
+        except (TypeError, ValueError):
+            order = 0
+        dfs = _finite_float(slot.get("dfs"), 0.0) or 0.0
+        if order in z_sorted_orders:
+            z = z_by_idx[idx]
+            return (order, -float(z if z is not None else 0.0), dfs)
+        return (order, 0.0, dfs)
+
+    return [slots[i] for i in sorted(range(len(slots)), key=_key)]
+
+
 def _explicit_marry_animation(row: Any) -> str | None:
     """The explicit post-marry animation name on an action-table row, if any."""
     if not isinstance(row, dict):
@@ -1465,7 +1722,38 @@ def build_scene_model(
                     "keys": [f"particle:{node}", node],
                 }
             )
-        slots.sort(key=lambda x: (x["order"], x["dfs"]))
+        if spine_order:
+            # Explicit per-skin spineOrder pins the entity spine layout
+            # (calibrated golden, e.g. S8): keep the legacy (order, dfs)
+            # sequence so the manual map stays authoritative even when raw z
+            # would order the nodes differently.
+            slots.sort(key=lambda x: (x["order"], x["dfs"]))
+        else:
+            order_z_by_path = _prefab_order_z_by_path(raw_prefab)
+            missing_entity_paths: list[str] = []
+            for slot in slots:
+                item = slot["item"]
+                if not item.get("from_entity"):
+                    continue
+                if _slot_prefab_z(slot, order_z_by_path, {}) is None:
+                    path = str(item.get("path") or "")
+                    if path:
+                        missing_entity_paths.append(path)
+            entity_z_by_path = (
+                _entity_prefab_z_by_path(
+                    store,
+                    raw_prefab,
+                    selected,
+                    calib,
+                    _candidates_for(selected),
+                    missing_entity_paths,
+                )
+                if missing_entity_paths
+                else {}
+            )
+            slots = _sort_draw_schedule_slots(
+                slots, order_z_by_path, entity_z_by_path
+            )
         # When draw_schedule is selected implicitly for an uncalibrated skin,
         # honour legacy calibration.zBase/zStep if a profile customised them.
         start = float(z_layout.get("start", calib.get("zBase", default_calib["zBase"])))
