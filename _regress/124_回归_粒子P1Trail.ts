@@ -161,6 +161,9 @@ function trailCfg(
         velocity: { enabled: true, x: K(speed), y: K(0), speedModifier: 1 },
         emission: { rateOverTime: K(0), bursts: [{ time: 0, count: K(1) }] },
         trail,
+        // 这些用例只量丝带几何：RenderMode=None(5) 才是 Unity 中"只画 trail、
+        // 不画默认四边形"的档位（Billboard+Trail 默认图元由 149 回归覆盖）。
+        renderer: { renderMode: 5, alignment: 2, pivot: [0, 0, 0] },
       },
       over
     )

@@ -1906,7 +1906,14 @@ def build_scene_model(
         if not isinstance(ov, dict):
             return
         for k, v in ov.items():
-            if not str(k).startswith("_"):
+            if str(k).startswith("_"):
+                continue
+            if v is None:
+                # Explicit null removes a field the decoder now emits from
+                # prefab truth (e.g. Freesia_S6 hua01/hua02 keep the historical
+                # default-true looping without adding a new config key).
+                model.pop(k, None)
+            else:
                 model[k] = v
 
     def _finalize_particle(

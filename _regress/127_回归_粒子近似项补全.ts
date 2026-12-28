@@ -820,7 +820,9 @@ console.log('='.repeat(78));
 
 /* ── ⑥ 离屏剔除已移除：world 发射器持续模拟 ── */
 {
-  console.log('\n[6] cullingMode=1 离屏不剔除：world 模拟持续运行（原 PauseAndCatchup 已移除）');
+  console.log(
+    '\n[6] cullingMode=1 离屏不剔除：world 模拟持续运行（原 PauseAndCatchup 已移除）'
+  );
   const origVisible = SceneMod.designFrame.visibleRectAtZ;
   const setRect = (l: number, r: number, b: number, t: number) => {
     SceneMod.designFrame.visibleRectAtZ = (_z: number) => ({
@@ -857,13 +859,17 @@ console.log('='.repeat(78));
         s.count > 0 &&
         s.cullingPaused === false &&
         s.catchupSec === 0,
-      `t=${s.systemTime.toFixed(3)} n=${s.count} paused=${s.cullingPaused} backlog=${s.catchupSec}`
+      `t=${s.systemTime.toFixed(3)} n=${s.count} paused=${
+        s.cullingPaused
+      } backlog=${s.catchupSec}`
     );
     const xs = s.particles.map((p: any) => mesh.position.x + p.x);
     chk(
       'world 模拟粒子按发射时刻留在各自世界坐标（沿 1000→1010 路径）',
       xs.length > 0 && Math.min(...xs) >= 999 && Math.max(...xs) <= 1010.5,
-      `n=${xs.length} x=[${Math.min(...xs).toFixed(2)},${Math.max(...xs).toFixed(2)}]`
+      `n=${xs.length} x=[${Math.min(...xs).toFixed(2)},${Math.max(
+        ...xs
+      ).toFixed(2)}]`
     );
   } finally {
     SceneMod.designFrame.visibleRectAtZ = origVisible;
@@ -1126,6 +1132,7 @@ console.log('='.repeat(78));
         colorOverLifetimeAlpha: [],
         maxPoints: 8,
       },
+      renderer: { renderMode: 5, alignment: 2, pivot: [0, 0, 0] },
     });
   const aT3 = makeAnim(trailCfg(3));
   for (let i = 0; i < 4; i++) aT3.update(0.1);

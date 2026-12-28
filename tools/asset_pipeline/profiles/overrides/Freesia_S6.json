@@ -1,5 +1,5 @@
 {
-  "_note_flags": "materialTint off (golden folded the tint into startColor by hand); actionEffectMountSkip keeps the calibrated placement of S6's in-frame action prefabs explicitly (no screen-bounds heuristic).",
+  "_note_flags": "materialTint off (golden folded the tint into startColor by hand); actionEffectMountSkip keeps the calibrated placement of S6's in-frame action prefabs explicitly (no screen-bounds heuristic); hua01/hua02 override looping=null (remove the decoder's prefab-truth looping=false) so the historical 20s continuous loop and golden config stay unchanged.",
   "materialTint": false,
   "respectColorModuleEnabled": false,
   "actionEffectMountSkip": [
@@ -40,10 +40,12 @@
     },
     "particleOverrides": {
       "hua01": {
-        "fadeBelowDesignFrame": 50
+        "fadeBelowDesignFrame": 50,
+        "looping": null
       },
       "hua02": {
-        "fadeBelowDesignFrame": 50
+        "fadeBelowDesignFrame": 50,
+        "looping": null
       }
     }
   },

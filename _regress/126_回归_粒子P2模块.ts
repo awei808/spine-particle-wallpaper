@@ -720,6 +720,8 @@ console.log('='.repeat(78));
             },
             trailOver
           ),
+          // ribbon-only geometry assertions: None(5) hides the default quad
+          renderer: { renderMode: 5, alignment: 2, pivot: [0, 0, 0] },
         },
         over
       )
@@ -1097,7 +1099,9 @@ console.log('='.repeat(78));
     const sShot = aShot.getSnapshot();
     chk(
       'looping=false（one-shot）离屏同样连续模拟',
-      near(sShot.systemTime, 0.5, 1e-6) && sShot.count === 1 && sShot.cullingPaused === false,
+      near(sShot.systemTime, 0.5, 1e-6) &&
+        sShot.count === 1 &&
+        sShot.cullingPaused === false,
       `t=${sShot.systemTime} n=${sShot.count}`
     );
     // 视口内照常模拟（保持原行为）
