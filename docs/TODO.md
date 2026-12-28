@@ -185,8 +185,8 @@
   粒子直接跳过默认四边形 → 蝴蝶不画只剩丝带；③ 丝带贴图无 mipmap + Tile UV（每 20 设计 px 平铺）→ 条纹/摩尔纹；
   另 Billboard `RenderAlignment=Velocity` 用初始速度而非实际速度。均已修复。
 - **已知限制/风险（保留）**：`startRotation3D` 仍是 2×2 近似；粒子贴图统一开启 mipmap（源 `m_MipCount` 未导出，WebGL1 下
-  NPOT 由 three 回退 POT 重采样）；非循环背景粒子按 Unity 单周期（`xingkong` 靠 `ringBufferMode=1 PauseUntilReplaced`
-  停在末态仍可见）；纯背景 order 组仍按旧 `(order, dfs)` 不按真实 z 重排；`trail.maskUv`、`_UV_t` 用系统时钟、
+  NPOT 由 three 回退 POT 重采样）；非循环背景粒子按 Unity 单周期（`ringBufferMode=1 PauseUntilReplaced` 只暂停年龄、
+  旋转/速度等仍继续——见 §1.10 Andrea_S4 更正；`xingkong` 因颜色 alpha 为常量仍可见）；纯背景 order 组仍按旧 `(order, dfs)` 不按真实 z 重排；`trail.maskUv`、`_UV_t` 用系统时钟、
   `trail.maxPoints` 按 60fps 估算。
 
 #### 1.9.1 附加观察（非上述五项）
@@ -204,22 +204,37 @@
 
 ### 1.10 2026-12-29 排查记录（只查未修；5 个子代理）
 
-> 来源：用户反馈 + 5 路子代理只读调查（引擎粒子范围审计 / Andrea_S4 光轮+Aurora_S5 蝴蝶 / 镜头变化 / 无 BGM / Alisa_S3 背景盖人）。
+> 来源：用户反馈 + 8 路子代理只读调查（引擎粒子范围审计 / Andrea_S4 光轮+Aurora_S5 蝴蝶 / 镜头变化 / 无 BGM / Alisa_S3 背景盖人；
+> 2026-12-29 追加：Andrea_S4 游戏内持续转（Unity 探针）、Ennis_S4 蝴蝶分两半、Ennis_S3 chat 白光遮人）。
 > 数据基准：110 个最终输出（`work/_final_test/batch/wallpapers/`）+ `work/extracted/*/scene.json`（1290 个 ParticleSystem）。
 > 同日已把 110 个新版部署到 WE `myprojects`（更新 23 + 新建 87；旧 23 个整体备份在
 > `work/backups/2026-12-29_pre_final_deploy/we-myprojects`，旧备份与 WE 中的早期副本已删除）。
 
 **A. 已定位的具体缺陷（按严重度）**
 
-- **Alisa_S3「greet/touch2 时背景盖住人物」**：
-  - 盖屏的是游戏本就有的全屏绘本页动作特效 `fx_greet01/02_*`（`kuang` 信纸框 → `renwu` 素描 → `bendi` 温室 → `sedi` 纯米色底板，EffectOrder=3 在角色之上、`Layer_04` 信纸框之下，游戏里也是盖 3–4 秒）；`Background_17` 常显但中央透明。
-  - 根因 1：`scene_model.py:2183, 2212-2240` 动作特效组内 z 按 dfs 递增赋，忽略 `sortingFudge`（prefab：`kuang -4.0 → renwu -3.8/-3.6/-3.4 → bendi -3.2/-3.0 → sedi -2.9`，Unity 值越小越靠前）；管线从未输出 `fudgeToZ`，引擎 `sortingFudge` 无效（`ParticleAnimator.ts:3398-3403`）→ `sedi` 底板反到最前成空白米色面板。全量：14 个皮肤的动作特效组 fudge 与 dfs 相反（仅 Alisa_S3 造成整屏遮挡），19 个皮肤部分组非单调。
-  - 根因 2：`action_effects.py:134-148` 混用普通态/誓约池，把 `MarryAction` 行的 `EffectId=9008153` 泄漏成普通态 `touch2` 绑定（游戏普通态 touch2 无特效）；默认 `actionPhase=postMarry` 使事件改名 `_marry`，自动问候与 3/9 个触摸事件都会放整页绘本。真正 `touch1` 只有星形闪光。
-  - 修复方向：组内按 `sortingFudge` 降序（同值 dfs）重排 + 单测；`action_effects.py` 区分非誓约池/誓约池；产品决策：壁纸是否跳过全屏转场类动作特效（或该皮肤单独覆盖）。**非上轮 z 修复引入**（12-19 起即如此）。
-- **Andrea_S4 光轮 `shanxing` 不转**：prefab 真值 `looping=false, lengthInSec=3, startLifetime=3, maxNumParticles=1, burst@0=1, startRotation=0, rotation 10°/s 常量, ringBufferMode=1(PauseUntilReplaced)`。修复前（looping 缺省 true）每 3s burst 替换粒子 → 角度 30°→0° 回退；修复后只发 1 颗、转到 30° 被 PauseUntilReplaced 冻结。属 Unity 语义真值；若壁纸要常转：profile `particleOverrides.shanxing` 设 `ringBufferMode: 2`（实测 rot 连续累计）或 `startLifetime` 99999（勿改回 `looping:true`）。
+- **Alisa_S3「greet/touch2 播放全屏绘本页时人物被遮且页上缺画面」**（用户更正：`touch1` 本身不触发绘本页，只有 greet / touch2(marry) 触发）：
+  - 游戏本意：greet / touch2 播放时会显示一张全屏绘本页动作特效 `fx_greet01/02_*` 盖住人物约 3–4 秒（`kuang` 信纸框 → `renwu` 素描人物 → `bendi` 素描温室底 → `sedi` 纯米色底板；EffectOrder=3 与角色同 sortingOrder，靠 prefab 顺序决定前后）。用户截图里应有的“画面”= `bendi` + `renwu` 的素描插画。
+  - 壁纸里缺画面：`scene_model.py:2183, 2212-2240` 动作特效组内 z 按 dfs 递增赋，忽略 `sortingFudge`（prefab：`kuang -4.0 → renwu -3.8/-3.6/-3.4 → bendi -3.2/-3.0 → sedi -2.9`，Unity 值越小越靠前）；管线从未输出 `fudgeToZ`，引擎 `sortingFudge` 无效（`ParticleAnimator.ts:3398-3403`）→ **`sedi` 纯米色底板反到最前**，把 `bendi`/`renwu`/`kuang` 全部盖住 → 只剩常显的 `Background_17` 信纸框 + 米色空面板。全量：14 个皮肤的动作特效组 fudge 与 dfs 相反（仅 Alisa_S3 造成整屏遮挡），19 个皮肤部分组非单调。
+  - 次因：`action_effects.py:134-148` 混用普通态/誓约池，把 `MarryAction` 行的 `EffectId=9008153` 泄漏成普通态 `touch2` 绑定（游戏普通态 touch2 无特效；默认 `actionPhase=postMarry` 下事件都改名 `_marry`，自动问候与 3/9 个触摸事件会走 `greet_marry`/`touch2_marry` → fx_greet02 绘本页）。
+  - 修复方向：组内按 `sortingFudge` 降序（同值 dfs）重排 + 单测；`action_effects.py` 区分非誓约池/誓约池；产品决策：壁纸是否保留全屏转场绘本页（游戏里是盖人物 3–4 秒）。**非上轮 z 修复引入**（12-19 起即如此）。
+- **Andrea_S4 光轮 `shanxing` 不转（2026-12-29 更正：游戏内是持续转动的）**：
+  - 对象核对：光轮即背景粒子 `shanxing`（`Fx_ad_huan_01.png`，Layer_02/Effect/shanxing；背景 prefab 根 Animator 的 `enter` 只动根 scale/位置不含旋转，反编译 Lua 无周期重播）。
+  - prefab 真值复核无误：`looping=false, lengthInSec=3, startLifetime=3, maxNumParticles=1, burst@0=1, startRotation=0, rotation 10°/s 常量, ringBufferMode=1(PauseUntilReplaced), playOnAwake=true`。
+  - **根因**：本机 Unity 2022.3.62f2 探针实测 `PauseUntilReplaced` **只暂停粒子 age（寿命进度）**，不暂停模块仿真：3s 后 age 钳在 3.0，但 `RotationOverLifetime` 常量 10°/s 继续累计（3.1s -31° → 6s -60° → 12s -120°），`startSpeed/gravity/VelocityOverLifetime` 继续积分；`Color/SizeOverLifetime` 按 `age/life=1` 停在末值。我们运行时 `ParticleAnimator.ts:6679` 对 `ringPaused` 直接 `continue` 跳过全部模块 → 光轮转到 30° 后人工冻结。之前认为「冻结属 Unity 语义真值」是把文档 “ages pause” 误读成整粒子冻结。
+  - 修复方向（运行时语义修复，不改解码）：保留 age 钳制（`6441-6450`），删除/停用 `6679-6681` 的 `continue`，让 `pr=1` 的模块继续跑；同步修正 `_regress/123:465-470`「mode 1 末态冻结（velocity 不再积分）」的错误断言（修后按 Unity 继续积分），保留 `_regress/127` 的 `ringPaused` 标记并加「age 钳在 life 但 rotation 持续累计」回归。影响面：34 个 ring1 粒子中仅 8 个带旋转会变化——`Andrea_S4 shanxing` + `Cecilia_S2` 的 7 个 `xing*`（20°/s，修后同样持续转，符合 Unity）；其余 26 个无旋转/速度模块视觉不变；不影响 `SakuyaMako_S3 wind01` 与 ring0/2。临时替代：profile 给 `shanxing` 设 `ringBufferMode:2` 或 `startLifetime:99999`（仅治 Andy，勿改回 `looping:true`）。
 - **Aurora_S5 蝴蝶（touch1 `fx_touch1_yinpu_q`）**：
   - 蝴蝶变小：主因 `startRotation3D` X=-78.25°/Y=22° 被运行时 2×2 投影倾斜到 Billboard（`ParticleAnimator.ts:4838-4861, 8852-8855`），再叠 2D 速度朝向 → 实测四边形 152.6×69.0 vs 名义 198.2×198.2（面积 13%）；`startSize`/`size3D`/UV 4×4 帧/`unitScale` 均正确；相对 12-19 baseline 另有 `localScale` 1.0→0.82（Point_Root 挂载缩放真值）。Unity Billboard+Velocity 是否吃 X/Y 需 BakeMesh 核对；短期 profile 置 `startRotationX/Y=0` 或运行时对 Billboard 仅保留 Z/速度对齐。
   - 「圆柱螺旋线拖尾」：轨迹是平行直线；根因 `textureMode=Tile` 的 UV `dist` 用引擎世界单位（`ParticleAnimator.ts:7712-7716, 9047-9057`）→ 256² 噪声每 ~9.8 设计 px 平铺一次，250–415 px 丝带重复 25–42 次成条纹/摩尔纹；Unity 按 Unity 世界距离（37.5 设计 px/单位）应一格 750 设计 px（当前偏密 ~76.7×，即使按 prefab 单位也 2×）。修法：`u=(dist_engine/(unitScale×37.5)+drift)×ST.x`，mask U 同步；mipmap 已生效。另：trail 独立材质缺 `_mask02`/raodong（9 粒子/4 皮肤，含本粒子）。
+- **Ennis_S4「蝴蝶飞到画面中心分成两半」**：
+  - 对象：背景常驻 4 对 `hudie*` 粒子（每对 = 同一只蝴蝶的左右两半：`FX_cf_hudie03.png` 半只蝴蝶 + `fx_cf_hudie01` Mesh，`randomSeed=0 / autoRandomSeed=false`，同一 UI 原点；`uv.enabled=false` 排除多帧图集；Mesh 单 submesh 110 顶点已完整加载）。只有第 0 对 `hudie`（名字长 5）↔ `hudie (1)`（长 9）会分离，另外 3 对系统名都 10 字符、正常重合。
+  - **根因**：运行时 RNG 种子取「系统名字长度」`new Rng(1013 + name.length * 7919)`（`ParticleAnimator.ts:3039`），而解码器从不输出 prefab 的 `randomSeed` / `autoRandomSeed`（`particle.py:1864-1910`、`particleTypes.ts` 均无字段）→ 对 0 两半抽到不同的 `startLifetime`(7.70 vs 7.76s)/`startSize`(191×186 vs 158×222)/`Velocity.y` 的 TwoCurves 随机系数 `vmix`，初速与噪声场采样点逐渐发散，分离量 0.2→39px（超过半翅宽 4–30px）→ 中心附近视觉上「分成两半」，7.7s 后淡出消失。把两 config 名字改等长（仅改 name）仿真全程距离 0.0000，锁定变量是种子。游戏正常是因为 Unity 用 `randomSeed=0` 固定种子同步两半。**非本轮修复引入**（名字长度种子一开始就有）。同结构隐患：`Lilyiro_S5` 的 `hudie`/`hudie_2`（长 5/7、同原点同种子）。
+  - 次要：`_parse_mesh` 丢弃顶点 Z/normal/tangent（`particle.py:848-860`，`startRotationX=80°` 时 3D 翅面弧度被压平）；`FX_qqc/FX_rongjie_ruanbian` 溶解 shader 未实现（`_Rongjie_tietu` 未导出）。
+  - 修复方向：解码输出 `randomSeed/autoRandomSeed`（仅 `autoRandomSeed=false` 时写），`ParticleMeshConfig` 加可选字段，运行时 `:3039` 有固定种子时用 prefab 种子（0 也合法，可做非零混合），旧 config 回退名字长度；补「仅 name 不同、同 randomSeed 的两系统距离恒 0」回归（见 §1.11-2）。
+- **Ennis_S3「chat 动作白色光效在游戏里不遮人，壁纸里遮住人物」**：
+  - 对象：游戏表 `chat` 行 `EffectId=9008124, EffectOrder=3` → 动作特效 `FX_UI/Ennis_S3_chat` 的 4 个粒子：`fx_chat_an`（黑色暗角 `FX_ZC_Mask214.png`，3346×1140 设计 px，全屏）、`fx_chat_glow`（白色加色光锥 `FX_ZC_Glow017.png`，1464×1046，盖角色头胸，tint 1.094/1.051）、`fx_chat_trail0`（右侧音符丝带）、`fx_chat_SubEmitter0`（trail 子发射器）。贴图/mask/混合/tint/尺寸解码均正确；无 raoduan/rongjie；不是 pre/post 誓约池混用。
+  - **根因：动作特效的 EffectOrder 层级模型写反**——游戏里 `特效 sortingOrder = canvas.sortingOrder + EffectOrder = 0 + 3 = 3`，与角色 `sortingOrder = 3` **相等**，同 sortingOrder 下按 prefab 节点 local z 决定前后：`an`/`glow` 的 local z = **+5**（角色为 0）→ 都在角色**后面**（背光/暗角），所以不遮人。管线 `scene_model.py:2212-2240` 把 `EffectOrder=3` 当「在 order<=3 的所有层之上」，把 4 个粒子插到角色 z=-920 前面（-918/-916/-914/-912）；且 `prefab_walk.py:950-962` 的粒子 `ui_wz` 在 `particle.py:2058-2082` 的 meta 与 `scene_model._raw_pt_of` 中丢失。→ 全屏黑色暗角 + 白加色光锥盖在角色上（仿真 1920×1080：`an` 100% 覆盖视口，角色区域 alpha 0.37–0.83；`glow` 覆盖头胸加色 0.39–0.99；叠加后角色区域 16–23% 像素近纯白）。
+  - 影响面（通用规则缺陷）：动作粒子 493 个中 **312 个/44 皮肤** `effect_order == 角色 order` 被无条件放到角色前；其中 **32 个/13 皮肤** prefab local z>0（游戏应在后）：`Ennis_S3`(2)、`Qiyue_S2`/`Superbia_S2`(各6)、`QingHao_S2`(5)、`Mist_S2`(3)、`Mist_S3`(2)、`JoanofArcLoire_S2`(2)、`Antonina_S2`(1 `fx_chat_guang`)、`Dreizehn_S4`(1)、`Freesia_S5`/`Juewa_S3`/`QingDai_S2`/`Virgina_S4`(各1)。`fx_chat_SubEmitter0` 的 `z.mismatch` 警告是同源二次症状。`sortingFudge` 仍不生效（trail0 -3/SubEmitter0 -5 应为前）。**非本轮修复引入**（baseline/fixed 旧构建同样全在角色前）。
+  - 修复方向：`particle.py` meta / `scene_model._raw_pt_of` 保留 `ui_wz`；修正 EffectOrder 语义（`EffectOrder == 角色 order` 为同层，按 prefab local z 排序；`>` 才严格在前、`<` 严格在后）；同层内按 prefab z（并与 §1.10 sortingFudge 修正统一；子发射器跟随父级 z）；补 Ennis_S3 chat 回归（`an`/`glow` 必须在角色后，`EffectOrder == 角色 order` 不得无条件放前）。
 - **动作特效 / 粒子实现缺陷 P0**（`docs/TODO.md §1.5` 未覆盖的新条目）：
   - UV `startFrame` 被当帧号（Unity 是 0..1 归一化相位）→ 19 粒子/10 皮肤（`Satya_S2 shuye02~04`、`Aurora_S5`、`Andrea_S4` 等）；`ParticleAnimator.ts:8474-8508`。
   - `Emission.rateOverTime` 非恒定模式全退化成 `t=0` 常量 → 54 粒子/19 皮肤；`ParticleAnimator.ts:6560`。
@@ -240,6 +255,18 @@
 **C. BGM 调查（无需修）**
 
 - 110 个皮肤全部有 BGM（`scene.json`/`manifest.json`/config/`assets/bgm/*.ogg` 齐全，与表 `CfgSoulResTable.SpineBGM` 一致）；67 个专属、38 个共用 18 首、5 个通用曲：`HagakureRuri_S2`/`Virgina_S2`→`BGM_SkinMusic01`（主城）、`Satya_S2`→02、`Netsuki_S2`→03、`Asuna_S9`→`Anniversary_03`（三周年）。运行时正常，无 warning。
+
+### 1.11 下一步必做（2026-12-29 用户指定）
+
+1. **localStorage 改为不共享**：目前所有壁纸工程共用同一份 `localStorage`（WE 里各 web 壁纸同源），
+   设置面板覆盖、事件开关（`wb.events.state.v1`）、`wb.swe.events.v1` 等会跨皮肤互相串；需改为按工程隔离
+   （例如 key 前缀带 slug/工程名，或改用 IndexedDB/每工程独立分区），并兼容已有旧 key 的迁移/读取。
+2. **粒子的预热（prewarm）与随机数改为与游戏相同的机制**：
+   - prewarm：按 Unity 语义以 `lengthInSec` 预演（而非当前「模拟到 `maxNumParticles` 或 30s」的近似，
+     `ParticleAnimator.ts:6358-6388`），并核对 `prewarm` 期间发射/子发射器行为；
+   - 随机数：解码并输出 prefab 的 `randomSeed` / `autoRandomSeed`，运行时有固定种子时使用 prefab 种子
+     （取代按系统名长度定种子的 `new Rng(1013 + name.length * 7919)`，`ParticleAnimator.ts:3039`），
+     兼容旧 config 回退；同步解决 Ennis_S4 蝴蝶两半分飞等问题（见 §1.10）。
 
 ## 2. 已知限制
 
