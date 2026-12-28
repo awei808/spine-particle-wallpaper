@@ -1,6 +1,8 @@
 # TODO
 
-> 最后更新：2026-12-27
+## 1. 待办
+
+> 最后更新：2026-12-28
 > 本文件只保留**尚未完成 / 未优先处理**的事项；已完成的审查修复与落地记录已从本文件移除
 > （历史见 git；自定义事件系统、事件文件化等旧记录归档在
 > `docs/archive/2026-10/TODO_落地记录_2026-10-21.md`）。
@@ -141,6 +143,103 @@
 4. 已决定：生成工程采用 `projection: 'orthographic'`（2026-12-27；profile 显式
    `config.projection` 可覆盖回 `'perspective'`，手工配置缺省仍为透视）。
 5. `replace + idleSequence` 尚不支持（强制回退 `single`）。
+
+### 1.9 批量验收发现的 bug（2026-12-28 子代理只查未修）
+
+> 来源：110 个 spine 皮肤全量重生成（`work/_final_test/batch/wallpapers/`，110/110 通过管线校验）
+> + 逐张空闲帧目检 + 用户报告。以下均为**只定位未修复**，按影响面排序。
+
+- **云朵遮挡层变背景（`MainUI_Cloud` / `HarmoniousMask`，41 个皮肤）**：
+  - 游戏真值：云朵是反审核遮挡层，不是背景云 —— `SoulDress_<角色>/HarmoniousMask/SoulDress_Cloud_Person (1)` 是独立
+    `MainUI_Cloud` 骨架，和角色同级、本地 `z = -10`（比角色靠近相机 10 单位），与角色同 `sortingOrder`，所以画在角色**前面**遮胸；
+    开关 `SoulSpineCell.RefreshHarmoniousMask`（`SettingModule.harmoniousResources`，反编译
+    `work/_re_trackmodel/out/SoulSpineCell.disasm.txt:1401-1432`）。典型：`NicoletteLamel_S2`（用户报告）。
+  - 根因（管线）：`prefab_walk.py:320-322,551` 已算出 `ui_wz` 并保留含 `/HarmoniousMask/` 的 `path`，但
+    `tools/asset_pipeline/adapters/scene_model.py:1391-1516` 的 `draw_schedule` 完全不看局部/世界 z，只按 `(order, dfs)` 排 z；
+    云朵 dfs 18/19 在角色 dfs 20 之前 → 41 个工程的云朵 z 全部 `<` 角色 z（落在角色后面）。
+    `we_projector.py:307-336` 输出 config 时也不保留 `/HarmoniousMask` 分组/path。
+  - 引擎侧无云朵专用代码或兼容分支；`SpineAnimator.ts:113-128` 原样使用 config z，透明排序远→近（z 大在前）。
+  - 历史：解码器曾有 `SKIP_PATH_KEYWORDS = ("harmonious",)`（整组云朵不进 config），12-27 `4d2fed4`(子模块)+`1b0b4a1`(主仓)
+    删掉后云朵重新出现才暴露。
+  - 修复方向：同 sortingOrder 的实体节点 z 应以 prefab 真实局部/世界 z（`ui_wz` 相对角色 `ui_wz` 的符号/差值）为准，
+    而不是用 pre-order `dfs` 代替前后关系；`HarmoniousMask` 下云朵排在角色之前（并考虑保留开关/分组语义）。
+- **`Dreizehn_S4` 背景盖住人物（同一 z 根因）**：
+  - 现象：空闲帧里只剩头顶头发和底部腿，躯干/脸被白色秋千沙发挡住（`shots/Dreizehn_S4_idle.png`）。
+  - 根因：角色 `SoulDress_Dreizehn_04.skel` z=-910；但实体 prefab `SoulDress_Dreizehn_Person` 的子节点
+    `Image_02`（`New_Background_11.png`，本地 z=+2）、`BG_02_MR`（`BJ_02`，+1）、`BG_01_MR`（`BJ_01`，+1）在游戏里都在角色
+    **后面**（`Image_01` `New_Background_09.png` z=-2 才在前面），DFS（21/22/23 > 角色 19）把它们排到角色前面
+    （z=-890/-880/-870）。`Asuna_S8` 靠手工 profile 的 `spineOrder` 规避，`Dreizehn_S4` 是生成候选 profile 暴露。
+  - 全量扫描：同类「局部在角色后却被排到前」还有 `LightCloud_S2` 的 `BJ_03`（1 层）；另有 `Ithil_S2` 的 `BJ_01/BJ_02`
+    前后对调、`Freesia_S5` 的 `BJ_01/BJ_02` 反向（应在前却排到后）。
+- **`HagakureRuri_S3` 人物骨架花屏（atlas 尺寸与实际 PNG 不匹配）**：
+  - 现象：主角色被撕成硬边矩形纹理碎片（重复的 "Christmas Dolls" 书本、裙摆碎块），BJ 人偶层正常
+    （`shots/HagakureRuri_S3_idle.png`）。
+  - 根因：`work/extracted/HagakureRuri_S3/assets/SoulDress_HagakureRuri_03.atlas` 头写 `size: 1921,1413`，但同目录
+    `SoulDress_HagakureRuri_03.png` 实际是 **2048×1024**；110 个 region 中 10 个超出真实 PNG 边界（如 `R_datui xy(1020,1096)`、
+    `R_eye_highlight xy(1912,1402)`、`qunbai2 xy(2,877) size(618,534)`）；引擎 `TextureAtlas.ts` 用真实 PNG 尺寸归一化 UV
+    → 错采样。问题在**提取阶段**（`work/extracted/` 已不一致）。
+  - 同因次要项：`HazukiYuki_S3` 的 4 个 BJ 背景道具 atlas（`_BJ_01` 919×469 vs PNG 1024×512、`_BJ_02` 540×230 vs 512×256、
+    `_BJ_03` 251×189 vs 256×128、`_BJ_04` 213×158 vs 256×128）；雪人道具附近出现半透明白色硬边块，人物本体完好。
+  - 全量扫描 110 个工程：atlas 声明尺寸与 PNG 不符的只有这 5 个文件。
+- **背景粒子 `looping` 丢字段 → 非循环粒子按循环重放**：
+  - 根因（解码）：`packages/spine-particle-runtime/spine_particle_decoder/particle.py:1971-1978` 的 `build_particle_model()`
+    只对动作特效（`is_action_effect`）写 `model["looping"]`；背景粒子一律丢字段，运行时
+    `packages/spine-particle-runtime/src/ParticleAnimator.ts:2961`（`loop = meshConfig.looping !== false`）默认 `true`。
+    `we_projector.py:106` 的 `PARTICLE_CONFIG_KEYS` 已含 `looping`。
+  - 典型（用户报告）：`SakuyaMako_S3` 风车 `wind01`~`wind07`（`FX_ZC_Special470.png`，单幅四色四瓣、`uv.enabled=false`）源
+    `looping=false`、`lengthInSec=1.0`、仅 `t=0` 一次 `burst count=1`、`startLifetime=99999`、`maxNumParticles=20` →
+    每秒叠一颗，20 秒后 20 颗随机/异相风车叠加，看起来「转一小圈、颜色变一次」。同 prefab 的 `cloud`、`gan` 同样受影响；
+    `Juewa_S4/Mist_S4` 的 `xingkong` 等也丢 `looping`（cap=1 时只每 5s 重置换）。旧构建 `build/baseline-wallpapers/SakuyaMako_S3`、
+    `build/fixed-wallpapers/SakuyaMako_S3` 也缺 `looping`，非本分支回归。
+  - 修复方向：按 prefab 真值对所有粒子输出 `looping`；注意 `src/... /particleTypes.ts:328-336` 记录的旧兼容约束
+    （S6 背景 `hua01/hua02` 曾故意不下发 `looping` 以保留旧 20s 循环观感，见 §1.5）。
+- **`Juewa_S4` / `Mist_S4` 裙摆前点状粒子变「椒盐噪声」（用户报告）**：
+  - 不是发射数量错：两个皮肤共用大面片 `xingkong`（`FX_cfl_UV_noise_shanxinglizi_02`，shader `FX_qqc/raodong_add`，
+    600×1200 / 600×1500、`startRotation=-90°`，z 在角色前），源 `maxNumParticles=1`、`burst=1`、`rateOverTime=0`、
+    `startLifetime=5s`，解码正确（运行中 `n=1`）。
+  - 两条链路叠加：(a) 12-20 `b8d9ec4`/`2a584ba` 起忠实解码材质 ST 与 raodong：主贴图 `FX_cfl_lizi_noise_02.png`（512²，约
+    595 个白点/张、覆盖 3%）`_Dffuse_ST=(5,15)` → `textureUvScale:[5,15]` + `raodong` + `_qiangdu=4` → `tint:[4,4,4,1]`
+    （旧 `build/baseline-wallpapers/{Juewa_S4,Mist_S4}` 这三项全 `null`，只贴 1 份）；(b) 运行时
+    `ParticleAnimator.ts:3695-3711` 的 `applyWrap` 对所有粒子贴图强制 `generateMipmaps=false` + `LinearFilter`
+    （源贴图 `m_MipCount=10`、Bilinear），tile 在 1080p 下仅约 136×90/113 px（缩 3.8–5.7 倍）→ 白点走样成 1px 饱和亮点，
+    约 2 万+ 个 → 椒盐噪声。
+  - 与本分支 37.5 Local 改动、离屏剔除移除均无关（`xingkong` 是 `scalingMode=0` Hierarchy）。
+  - 修复方向：`applyWrap` 保留 mipmap（或按贴图 `m_MipCount/m_FilterMode` 元数据导出后逐槽设置）；短期可在
+    profile/config 层压低此类贴图的 `textureUvScale`/`raodong`；顺带把 mip/filter 元数据纳入 scene/config。
+
+#### 1.9.1 附加观察（同批验收，非上述五项的 bug）
+
+- **16:9 下 8/110 个工程露黑 1–3 px 并显示 `__fitErr` 红条**（`#__fitErr` 不受探针开关影响，`initScene.ts:1429-1460`）：
+  `SakuyaMako_S3`（上/下 2px）、`Mist_S3`（左 3px）、`LightCloud_S2`（左 1px）、`Dora_S2`（左 3px）、`Haliva_S2`（左 3px）、
+  `HeLing_S2`（左 3px）、`Louisa_S2`（左 1px）、`RubyRose_S2`（左 2px）。原因是 107/110 生成候选 profile 用
+  `fitAspect: width`（`profiles.py` 既定策略），16:9 时可见高 956 设计 px > 设计画布 750，个别皮肤底图并集差几个像素。
+  同公式预测：16:10 15/110（最重 56px）、3:2 38/110、4:3 68/110（最重 118px）、21:9 7/110（≤6px）。属取景策略取舍，
+  是否调整（例如改按高或按素材覆盖夹取）待决策。
+- **`Asuna_S9` 角色未声明 `isCharacter`**：手工 profile `emitIsCharacter: false`，运行时按动画数量回退判定正确
+  （`SoulDress_Asuna_09.skel`=true、`_BJ_01`=false，实测 greetings/touch 正常）；是否改成显式声明待定。
+- **5 个皮肤角色 `animationName` 不是 `idle`**（源 prefab 默认动画）：`Aoling_S3`=`touch1`、`Aria_S2`=`chat`、
+  `Netsuki_S3`=`touch2`、`Silenus_S4`=`enter`、`TsukinoMiyo_S3`=`enter`；空闲截图看起来正常，需确认游戏里初始是否应为 `idle`。
+- **`SakuyaMako_S3` 的 `cloud`/`gan` 及 `Juewa_S4/Mist_S4` 的 `xingkong` 同受 `looping` 缺失影响**（见上）。
+- **`Aurora_S5`（欧若拉·完美公主）粉色长扁蝴蝶变「粉色带拖尾的圆柱螺旋线」（用户报告）**：
+  - 对象是动作特效 `fx_touch1_yinpu_q`（`FX_cfl_hudie_4x4_01.png` 4×4=16 帧粉色蝴蝶，add；`config.actionEffects` 绑 `touch1`，
+    夜晚问候 `game:193003` / 触碰 `game:193007` 播它）；常驻 `huaban`（`Fx_xk_hua_06.png` 粉色花瓣）无 trail、不是报障对象。
+    源 prefab 真值（`aurora_s5_background_touch1.prefab` `/Effect/yinpu_q`）：`TrailModule.enabled=true`（mode 0、lifetime 0.5、
+    textureMode 1 Tile、宽 50×曲线、colorOverTrail 粉→紫）+ `Renderer.renderMode=0`(Billboard)、`alignment=4`(Velocity)、
+    `startRotation3D` X=-78.25°/Y=22°/Z=-55.6°（游戏里「又长又扁」来自 X≈-78° 侧视 + alignment Velocity）、`velocity=(0,-202.5,0)`、
+    `ShapeModule` Cone(4) angle 20 / radius 242 / `m_Scale(0.5,1,1)` / **`m_Rotation=(90°,0,0)`**；源无 orbital/radial/force/noise。
+  - 主因（蝴蝶不见、只剩丝带）：`ParticleAnimator.ts:8229-8234` `buildGeometry()` 里 `if (this.rMode !== 4) continue;` 只对
+    Mesh(4) 同时画 quad；Billboard+Trail（Unity 语义 = 默认图元 + 叠加丝带，只有 `renderMode=5 None` 才不画主体）被跳过，
+    离线验证该粒子只有 trail 材质槽、主材质 0 顶点。`build/baseline-wallpapers/Aurora_S5`（trail=null）还能画蝴蝶；
+    `build/fixed-wallpapers/Aurora_S5`（12-19）trail 解出后已只剩短丝带，非本分支改动。
+  - 次因（「圆柱」几何）：`ShapeModule.m_Rotation.x=90°` 被解码器丢弃——`particle.py:1147-1153`、`:1505-1508` 只读 `m_Rotation.z`，
+    schema 只有 `rotZ`（`particleTypes.ts:1209`），运行时形状都在本地 XY 平面采样（`ParticleAnimator.ts:5613-5620`）；源里底面圆
+    被 90° 转到 XZ 平面、屏幕投影是一条竖线，现在成 XY 椭圆环（≈397×198 design px）→ 环 × 轴向速度 = 圆柱面。
+  - 视觉放大：12-23 `0522462`/`62750fb` 的 trail 独立材质（`FX_cfl_noise_01.png`+mask）+ `trailLifeEff = trail.lifetime × 粒子寿命`
+    （`ParticleAnimator.ts:5981`）画出 1.5–2.5 s、250–415 design px 长的粉紫噪声带；`dieWithParticles:false` 死后滞留再叠加。
+    config 其余字段（velocity/startRotation3D/nodeQuat/uv 4×4 FPS20/trail 各字段）与源一致。
+  - 修复方向：`buildGeometry` 仅 `renderMode===5` 跳过主体（或 config 开关 + 更新 `_regress/124` 顶点数）；输出/支持 shape 3D
+    旋转（`m_Rotation` x/y 或折算 2D）；修主因后验证 `rAlignVel`（`ParticleAnimator.ts:8367-8377`）用含 VelocityModule 的位移
+    速度 `rvx/rvy`（Billboard quad 路径目前用 `p.vx/p.vy+gvy`，本粒子 startSpeed=0 会对不齐速度方向）。
 
 ## 2. 已知限制
 
