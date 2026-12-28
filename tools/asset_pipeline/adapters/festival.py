@@ -786,22 +786,40 @@ def _voice_basenames(events: Iterable[dict[str, Any]]) -> set[str]:
     return out
 
 
-def _greet_animation(events: Iterable[dict[str, Any]]) -> str:
+def _greet_animation(
+    events: Iterable[dict[str, Any]],
+    available_animations: Iterable[str] | None = None,
+) -> str:
     """Animation a festival greeting should play: the skin's own greet animation.
 
-    Most skins name it ``greet``; some (Andrea_S3, TsukinoMiyo_S2, Ithil_S2, Aoling_S2)
-    only ship ``greet1`` / ``greet2``. A literal ``greet`` is then absent from every
-    skeleton — the event cannot play and ``validate --ts`` rejects the project — so use
-    the animation of the skin's first ``greet``-kind event and fall back to ``greet``
-    only when the skin has no greet event at all. Call before festival events are
-    appended, otherwise this picks a festival event itself.
+    Priority:
+      1. literal ``greet`` when any skeleton of the skin actually has it
+         (``available_animations`` comes from ``animation_exists`` on the
+         scene's skeletons in ``we_projector``);
+      2. the first ``kind == "greet"`` event whose animation starts with
+         ``greet`` (e.g. ``greet1`` / ``greet2`` on skins without ``greet``);
+      3. the animation of the first ``kind == "greet"`` event;
+      4. literal ``greet`` when the skin has no greet event at all.
+
+    Call before festival events are appended, otherwise this picks a festival
+    event itself.
     """
+    available = {str(name) for name in (available_animations or ()) if str(name)}
+    if "greet" in available:
+        return "greet"
+    first_any: str | None = None
+    first_greet_prefixed: str | None = None
     for ev in events:
-        if isinstance(ev, dict) and ev.get("kind") == "greet":
-            anim = ev.get("animation")
-            if isinstance(anim, str) and anim:
-                return anim
-    return "greet"
+        if not isinstance(ev, dict) or ev.get("kind") != "greet":
+            continue
+        anim = ev.get("animation")
+        if not isinstance(anim, str) or not anim:
+            continue
+        if first_any is None:
+            first_any = anim
+        if first_greet_prefixed is None and anim.startswith("greet"):
+            first_greet_prefixed = anim
+    return first_greet_prefixed or first_any or "greet"
 
 
 def festival_event(
@@ -835,6 +853,7 @@ def apply_festival_voices(
     resolve_audio: bool,
     exported: dict[str, Any],
     warnings: list[str],
+    available_animations: Iterable[str] | None = None,
 ) -> bool:
     """Add character festival events + copy cached voices into a wallpaper.
 
@@ -857,7 +876,7 @@ def apply_festival_voices(
             voice_by_holiday[item["holiday"]] = item
 
     present = _voice_basenames(events)
-    greet_animation = _greet_animation(events)
+    greet_animation = _greet_animation(events, available_animations)
     audio_ok = True
     added_any = False
     for defn in HOLIDAYS:

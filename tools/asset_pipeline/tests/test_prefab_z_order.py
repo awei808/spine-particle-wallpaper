@@ -2,7 +2,7 @@
 
 Covers the 2026-12-28 z-order fix:
   * same-order entity nodes use real prefab z (smaller z = closer/front)
-  * HarmoniousMask clouds (z=-10) land in front of the character
+  * HarmoniousMask clouds are ignored (game-only overlay, not emitted)
   * missing z falls back to legacy DFS ordering
   * manual spineOrder / fixedZ stay authoritative
   * cross-order ordering still follows SortedComponentOrder``order``
@@ -10,6 +10,8 @@ Covers the 2026-12-28 z-order fix:
 
 from __future__ import annotations
 
+import json
+import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -20,7 +22,11 @@ from tools.asset_pipeline.adapters.scene_model import (
     _sort_draw_schedule_slots,
     build_scene_model,
 )
-from tools.asset_pipeline.adapters.we_projector import _build_meshes
+from tools.asset_pipeline.adapters.we_projector import (
+    _build_meshes,
+    _copy_extracted_assets,
+    project_scene,
+)
 
 _ENTITY_PREFIX = "Point_Root/SoulSpineCell/SpineRoot/"
 
@@ -329,6 +335,34 @@ class PrefabZOrderTest(unittest.TestCase):
         self.assertLess(_tex_z(scene, "Sofa"), z_main)
         self.assertLess(z_main, _tex_z(scene, "Front"))
 
+    def test_entity_image_entity_walk_failure_warns_and_falls_back(self):
+        spine = self.b.spine
+        image = self.b.image
+        with mock.patch(
+            "spine_particle_decoder.prefab_walk.walk_prefab_scene",
+            side_effect=RuntimeError("walk boom"),
+        ):
+            scene = self.b.build(
+                images=[
+                    image(
+                        1,
+                        "Img",
+                        dfs=20,
+                        node_name="Image_01",
+                        path=f"{_ENTITY_PREFIX}SoulDress_X/Main/Image_01",
+                    )
+                ],
+                spines=[spine("Main", pid=2, dfs=19, ui_wz=0.0)],
+                point_root={"wx": 0.0, "wy": 0.0, "wz": 0.0, "wsx": 1.0, "wsy": 1.0, "wsz": 1.0},
+                spine_scale_local=[0.1, 0.1, 1.0],
+                selected={"prefabs": [{"asset": "Assets/03_Prefabs/Art/DressSpine/X/SoulDress_X.prefab"}]},
+                store=object(),
+            )
+        self.assertIn("Img", [t["sprite_name"] for t in scene["textures"]])
+        self.assertTrue(
+            any("entity prefab z walk failed" in w and "walk boom" in w for w in scene["warnings"])
+        )
+
     # ② HarmoniousMask cloud overlay is never emitted and does not move other
     # layers' z values.
     def test_harmonious_mask_cloud_ignored_and_other_layers_z_unchanged(self):
@@ -370,7 +404,12 @@ class PrefabZOrderTest(unittest.TestCase):
             " ".join(str(s.get("path") or "") for s in cloudy["spines"]),
         )
         self.assertTrue(
-            any("ignored 1 HarmoniousMask" in w for w in cloudy.get("warnings") or [])
+            any(
+                "ignored 1 HarmoniousMask" in w
+                and "Cloud" in w
+                and "path contains HarmoniousMask" in w
+                for w in cloudy.get("warnings") or []
+            )
         )
         self.assertIn("Cloud.skel", [s["skeletonFileName"] for s in kept["spines"]])
         # Config meshes built from the scene must not contain the cloud either.
@@ -402,7 +441,12 @@ class PrefabZOrderTest(unittest.TestCase):
         self.assertNotIn("MainUI_Cloud.skel", [s["skeletonFileName"] for s in scene["spines"]])
         self.assertIn("Main.skel", [s["skeletonFileName"] for s in scene["spines"]])
         self.assertTrue(
-            any("ignored 1 HarmoniousMask" in w for w in scene.get("warnings") or [])
+            any(
+                "ignored 1 HarmoniousMask" in w
+                and "MainUI_Cloud" in w
+                and "MainUI_Cloud.skel fallback" in w
+                for w in scene.get("warnings") or []
+            )
         )
 
     # ③ missing z info falls back to legacy DFS order.
@@ -451,6 +495,17 @@ class PrefabZOrderTest(unittest.TestCase):
         ordered = _sort_draw_schedule_slots(slots, {}, {})
         # Generic same-order rule: larger raw z is further back (drawn first).
         self.assertEqual([s["item"]["name"] for s in ordered], ["back", "front"])
+
+    def test_walked_background_only_from_entity_false_keeps_dfs(self):
+        # A walked project with only background nodes still carries the
+        # `from_entity: False` key on every record; it must NOT be mistaken
+        # for a synthetic raw document and re-sort background groups by z.
+        slots = [
+            {"kind": "particle", "order": 4, "dfs": 1.0, "item": {"ui_wz": -90.0, "name": "p0", "from_entity": False}},
+            {"kind": "particle", "order": 4, "dfs": 2.0, "item": {"ui_wz": 0.0, "name": "p1", "from_entity": False}},
+        ]
+        ordered = _sort_draw_schedule_slots(slots, {}, {})
+        self.assertEqual([s["item"]["name"] for s in ordered], ["p0", "p1"])
 
     def test_slot_z_uses_order_nodes_for_background_images(self):
         order_z = _prefab_order_z_by_path(
@@ -524,6 +579,113 @@ class PrefabZOrderTest(unittest.TestCase):
         # -3 sits between character 0 and the -10 front layer.
         self.assertLess(_spine_z(scene, "Main.skel"), _particle_z(scene, "fx"))
         self.assertLess(_particle_z(scene, "fx"), _spine_z(scene, "FrontSpine.skel"))
+
+
+class CloudAssetCopyTest(unittest.TestCase):
+    def test_copy_extracted_assets_skips_cloud_files_and_cleans_stale(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            src = root / "src"
+            dst = root / "dst"
+            (src / "voice").mkdir(parents=True)
+            (src / "bg.png").write_bytes(b"bg")
+            (src / "MainUI_Cloud.skel").write_bytes(b"cloud-skel")
+            (src / "MainUI_Cloud.atlas").write_text("cloud-atlas", encoding="utf-8")
+            (src / "MainUI_Cloud.png").write_bytes(b"cloud-png")
+            (src / "HarmoniousMask").mkdir()
+            (src / "HarmoniousMask" / "sprites.png").write_bytes(b"mask")
+            (src / "voice" / "line.ogg").write_bytes(b"ogg")
+            # Existing destination residue from an older project build.
+            dst.mkdir()
+            (dst / "MainUI_Cloud.skel").write_bytes(b"stale")
+            (dst / "MainUI_Cloud.png").write_bytes(b"stale")
+            (dst / "keep.png").write_bytes(b"keep")
+
+            _copy_extracted_assets(src, dst, resolve_audio=False)
+
+            self.assertTrue((dst / "bg.png").is_file())
+            self.assertTrue((dst / "keep.png").is_file())
+            self.assertFalse((dst / "voice").exists())
+            names = {p.name for p in dst.rglob("*") if p.is_file()}
+            self.assertNotIn("MainUI_Cloud.skel", names)
+            self.assertNotIn("MainUI_Cloud.atlas", names)
+            self.assertNotIn("MainUI_Cloud.png", names)
+            self.assertFalse(any("harmoniousmask" in n.lower() for n in names))
+
+    def test_project_from_old_extracted_skips_cloud_files_and_meshes(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            extracted = root / "extracted" / "T_Cloud" / "assets"
+            extracted.mkdir(parents=True)
+            (extracted / "bg.png").write_bytes(b"bg")
+            (extracted / "MainUI_Cloud.skel").write_bytes(b"cloud-skel")
+            (extracted / "MainUI_Cloud.atlas").write_text("MainUI_Cloud.png\n", encoding="utf-8")
+            (extracted / "MainUI_Cloud.png").write_bytes(b"cloud-png")
+            manifest = {
+                "schema": 1,
+                "slug": "T_Cloud",
+                "audio_resolved": False,
+                "asset_warnings": [],
+                "exported": {
+                    "textures": ["bg.png"],
+                    "spines": [
+                        {
+                            "skeleton": "MainUI_Cloud.skel",
+                            "atlas": "MainUI_Cloud.atlas",
+                            "textures": ["MainUI_Cloud.png"],
+                        }
+                    ],
+                    "particle_textures": [],
+                    "theme_assets": [],
+                    "audio": [],
+                    "skipped_audio": [],
+                    "pointer_trail_textures": [],
+                },
+            }
+            scene = {
+                "schema": 1,
+                "slug": "T_Cloud",
+                "canvas": {"width": 1700, "height": 750, "fov": 59.25, "fitAspect": "width"},
+                "textures": [
+                    {
+                        "texture_name": "bg.png",
+                        "width": 100.0,
+                        "height": 50.0,
+                        "position": {"x": 0.0, "y": 0.0, "z": -10.0},
+                    }
+                ],
+                "spines": [
+                    {
+                        "skeletonFileName": "MainUI_Cloud.skel",
+                        "atlasFileName": "MainUI_Cloud.atlas",
+                        "animationName": "idle",
+                        "scale": 1.0,
+                        "position": {"x": 0.0, "y": 0.0, "z": -5.0},
+                        "is_main": False,
+                        "path": f"{_ENTITY_PREFIX}SoulDress_X/HarmoniousMask/SoulDress_Cloud_Person",
+                    }
+                ],
+                "particles": [],
+                "events": {"schema": 1, "events": []},
+                "warnings": [],
+            }
+            out = root / "out"
+            project_scene(
+                scene,
+                out,
+                store=None,
+                profile={"template": {}, "canvas": {}},
+                extracted_assets=extracted,
+                extracted_manifest=manifest,
+                resolve_audio=False,
+            )
+            cfg = json.loads((out / "assets" / "config.json").read_text(encoding="utf-8"))
+            self.assertEqual([m["type"] for m in cfg["meshes"]], ["texture"])
+            self.assertEqual(cfg["meshes"][0]["textureFileName"], "bg.png")
+            names = {p.name for p in (out / "assets").rglob("*") if p.is_file()}
+            self.assertNotIn("MainUI_Cloud.skel", names)
+            self.assertNotIn("MainUI_Cloud.atlas", names)
+            self.assertNotIn("MainUI_Cloud.png", names)
 
 
 if __name__ == "__main__":

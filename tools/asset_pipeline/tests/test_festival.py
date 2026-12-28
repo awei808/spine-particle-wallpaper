@@ -10,7 +10,10 @@ from pathlib import Path
 from tools.asset_pipeline import PIPELINE_VERSION
 from tools.asset_pipeline.adapters import festival as fm
 from tools.asset_pipeline.adapters.jsonc import load_jsonc
-from tools.asset_pipeline.adapters.we_projector import project_scene
+from tools.asset_pipeline.adapters.we_projector import (
+    _scene_available_animations,
+    project_scene,
+)
 from tools.asset_pipeline.extracted import ASSETS_DIRNAME, SCHEMA as EXTRACTED_SCHEMA
 
 
@@ -199,9 +202,93 @@ class FestivalProjectionTest(unittest.TestCase):
             self.assertEqual(len(events), 5)
             self.assertEqual(len(exported["audio"]), 4)
 
+    def test_festival_event_prefers_greet_when_skeleton_has_it(self):
+        # ① skeleton has `greet`, even if the first greet-kind event plays `chat`.
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            manifest = _manifest_for(root)
+            assets = root / "assets"
+            cfg = self._base_cfg()
+            events = [
+                {"id": "game:1", "kind": "greet", "animation": "chat", "voice": "a.ogg"},
+            ]
+            exported = {"audio": []}
+            warnings: list[str] = []
+            ok = fm.apply_festival_voices(
+                cfg,
+                events,
+                manifest,
+                assets_dir=assets,
+                resolve_audio=True,
+                exported=exported,
+                warnings=warnings,
+                available_animations={"greet", "chat"},
+            )
+            self.assertTrue(ok)
+            self.assertEqual([e["animation"] for e in events[len(events) - 4:]], ["greet"] * 4)
+
+    def test_festival_event_falls_back_to_greet_prefix_then_any_greet_event(self):
+        # ② skeleton lacks `greet` (e.g. only greet1/greet2) -> first greet-prefixed event.
+        # ③ no greet-prefixed animation -> first greet-kind event's animation.
+        # ④ no greet event at all -> literal `greet`.
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            manifest = _manifest_for(root)
+            assets = root / "assets"
+            cfg = self._base_cfg()
+            exported = {"audio": []}
+            warnings: list[str] = []
+            events = [
+                {"id": "game:1", "kind": "chat", "animation": "chat", "voice": "a.ogg"},
+                {"id": "game:2", "kind": "greet", "animation": "chat", "voice": "b.ogg"},
+                {"id": "game:3", "kind": "greet", "animation": "greet1", "voice": "c.ogg"},
+                {"id": "game:4", "kind": "greet", "animation": "greet2", "voice": "d.ogg"},
+            ]
+            ok = fm.apply_festival_voices(
+                cfg,
+                events,
+                manifest,
+                assets_dir=assets,
+                resolve_audio=True,
+                exported=exported,
+                warnings=warnings,
+                available_animations={"chat", "greet1", "greet2"},
+            )
+            self.assertTrue(ok)
+            self.assertEqual([e["animation"] for e in events[len(events) - 4:]], ["greet1"] * 4)
+
+            no_prefix = [{"id": "game:1", "kind": "greet", "animation": "salute", "voice": "a.ogg"}]
+            ok2 = fm.apply_festival_voices(
+                cfg,
+                no_prefix,
+                manifest,
+                assets_dir=assets,
+                resolve_audio=True,
+                exported=exported,
+                warnings=warnings,
+                available_animations={"salute"},
+            )
+            self.assertTrue(ok2)
+            self.assertEqual(
+                [e["animation"] for e in no_prefix[len(no_prefix) - 4:]], ["salute"] * 4
+            )
+
+            bare = [{"id": "game:1", "kind": "chat", "animation": "chat", "voice": "a.ogg"}]
+            ok3 = fm.apply_festival_voices(
+                cfg,
+                bare,
+                manifest,
+                assets_dir=assets,
+                resolve_audio=True,
+                exported=exported,
+                warnings=warnings,
+                available_animations={"chat"},
+            )
+            self.assertTrue(ok3)
+            self.assertEqual([e["animation"] for e in bare[1:]], ["greet"] * 4)
+
     def test_festival_event_uses_the_skins_own_greet_animation(self):
-        # Andrea_S3 / TsukinoMiyo_S2 / Ithil_S2 / Aoling_S2 ship greet1 + greet2 and no
-        # `greet`: a literal `greet` is in no skeleton, so validate --ts rejects the project.
+        # Legacy signature without available_animations: greet1/greet2 no `greet`.
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             manifest = _manifest_for(root)
@@ -240,6 +327,24 @@ class FestivalProjectionTest(unittest.TestCase):
             )
             self.assertTrue(ok2)
             self.assertEqual([e["animation"] for e in bare[1:]], ["greet"] * 4)
+
+    def test_scene_available_animations_reads_skeleton_files(self):
+        with tempfile.TemporaryDirectory() as td:
+            assets = Path(td) / "assets"
+            assets.mkdir()
+            # Spine 3.8 stores animation names as length-prefixed UTF-8 strings.
+            (assets / "SoulDress_Test.skel").write_bytes(b"\x06greet\x05chat\x05idle")
+            scene = {
+                "spines": [
+                    {"skeletonFileName": "SoulDress_Test.skel", "animationName": "idle"}
+                ]
+            }
+            events = [{"kind": "greet", "animation": "chat"}]
+            available = _scene_available_animations(scene, assets, events)
+            self.assertIn("greet", available)
+            self.assertIn("chat", available)
+            self.assertIn("idle", available)
+            self.assertNotIn("greet1", available)
 
     def test_existing_custom_festival_events_are_kept(self):
         with tempfile.TemporaryDirectory() as td:

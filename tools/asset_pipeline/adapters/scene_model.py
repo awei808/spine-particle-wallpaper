@@ -84,19 +84,32 @@ def _spine_is_main_fallback(sp_raw: dict[str, Any]) -> bool:
     return False
 
 
+def _cloud_overlay_reason(
+    sp_raw: dict[str, Any], skel_name: str | None = None
+) -> str | None:
+    """Why a raw spine node is the ignored HarmoniousMask cloud overlay.
+
+    Returns ``"path"`` for the generic ``HarmoniousMask`` prefab path segment
+    and ``"skeleton"`` for the ``MainUI_Cloud.skel`` fallback; ``None`` for
+    normal spine nodes.
+    """
+    path = str(sp_raw.get("path") or "").replace("\\", "/").strip("/")
+    if any(seg.lower() == "harmoniousmask" for seg in path.split("/") if seg):
+        return "path"
+    name = str(skel_name or sp_raw.get("_skel_name") or "").replace("\\", "/")
+    if Path(name).name.lower() == "mainui_cloud.skel":
+        return "skeleton"
+    return None
+
+
 def _is_cloud_overlay_spine(sp_raw: dict[str, Any], skel_name: str | None = None) -> bool:
     """Whether a raw spine node is the game's HarmoniousMask cloud overlay.
 
     The ``HarmoniousMask`` subtree (usually ``MainUI_Cloud`` under
     ``SoulDress_<char>/HarmoniousMask/``) is a game-only anti-censorship layer;
-    wallpapers must not ship it.  Match the generic prefab path segment, with
-    the ``MainUI_Cloud.skel`` skeleton as a fallback for odd/moved nodes.
+    wallpapers must not ship it.
     """
-    path = str(sp_raw.get("path") or "").replace("\\", "/").strip("/")
-    if any(seg.lower() == "harmoniousmask" for seg in path.split("/") if seg):
-        return True
-    name = str(skel_name or sp_raw.get("_skel_name") or "").replace("\\", "/")
-    return Path(name).name.lower() == "mainui_cloud.skel"
+    return _cloud_overlay_reason(sp_raw, skel_name) is not None
 
 
 def _select_main_spine(
@@ -630,6 +643,7 @@ def _entity_prefab_z_by_path(
     calib: dict[str, Any],
     candidates: list[str],
     needed_paths: list[str],
+    warnings: list[str] | None = None,
 ) -> dict[str, float]:
     """Mounted world z of entity-prefab nodes, keyed by entity-relative path.
 
@@ -677,7 +691,14 @@ def _entity_prefab_z_by_path(
             spine_scale_name=str(calib.get("spineScaleName") or "Spine_Scale"),
             cv_point_name=str(calib.get("cvPointName") or "Cv_Point"),
         )
-    except Exception:
+    except Exception as exc:
+        if warnings is not None:
+            msg = (
+                f"entity prefab z walk failed for {root_name} ({entity_asset}): "
+                f"{type(exc).__name__}: {exc}; entity layers fall back to DFS ordering"
+            )
+            if msg not in warnings:
+                warnings.append(msg)
         return {}
     raw_root = raw_prefab.get("point_root") if isinstance(raw_prefab.get("point_root"), dict) else {}
     ssl_raw = raw_prefab.get("spine_scale_local")
@@ -686,16 +707,21 @@ def _entity_prefab_z_by_path(
         if isinstance(ssl_raw, (list, tuple)) and len(ssl_raw) >= 3
         else [0.1, 0.1, 1.0]
     )
-    base = (
-        (_finite_float(raw_root.get("wsx"), 1.0) or 1.0) * (_finite_float(ssl[0], 0.1) or 0.1),
-        (_finite_float(raw_root.get("wsy"), 1.0) or 1.0) * (_finite_float(ssl[1], 0.1) or 0.1),
-        (_finite_float(raw_root.get("wsz"), 1.0) or 1.0) * (_finite_float(ssl[2], 1.0) or 1.0),
+    base_scale = (
+        _finite_float(ssl[0], 0.1),
+        _finite_float(ssl[1], 0.1),
+        _finite_float(ssl[2], 1.0),
     )
-    origin_z = _finite_float(raw_root.get("wz"), 0.0) or 0.0
+    base = (
+        _finite_float(raw_root.get("wsx"), 1.0) * base_scale[0],
+        _finite_float(raw_root.get("wsy"), 1.0) * base_scale[1],
+        _finite_float(raw_root.get("wsz"), 1.0) * base_scale[2],
+    )
+    origin_z = _finite_float(raw_root.get("wz"), 0.0)
     wq_raw = raw_root.get("wq")
     if isinstance(wq_raw, (list, tuple)) and len(wq_raw) >= 4:
         wq = tuple(
-            _finite_float(v, d) or d
+            _finite_float(v, d)
             for v, d in zip(wq_raw[:4], (0.0, 0.0, 0.0, 1.0))
         )
     else:
@@ -711,8 +737,8 @@ def _entity_prefab_z_by_path(
         _, _, rz = qrot(
             wq,
             (
-                (_finite_float(node.get("ui_x"), 0.0) or 0.0) * base[0],
-                (_finite_float(node.get("ui_y"), 0.0) or 0.0) * base[1],
+                _finite_float(node.get("ui_x"), 0.0) * base[0],
+                _finite_float(node.get("ui_y"), 0.0) * base[1],
                 nz * base[2],
             ),
         )
@@ -745,16 +771,20 @@ def _sort_draw_schedule_slots(
         return []
     z_by_idx: dict[int, float | None] = {}
     entity_orders: set[int] = set()
-    has_entity_slots = False
+    walked_slots = False
     for idx, slot in enumerate(slots):
         z_by_idx[idx] = _slot_prefab_z(slot, order_z_by_path, entity_z_by_path)
         item = slot.get("item") if isinstance(slot.get("item"), dict) else {}
-        if item.get("from_entity"):
-            has_entity_slots = True
-            try:
-                entity_orders.add(int(slot.get("order", 0) or 0))
-            except (TypeError, ValueError):
-                pass
+        if "from_entity" in item:
+            # Walked prefab records carry the key for background nodes too
+            # (`from_entity: False`), so its mere presence means this is a
+            # walked project, not a synthetic raw document.
+            walked_slots = True
+            if item.get("from_entity"):
+                try:
+                    entity_orders.add(int(slot.get("order", 0) or 0))
+                except (TypeError, ValueError):
+                    pass
     by_order: dict[int, list[int]] = {}
     for idx, slot in enumerate(slots):
         try:
@@ -762,11 +792,12 @@ def _sort_draw_schedule_slots(
         except (TypeError, ValueError):
             order = 0
         by_order.setdefault(order, []).append(idx)
-    # A walked project always marks its entity-prefab nodes (`from_entity`);
-    # only those order groups are re-sorted by z.  A synthetic/legacy raw
-    # document with no entity flags at all follows the generic same-order rule
-    # instead.
-    affected_orders = entity_orders if has_entity_slots else set(by_order)
+    # A walked project marks every slot with `from_entity` (True for entity
+    # prefab nodes, False for background nodes): only entity order groups are
+    # re-sorted by z, background-only groups keep legacy (order, dfs).  Only a
+    # synthetic/legacy raw document with no `from_entity` key anywhere follows
+    # the generic same-order z rule.
+    affected_orders = entity_orders if walked_slots else set(by_order)
     z_sorted_orders: set[int] = set()
     for order, idxs in by_order.items():
         if order not in affected_orders:
@@ -1348,7 +1379,7 @@ def build_scene_model(
                 spine_candidates.append(rel)
     spine_entries: list[dict[str, Any]] = []
     skel_bytes_by_name: dict[str, bytes] = {}
-    ignored_cloud_spines: list[str] = []
+    ignored_cloud_spines: list[tuple[str, str, str]] = []
     for sp_raw in raw_prefab.get("spines") or []:
         sda = sp_raw.get("sda")
         if not sda or not sda.get("bundle") or not sda.get("pid"):
@@ -1368,13 +1399,20 @@ def build_scene_model(
         if not atlas_name.lower().endswith(".atlas"):
             atlas_name = Path(atlas_name).stem + ".atlas"
         sp_raw["_skel_name"] = skel_name
-        if _is_cloud_overlay_spine(sp_raw, skel_name):
+        cloud_reason = _cloud_overlay_reason(sp_raw, skel_name)
+        if cloud_reason is not None:
             # Game-only anti-censorship overlay: never part of a wallpaper.
             # Keep its raw node out of `spine_entries` (and therefore out of
             # the emitted `spines` list, `is_main` selection and animation
             # checks).  Its draw_schedule slot still occupies a rank in the
             # slot list below, so every other layer keeps its existing z value.
-            ignored_cloud_spines.append(str(sp_raw.get("path") or sp_raw.get("node_name") or skel_name))
+            ignored_cloud_spines.append(
+                (
+                    cloud_reason,
+                    str(sp_raw.get("node_name") or sp_raw.get("_skel_name") or "(unnamed)"),
+                    str(sp_raw.get("path") or ""),
+                )
+            )
             continue
         skel_bytes = read_skel_bytes(store, unit_info)
         # Only emit an animation the skeleton really has: the runtime throws on
@@ -1408,9 +1446,20 @@ def build_scene_model(
             }
         )
     if ignored_cloud_spines:
+        shown: list[str] = []
+        for reason, node, path in ignored_cloud_spines[:3]:
+            if reason == "path":
+                shown.append(f"{node} [path contains HarmoniousMask: {path or '(no path)'}]")
+            else:
+                shown.append(f"{node} [MainUI_Cloud.skel fallback, path: {path or '(no path)'}]")
+        more = (
+            f"; +{len(ignored_cloud_spines) - 3} more"
+            if len(ignored_cloud_spines) > 3
+            else ""
+        )
         warnings.append(
             f"ignored {len(ignored_cloud_spines)} HarmoniousMask cloud overlay spine(s) "
-            "(MainUI_Cloud is not part of the wallpaper)"
+            "(MainUI_Cloud is not part of the wallpaper): " + "; ".join(shown) + more
         )
     # Main spine = the skeleton that owns the action animations (the character
     # skeleton); accessory skeletons only carry idle/animation.  A profile may
@@ -1779,6 +1828,7 @@ def build_scene_model(
                     calib,
                     _candidates_for(selected),
                     missing_entity_paths,
+                    warnings,
                 )
                 if missing_entity_paths
                 else {}

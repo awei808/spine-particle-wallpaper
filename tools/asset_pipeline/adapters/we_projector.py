@@ -16,7 +16,7 @@ from PIL import Image
 from ..decode import audio as audio_mod
 from spine_particle_decoder.asset_refs import read_typetree
 from spine_particle_decoder.bundle_store import BundleStore
-from ..decode.spine_unit import extract_spine_unit
+from ..decode.spine_unit import animation_exists, extract_spine_unit
 from ..errors import DependencyError, PipelineError
 from ..framing import normalize_explicit_frame_rect
 from ..frame_thumb import generate_frame_thumbnail, write_frame_thumbnail_config
@@ -26,7 +26,7 @@ from ..profiles import (
 )
 from ..shell import verify_shell, write_engine_manifest
 from . import festival as festival_mod
-from .events_builder import write_events_jsonc
+from .events_builder import collect_animation_names, write_events_jsonc
 
 PARTICLE_CONFIG_KEYS = [
     "type",
@@ -305,6 +305,8 @@ def _build_meshes(scene: dict[str, Any], profile: dict[str, Any] | None = None) 
             m["motions"] = t["motions"]
         meshes.append(m)
     for sp in scene.get("spines") or []:
+        if _is_cloud_overlay_scene_spine(sp):
+            continue
         m = {
             "type": "spine",
             "skeletonFileName": sp["skeletonFileName"],
@@ -881,15 +883,81 @@ def export_scene_assets(
     return {"exported": exported, "audio_resolved": audio_resolved, "warnings": warnings}
 
 
+def _is_ignored_cloud_asset(rel: Path) -> bool:
+    """Whether an extracted asset belongs to the ignored cloud overlay."""
+    low_parts = [part.lower() for part in rel.parts]
+    if any("harmoniousmask" in part for part in low_parts):
+        return True
+    name = rel.name.lower()
+    return name == "mainui_cloud" or name.startswith("mainui_cloud.")
+
+
+def _is_cloud_overlay_scene_spine(sp: dict[str, Any]) -> bool:
+    """Legacy cached scenes may still list a HarmoniousMask cloud spine."""
+    path = str(sp.get("path") or "").replace("\\", "/").strip("/")
+    if any(seg.lower() == "harmoniousmask" for seg in path.split("/") if seg):
+        return True
+    skel = str(sp.get("skeletonFileName") or sp.get("_skel_name") or "")
+    return Path(skel).name.lower() == "mainui_cloud.skel"
+
+
+def _scene_available_animations(
+    scene: dict[str, Any], assets_dir: Path, events: list[dict[str, Any]]
+) -> set[str]:
+    """Animation names present in any emitted spine skeleton of the project.
+
+    Reads the skeleton files already materialised in ``assets_dir`` (both the
+    cached-extracted and source-backed project paths write them before this
+    runs).  Used by festival greeting selection to keep ``greet`` when the
+    skin's skeleton has it, instead of copying an arbitrary first greet event.
+    """
+    candidates: set[str] = {"greet", "idle", "animation"}
+    candidates.update(collect_animation_names(events))
+    for sp in scene.get("spines") or []:
+        if not isinstance(sp, dict) or _is_cloud_overlay_scene_spine(sp):
+            continue
+        anim = sp.get("animationName")
+        if isinstance(anim, str) and anim:
+            candidates.add(anim)
+    available: set[str] = set()
+    for sp in scene.get("spines") or []:
+        if not isinstance(sp, dict) or _is_cloud_overlay_scene_spine(sp):
+            continue
+        skel_name = str(sp.get("skeletonFileName") or "")
+        if not skel_name:
+            continue
+        path = assets_dir / skel_name
+        if not path.is_file():
+            continue
+        try:
+            raw = path.read_bytes()
+        except OSError:
+            continue
+        for name in candidates:
+            if name not in available and animation_exists(raw, name):
+                available.add(name)
+    return available
+
+
 def _copy_extracted_assets(
     src_dir: Path, assets_dir: Path, *, resolve_audio: bool
 ) -> None:
-    """Copy a cached ``extracted/<slug>/assets`` tree into a project assets dir."""
+    """Copy a cached ``extracted/<slug>/assets`` tree into a project assets dir.
+
+    Older extracted packages may still contain the ignored HarmoniousMask
+    cloud overlay files (``MainUI_Cloud.{skel,atlas,png}`` / HarmoniousMask
+    paths); never copy them and clean any stale copies in the destination.
+    """
     assets_dir.mkdir(parents=True, exist_ok=True)
+    for p in sorted(assets_dir.rglob("*")):
+        if p.is_file() and _is_ignored_cloud_asset(p.relative_to(assets_dir)):
+            p.unlink()
     for p in sorted(src_dir.rglob("*")):
         if not p.is_file():
             continue
         rel = p.relative_to(src_dir)
+        if _is_ignored_cloud_asset(rel):
+            continue
         if not resolve_audio and rel.parts and rel.parts[0] in ("voice", "bgm"):
             continue
         dest = assets_dir / rel
@@ -1007,6 +1075,7 @@ def _project_scene_into(
     # their cached OGGs unless an existing custom event already covers the
     # holiday (the calibrated S9/S8/S6 wallpapers stay unchanged).
     if festival_manifest is not None:
+        available_animations = _scene_available_animations(scene, assets_dir, events)
         festival_ok = festival_mod.apply_festival_voices(
             cfg,
             events,
@@ -1015,6 +1084,7 @@ def _project_scene_into(
             resolve_audio=resolve_audio,
             exported=exported,
             warnings=warnings,
+            available_animations=available_animations,
         )
         if not festival_ok:
             audio_resolved = False
