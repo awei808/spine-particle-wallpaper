@@ -551,6 +551,104 @@ function main(): void {
       maxYb < 1e-3 && maxXb - minXb > 90 && maxXb - minXb <= 100.001,
       `maxY=${maxYb.toExponential(2)} xSpan=${(maxXb - minXb).toFixed(3)}`
     );
+
+    // 组合 X+Y：Unity Euler 顺序 Z→X→Y（矩阵 Ry·Rx·Rz）。
+    // Benten_S3 fx_greet_xuehua：type=8, rotX=90, rotY=90, startSpeed=7。
+    // 本地 +Z --Rx90--> -Y --Ry90--> -Y（旧顺序 Rx·Ry·Rz 会得到 +X，差 90°）。
+    const bentenCfg = makeBase({
+      maxNumParticles: 1,
+      nodeQuat: [0, 0, 0, 1],
+      startSpeed: K(7),
+      startLifetime: K(10),
+      emission: { rateOverTime: K(0), bursts: [{ time: 0, count: K(1) }] },
+      shape: {
+        enabled: true,
+        type: 8,
+        angle: 0,
+        radius: 0,
+        length: 5,
+        radiusThickness: 0,
+        arc: 360,
+        arcMode: 0,
+        boxX: 1,
+        boxY: 1,
+        boxZ: 1,
+        offsetX: 0,
+        offsetY: 0,
+        rotZ: 0,
+        rotX: 90,
+        rotY: 90,
+      },
+    });
+    const benten = run(bentenCfg);
+    const bp = benten.particles[0];
+    chk(
+      'ConeVolume(8) rotX=90,rotY=90 +Z 轴向：Unity Z→X→Y 得 -Y（旧顺序得 +X，差 90°）',
+      !!bp &&
+        near(bp.vx, 0, 1e-4) &&
+        near(bp.vy, -7, 1e-4) &&
+        near(bp.vz, 0, 1e-4),
+      bp
+        ? `v=(${bp.vx.toFixed(3)},${bp.vy.toFixed(3)},${bp.vz.toFixed(3)})`
+        : 'none'
+    );
+    chk(
+      'ConeVolume(8) 组合旋转的轴向位移同样落在 -Y（屏幕 x≈0、y∈[-5,0]）',
+      !!bp && Math.abs(bp.x) < 1e-3 && bp.y <= 1e-6 && bp.y >= -5.001,
+      bp
+        ? `p=(${bp.x.toFixed(3)},${bp.y.toFixed(3)},${bp.z.toFixed(3)})`
+        : 'none'
+    );
+
+    // Box(5) 组合 X+Y：原 XY 面法向 +Z → -Y（平面落 XZ）；位置 (x,y,0) →
+    // Rx90 得 (x,0,y) → Ry90 得 (y,0,-x)：屏幕 x = 原 y（跨度=boxY=40），
+    // 屏幕 y=0，深度 z = -原 x（跨度=boxX=100）。
+    const boxXY = run(
+      makeBase({
+        maxNumParticles: 200,
+        emission: {
+          rateOverTime: K(0),
+          bursts: [{ time: 0, count: K(200) }],
+        },
+        shape: {
+          enabled: true,
+          type: 5,
+          angle: 25,
+          radius: 1,
+          radiusThickness: 1,
+          arc: 360,
+          arcMode: 0,
+          boxX: 100,
+          boxY: 40,
+          boxZ: 1,
+          offsetX: 0,
+          offsetY: 0,
+          rotZ: 0,
+          rotX: 90,
+          rotY: 90,
+        },
+      })
+    );
+    let maxYxy = 0;
+    let maxAbsXxy = 0;
+    let maxAbsZxy = 0;
+    for (const pt of boxXY.particles) {
+      maxYxy = Math.max(maxYxy, Math.abs(pt.y));
+      maxAbsXxy = Math.max(maxAbsXxy, Math.abs(pt.x));
+      maxAbsZxy = Math.max(maxAbsZxy, Math.abs(pt.z));
+    }
+    chk(
+      'Box(5) rotX=90,rotY=90：平面法向 +Z→-Y（屏幕 y≈0），x 跨度受 boxY=40、|z| 受 boxX=100',
+      boxXY.particles.length === 200 &&
+        maxYxy < 1e-3 &&
+        maxAbsXxy <= 20.001 &&
+        maxAbsXxy > 16 &&
+        maxAbsZxy <= 50.001 &&
+        maxAbsZxy > 40,
+      `maxY=${maxYxy.toExponential(2)} max|X|=${maxAbsXxy.toFixed(
+        2
+      )} max|Z|=${maxAbsZxy.toFixed(2)}`
+    );
   }
 
   /* ── ⑤ Billboard + RenderAlignment=Velocity 用实际每帧速度 ── */
