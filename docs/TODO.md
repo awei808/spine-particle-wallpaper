@@ -202,6 +202,45 @@
 - **5 个皮肤角色 `animationName` 不是 `idle`**（源 prefab 默认动画）：`Aoling_S3`=`touch1`、`Aria_S2`=`chat`、
   `Netsuki_S3`=`touch2`、`Silenus_S4`=`enter`、`TsukinoMiyo_S3`=`enter`；空闲截图看起来正常，需确认游戏里初始是否应为 `idle`。
 
+### 1.10 2026-12-29 排查记录（只查未修；5 个子代理）
+
+> 来源：用户反馈 + 5 路子代理只读调查（引擎粒子范围审计 / Andrea_S4 光轮+Aurora_S5 蝴蝶 / 镜头变化 / 无 BGM / Alisa_S3 背景盖人）。
+> 数据基准：110 个最终输出（`work/_final_test/batch/wallpapers/`）+ `work/extracted/*/scene.json`（1290 个 ParticleSystem）。
+> 同日已把 110 个新版部署到 WE `myprojects`（更新 23 + 新建 87；旧 23 个整体备份在
+> `work/backups/2026-12-29_pre_final_deploy/we-myprojects`，旧备份与 WE 中的早期副本已删除）。
+
+**A. 已定位的具体缺陷（按严重度）**
+
+- **Alisa_S3「greet/touch2 时背景盖住人物」**：
+  - 盖屏的是游戏本就有的全屏绘本页动作特效 `fx_greet01/02_*`（`kuang` 信纸框 → `renwu` 素描 → `bendi` 温室 → `sedi` 纯米色底板，EffectOrder=3 在角色之上、`Layer_04` 信纸框之下，游戏里也是盖 3–4 秒）；`Background_17` 常显但中央透明。
+  - 根因 1：`scene_model.py:2183, 2212-2240` 动作特效组内 z 按 dfs 递增赋，忽略 `sortingFudge`（prefab：`kuang -4.0 → renwu -3.8/-3.6/-3.4 → bendi -3.2/-3.0 → sedi -2.9`，Unity 值越小越靠前）；管线从未输出 `fudgeToZ`，引擎 `sortingFudge` 无效（`ParticleAnimator.ts:3398-3403`）→ `sedi` 底板反到最前成空白米色面板。全量：14 个皮肤的动作特效组 fudge 与 dfs 相反（仅 Alisa_S3 造成整屏遮挡），19 个皮肤部分组非单调。
+  - 根因 2：`action_effects.py:134-148` 混用普通态/誓约池，把 `MarryAction` 行的 `EffectId=9008153` 泄漏成普通态 `touch2` 绑定（游戏普通态 touch2 无特效）；默认 `actionPhase=postMarry` 使事件改名 `_marry`，自动问候与 3/9 个触摸事件都会放整页绘本。真正 `touch1` 只有星形闪光。
+  - 修复方向：组内按 `sortingFudge` 降序（同值 dfs）重排 + 单测；`action_effects.py` 区分非誓约池/誓约池；产品决策：壁纸是否跳过全屏转场类动作特效（或该皮肤单独覆盖）。**非上轮 z 修复引入**（12-19 起即如此）。
+- **Andrea_S4 光轮 `shanxing` 不转**：prefab 真值 `looping=false, lengthInSec=3, startLifetime=3, maxNumParticles=1, burst@0=1, startRotation=0, rotation 10°/s 常量, ringBufferMode=1(PauseUntilReplaced)`。修复前（looping 缺省 true）每 3s burst 替换粒子 → 角度 30°→0° 回退；修复后只发 1 颗、转到 30° 被 PauseUntilReplaced 冻结。属 Unity 语义真值；若壁纸要常转：profile `particleOverrides.shanxing` 设 `ringBufferMode: 2`（实测 rot 连续累计）或 `startLifetime` 99999（勿改回 `looping:true`）。
+- **Aurora_S5 蝴蝶（touch1 `fx_touch1_yinpu_q`）**：
+  - 蝴蝶变小：主因 `startRotation3D` X=-78.25°/Y=22° 被运行时 2×2 投影倾斜到 Billboard（`ParticleAnimator.ts:4838-4861, 8852-8855`），再叠 2D 速度朝向 → 实测四边形 152.6×69.0 vs 名义 198.2×198.2（面积 13%）；`startSize`/`size3D`/UV 4×4 帧/`unitScale` 均正确；相对 12-19 baseline 另有 `localScale` 1.0→0.82（Point_Root 挂载缩放真值）。Unity Billboard+Velocity 是否吃 X/Y 需 BakeMesh 核对；短期 profile 置 `startRotationX/Y=0` 或运行时对 Billboard 仅保留 Z/速度对齐。
+  - 「圆柱螺旋线拖尾」：轨迹是平行直线；根因 `textureMode=Tile` 的 UV `dist` 用引擎世界单位（`ParticleAnimator.ts:7712-7716, 9047-9057`）→ 256² 噪声每 ~9.8 设计 px 平铺一次，250–415 px 丝带重复 25–42 次成条纹/摩尔纹；Unity 按 Unity 世界距离（37.5 设计 px/单位）应一格 750 设计 px（当前偏密 ~76.7×，即使按 prefab 单位也 2×）。修法：`u=(dist_engine/(unitScale×37.5)+drift)×ST.x`，mask U 同步；mipmap 已生效。另：trail 独立材质缺 `_mask02`/raodong（9 粒子/4 皮肤，含本粒子）。
+- **动作特效 / 粒子实现缺陷 P0**（`docs/TODO.md §1.5` 未覆盖的新条目）：
+  - UV `startFrame` 被当帧号（Unity 是 0..1 归一化相位）→ 19 粒子/10 皮肤（`Satya_S2 shuye02~04`、`Aurora_S5`、`Andrea_S4` 等）；`ParticleAnimator.ts:8474-8508`。
+  - `Emission.rateOverTime` 非恒定模式全退化成 `t=0` 常量 → 54 粒子/19 皮肤；`ParticleAnimator.ts:6560`。
+  - `Noise.strength` 曲线 / `positionAmount` TwoConstants 被解成常量 → 37 粒子/11 皮肤；`particle.py:1576,1590`。
+  - `LimitVelocity.magnitude` 曲线仅出生采样一次 → 26 粒子/14 皮肤；`ParticleAnimator.ts:4887-4889`。
+  - Main `startSpeed/startLifetime` Curve/TwoCurves 只在 `t=0` 采样 → 12 粒子/6 皮肤；`ParticleAnimator.ts:4757`。
+  - `FX_qqc/FX_rongjie_ruanbian(_add)` 溶解 shader 未实现（当普通粒子；`_Alpha` 误乘 RGB、`_add` 不预乘）→ 34 粒子/10 皮肤（Lilyiro_S5/Ennis_S4 `hudie`、Dreizehn_S4 `guang`、Benten_S3 `diandian` 等）。
+  - `Legacy Shaders/Particles/Alpha Blended Ex` 的 `_TintColor` 被丢（`material.py:106` 映射 None，应为 `_TINT2`）→ 10 个非中性粒子/9 皮肤（`FX_yan01_y_blended`、`FX_glow116`、`FX_shizi06_bEX` 等）。
+  - Trail 独立材质缺 `_mask02`/raodong（9 粒子/4 皮肤）；`_UV_t`/mask02/raodong 漂移用 `systemTime` 而非全局 `_Time.y`（121/10/25/125 粒子）。
+- **粒子缺陷 P1**（按序）：UV `cycles<1` 被钳到 1（`Benten_S3 shui (3)`）；Shape Sphere/Hemisphere in-plane 用 2D 圆盘近似（115 粒子/37 皮肤）；Box 不采 `m_Scale.z` 体积+56 粒子缺 `boxZ`（30 个 3D 朝向 Box 可见）；`ForceModule.z` 未解码（5 个有效：`Dreizehn_S4 lizi*` 力全丢、`SakuyaMako_S4 fx_greet_huaban*`）；`startRotation3D` 2×2 + Z 顺序 + Velocity 丢 Z roll（`Aurora_S5` 等 3 个混合轴 billboard）；`arcMode=1/2` 当随机（6 粒子/3 皮肤）；无 Shape 分支不写 `p.localRot`（24 粒子）；Renderer `min/maxParticleSize`/`allowRoll` 未解码、`renderMode=4` 无 mesh 静默回退（13 粒子）；`sortingFudge` 不生效（874/1290 非零）；动作 `rateOverDistance` 静止发射器零发射（`QingDai_S2 fx_touch2_shan/bao/sui`）；动作 prefab looping 被强 one-shot（7 警告）；trail width mode2 / detached / maxPoints；SubEmitter inherit/prewarm/ringBuffer 近似。低优先/0 使用项（Collision/Trigger/Lights/ExternalForces/InheritVelocity 等）见子代理报告。
+
+**B. 镜头变化皮肤（9 个，当前引擎不支持）**
+
+- 机制：背景 prefab 根 `Animator`（`SoulSpineCell.RootAnimator`：`GotoAppearState` 播 `enter`（誓约 `enter_marry`）；热区点击也 `PlayRootAnimator(name)`），clip 在 `07_animations/dressspine.ab`（10 controller/26 clip，StreamedClip 已可完整解码），动根 `scale/anchoredPosition/eulerZ`（个别动子节点/视差）。
+- 名单（与 `enterAction` 非空集合一致）：`Superbia_S2`、`Aria_S2`、`TsukinoMiyo_S3`（enter + greet + touch2）、`Aoling_S3`、`Philodoxy_S3`（多层视差）、`Haliva_S3`、`Clarice_S3`、`Andrea_S4`、`Silenus_S4`（touch 为子层动画）。
+- 现状：管线不识别 `Animator`（`prefab_walk.py` 只认旧式 `Animation`），数据全丢；引擎无任何按动作/进入的相机动画（只有静态 `fitAspect/fitAdaptive/frameRect`）。兼容方案：管线提取 `animatorTracks → config.cameraTracks`；引擎用公共 `THREE.Group` 包住全部 2D 层做根 scale/平移/旋转，在 `showDialogue → playActionEffects` 汇合点按动画名触发，进入时播 `enter`；热区/字幕锚点随根变换；估计 3–5 人日（先脚本直写 config 验证 0.5–1 人日）。另：5 个皮肤 `animationName` 被当常驻循环播（`TsukinoMiyo_S3/Silenus_S4=enter`、`Aria_S2=chat`、`Aoling_S3=touch1`、`Netsuki_S3=touch2`），应改为 `idle` 常驻 + `enter` 一次性；`Dolores_S2 TweenScale` 未实现。
+
+**C. BGM 调查（无需修）**
+
+- 110 个皮肤全部有 BGM（`scene.json`/`manifest.json`/config/`assets/bgm/*.ogg` 齐全，与表 `CfgSoulResTable.SpineBGM` 一致）；67 个专属、38 个共用 18 首、5 个通用曲：`HagakureRuri_S2`/`Virgina_S2`→`BGM_SkinMusic01`（主城）、`Satya_S2`→02、`Netsuki_S2`→03、`Asuna_S9`→`Anniversary_03`（三周年）。运行时正常，无 warning。
+
 ## 2. 已知限制
 
 | 坑 | 说明 |
