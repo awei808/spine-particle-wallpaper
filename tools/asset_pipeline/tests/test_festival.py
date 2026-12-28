@@ -199,6 +199,48 @@ class FestivalProjectionTest(unittest.TestCase):
             self.assertEqual(len(events), 5)
             self.assertEqual(len(exported["audio"]), 4)
 
+    def test_festival_event_uses_the_skins_own_greet_animation(self):
+        # Andrea_S3 / TsukinoMiyo_S2 / Ithil_S2 / Aoling_S2 ship greet1 + greet2 and no
+        # `greet`: a literal `greet` is in no skeleton, so validate --ts rejects the project.
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            manifest = _manifest_for(root)
+            assets = root / "assets"
+            cfg = self._base_cfg()
+            events = [
+                {"id": "game:1", "kind": "chat", "animation": "chat", "voice": "a.ogg"},
+                {"id": "game:2", "kind": "greet", "animation": "greet1", "voice": "b.ogg"},
+                {"id": "game:3", "kind": "greet", "animation": "greet2", "voice": "c.ogg"},
+            ]
+            exported = {"audio": []}
+            warnings: list[str] = []
+            ok = fm.apply_festival_voices(
+                cfg,
+                events,
+                manifest,
+                assets_dir=assets,
+                resolve_audio=True,
+                exported=exported,
+                warnings=warnings,
+            )
+            self.assertTrue(ok)
+            added = events[3:]
+            self.assertEqual(len(added), 4)
+            self.assertEqual([e["animation"] for e in added], ["greet1"] * 4)
+            # and with no greet event at all the old default stays
+            bare = [{"id": "game:1", "kind": "chat", "animation": "chat", "voice": "a.ogg"}]
+            ok2 = fm.apply_festival_voices(
+                cfg,
+                bare,
+                manifest,
+                assets_dir=assets,
+                resolve_audio=True,
+                exported=exported,
+                warnings=warnings,
+            )
+            self.assertTrue(ok2)
+            self.assertEqual([e["animation"] for e in bare[1:]], ["greet"] * 4)
+
     def test_existing_custom_festival_events_are_kept(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)

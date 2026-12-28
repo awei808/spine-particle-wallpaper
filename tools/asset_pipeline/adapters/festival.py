@@ -786,8 +786,29 @@ def _voice_basenames(events: Iterable[dict[str, Any]]) -> set[str]:
     return out
 
 
+def _greet_animation(events: Iterable[dict[str, Any]]) -> str:
+    """Animation a festival greeting should play: the skin's own greet animation.
+
+    Most skins name it ``greet``; some (Andrea_S3, TsukinoMiyo_S2, Ithil_S2, Aoling_S2)
+    only ship ``greet1`` / ``greet2``. A literal ``greet`` is then absent from every
+    skeleton — the event cannot play and ``validate --ts`` rejects the project — so use
+    the animation of the skin's first ``greet``-kind event and fall back to ``greet``
+    only when the skin has no greet event at all. Call before festival events are
+    appended, otherwise this picks a festival event itself.
+    """
+    for ev in events:
+        if isinstance(ev, dict) and ev.get("kind") == "greet":
+            anim = ev.get("animation")
+            if isinstance(anim, str) and anim:
+                return anim
+    return "greet"
+
+
 def festival_event(
-    defn: dict[str, Any], voice: dict[str, Any], event_id: str | None = None
+    defn: dict[str, Any],
+    voice: dict[str, Any],
+    event_id: str | None = None,
+    animation: str = "greet",
 ) -> dict[str, Any]:
     return {
         "id": event_id or str(defn["event_id"]),
@@ -798,7 +819,7 @@ def festival_event(
         "phase": "festival",
         "when": copy.deepcopy(defn["when"]),
         "pick": {"priority": int(defn["priority"]), "quota": {"max": 1, "per": "day"}},
-        "animation": "greet",
+        "animation": animation,
         "text": str(voice.get("text") or ""),
         "textTime": int(voice.get("text_time") or 0) or 6,
         "voice": str(voice.get("basename") or ""),
@@ -836,6 +857,7 @@ def apply_festival_voices(
             voice_by_holiday[item["holiday"]] = item
 
     present = _voice_basenames(events)
+    greet_animation = _greet_animation(events)
     audio_ok = True
     added_any = False
     for defn in HOLIDAYS:
@@ -893,7 +915,7 @@ def apply_festival_voices(
             while event_id in existing_ids:
                 event_id = f"custom:festival-{key}-greet-{suffix}"
                 suffix += 1
-        events.append(festival_event(defn, voice, event_id=event_id))
+        events.append(festival_event(defn, voice, event_id=event_id, animation=greet_animation))
         added_any = True
     if added_any or any(isinstance(e, dict) and e.get("phase") == "festival" for e in events):
         ensure_festival_family(cfg, events)
