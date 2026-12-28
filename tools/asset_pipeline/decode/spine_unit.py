@@ -77,18 +77,63 @@ def parse_atlas_pages(atlas_text: str) -> list[dict[str, Any]]:
     return out
 
 
-def _atlas_regions_for_texture(
+def _atlas_page_for_texture(
     pages: list[dict[str, Any]], filename: str
-) -> list[tuple[int, int, int, int]] | None:
+) -> dict[str, Any] | None:
     key = Path(filename).name.lower()
     stem = Path(filename).stem.lower()
     for page in pages:
         pname = Path(str(page.get("name") or "")).name.lower()
         if pname == key or Path(pname).stem == stem:
-            return page.get("regions") or []
+            return page
     if len(pages) == 1:
-        return pages[0].get("regions") or []
+        return pages[0]
     return None
+
+
+def _atlas_regions_for_texture(
+    pages: list[dict[str, Any]], filename: str
+) -> list[tuple[int, int, int, int]] | None:
+    page = _atlas_page_for_texture(pages, filename)
+    if page is None:
+        return None
+    return page.get("regions") or []
+
+
+def fit_image_to_atlas_page(
+    img: Image.Image, page: dict[str, Any] | None
+) -> tuple[Image.Image, dict[str, Any] | None]:
+    """Resize a decoded texture to the atlas page's declared ``size:``.
+
+    Unity imports non-power-of-two textures with ``ToNearest`` scaling: the
+    atlas PNG is resampled to the nearest POT dimensions (e.g. 1921x1413 ->
+    2048x1024), while the ``.atlas`` text keeps the authored ``size: 1921,1413``
+    and region coordinates.  The game's Spine runtime normalizes UVs by the
+    page size from the atlas text, so the game renders correctly; our runtime
+    (``TextureAtlas.ts``) instead overwrites the page size with the real PNG
+    dimensions and normalizes UVs by those, so an extracted POT PNG samples the
+    wrong regions (torn/duplicated texture fragments).  Scaling the PNG back to
+    the declared page size restores the atlas text's coordinate system; the
+    resize runs on the PMA buffer (linear premultiplied space) before
+    unpremultiplication.
+
+    Returns ``(img, info)`` where ``info`` is ``None`` when no resize was
+    needed.  Multi-page atlases are matched by page name; an unmatched page in
+    a multi-page atlas is left untouched.
+    """
+    if not page:
+        return img, None
+    try:
+        pw = int(page.get("width") or 0)
+        ph = int(page.get("height") or 0)
+    except (TypeError, ValueError):
+        return img, None
+    if pw <= 0 or ph <= 0 or img.size == (pw, ph):
+        return img, None
+    old_w, old_h = img.size
+    resample = getattr(Image, "Resampling", Image).LANCZOS
+    out = img.resize((pw, ph), resample)
+    return out, {"from": [old_w, old_h], "to": [pw, ph]}
 
 
 def bleed_rgb_into_transparent(
@@ -502,6 +547,7 @@ def extract_spine_unit(
 
     texture_files: list[str] = []
     etc2_reports: list[dict[str, Any]] = []
+    atlas_resizes: list[dict[str, Any]] = []
     for tex in info.get("textures", []):
         be = store.get(tex["bundle"])
         obj = be.obj(tex["pid"])
@@ -513,6 +559,7 @@ def extract_spine_unit(
         img = img.convert("RGBA")
         tname = tex["name"] or "texture"
         fname = tname if tname.lower().endswith(".png") else tname + ".png"
+        page = _atlas_page_for_texture(atlas_pages, fname)
         if etc2_clean:
             src_arr = np.asarray(img, dtype=np.uint8)
             det = detect_pma_etc2_atlas(src_arr)
@@ -520,6 +567,9 @@ def extract_spine_unit(
                 cleaned, stats = clean_etc2_spine_pma_v3(src_arr)
                 img = Image.fromarray(cleaned, "RGBA")
                 etc2_reports.append({"file": fname, "detect": det, "stats": stats})
+        img, resize_info = fit_image_to_atlas_page(img, page)
+        if resize_info is not None:
+            atlas_resizes.append({"file": fname, **resize_info})
         if pma_unpremultiply:
             arr = np.asarray(img, dtype=np.float32)
             rgb = arr[:, :, :3]
@@ -543,4 +593,5 @@ def extract_spine_unit(
         "textures": texture_files,
         "skel_bytes_len": len(skel_raw),
         "etc2_clean": etc2_reports,
+        "atlas_resizes": atlas_resizes,
     }

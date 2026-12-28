@@ -14,9 +14,11 @@ import json
 from pathlib import Path
 from typing import Any
 
+from PIL import Image
+
 from ..adapters.events_builder import collect_animation_names, collect_voice_files
 from ..adapters.jsonc import load_jsonc
-from ..decode.spine_unit import animation_exists
+from ..decode.spine_unit import animation_exists, parse_atlas_pages
 
 
 def _read_json(path: Path) -> dict[str, Any] | None:
@@ -136,6 +138,76 @@ def validate_project(project_dir: Path | str, *, audio_resolved: bool | None = N
     if missing_mesh_files:
         errors.append(f"missing mesh asset files: {sorted(set(missing_mesh_files))}")
     report["checks"]["mesh_files"] = {"missing": sorted(set(missing_mesh_files)), "skels": sorted(skels)}
+
+    # ---- atlas page `size:` must match the PNG the runtime samples --------
+    # Unity's NPOT import (ToNearest) resizes an atlas PNG to POT dimensions
+    # without rewriting the .atlas text, while the engine (`TextureAtlas.ts`)
+    # overwrites the page size with the REAL image dimensions before computing
+    # UVs.  A mismatch therefore silently samples wrong regions (character
+    # torn into rectangular texture fragments) — the engine cannot repair it.
+    atlas_page_checks: list[dict[str, Any]] = []
+    atlas_page_mismatches: list[str] = []
+    seen_atlas_pages: set[tuple[str, str]] = set()
+    for m in cfg.get("meshes") or []:
+        if m.get("type") != "spine":
+            continue
+        atlas_fname = m.get("atlasFileName")
+        if not isinstance(atlas_fname, str) or not atlas_fname:
+            continue
+        atlas_path = assets / atlas_fname
+        if not atlas_path.is_file():
+            continue  # already reported in missing_mesh_files
+        try:
+            pages = parse_atlas_pages(atlas_path.read_text(encoding="utf-8-sig", errors="replace"))
+        except Exception as exc:
+            errors.append(f"atlas parse error: {atlas_fname}: {type(exc).__name__}: {exc}")
+            continue
+        for page in pages:
+            pname = str(page.get("name") or "")
+            pw, ph = int(page.get("width") or 0), int(page.get("height") or 0)
+            if not pname or pw <= 0 or ph <= 0:
+                continue  # legacy atlas without an explicit size line
+            key = (atlas_fname.lower(), pname.lower())
+            if key in seen_atlas_pages:
+                continue
+            seen_atlas_pages.add(key)
+            png_path = assets / Path(pname).name
+            if not png_path.is_file():
+                alt = assets / pname
+                if not alt.is_file():
+                    atlas_page_checks.append(
+                        {"atlas": atlas_fname, "page": pname, "declared": [pw, ph], "png": None, "ok": None}
+                    )
+                    continue
+                png_path = alt
+            try:
+                with Image.open(png_path) as im:
+                    iw, ih = im.size
+            except Exception as exc:
+                atlas_page_checks.append(
+                    {
+                        "atlas": atlas_fname,
+                        "page": pname,
+                        "declared": [pw, ph],
+                        "png": None,
+                        "ok": None,
+                        "error": f"{type(exc).__name__}: {exc}",
+                    }
+                )
+                continue
+            ok = (pw, ph) == (iw, ih)
+            atlas_page_checks.append(
+                {"atlas": atlas_fname, "page": pname, "declared": [pw, ph], "png": [iw, ih], "ok": ok}
+            )
+            if not ok:
+                msg = f"atlas page size {pw}x{ph} != png {iw}x{ih} ({pname})"
+                if msg not in atlas_page_mismatches:
+                    atlas_page_mismatches.append(msg)
+                    errors.append(msg)
+    report["checks"]["atlasPages"] = {
+        "pages": atlas_page_checks,
+        "mismatches": atlas_page_mismatches,
+    }
 
     skel_bytes: dict[str, bytes] = {}
     for name, path in skels.items():
