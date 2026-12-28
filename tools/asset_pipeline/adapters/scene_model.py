@@ -84,6 +84,21 @@ def _spine_is_main_fallback(sp_raw: dict[str, Any]) -> bool:
     return False
 
 
+def _is_cloud_overlay_spine(sp_raw: dict[str, Any], skel_name: str | None = None) -> bool:
+    """Whether a raw spine node is the game's HarmoniousMask cloud overlay.
+
+    The ``HarmoniousMask`` subtree (usually ``MainUI_Cloud`` under
+    ``SoulDress_<char>/HarmoniousMask/``) is a game-only anti-censorship layer;
+    wallpapers must not ship it.  Match the generic prefab path segment, with
+    the ``MainUI_Cloud.skel`` skeleton as a fallback for odd/moved nodes.
+    """
+    path = str(sp_raw.get("path") or "").replace("\\", "/").strip("/")
+    if any(seg.lower() == "harmoniousmask" for seg in path.split("/") if seg):
+        return True
+    name = str(skel_name or sp_raw.get("_skel_name") or "").replace("\\", "/")
+    return Path(name).name.lower() == "mainui_cloud.skel"
+
+
 def _select_main_spine(
     spine_entries: list[dict[str, Any]],
     skel_bytes_by_name: dict[str, bytes],
@@ -1333,6 +1348,7 @@ def build_scene_model(
                 spine_candidates.append(rel)
     spine_entries: list[dict[str, Any]] = []
     skel_bytes_by_name: dict[str, bytes] = {}
+    ignored_cloud_spines: list[str] = []
     for sp_raw in raw_prefab.get("spines") or []:
         sda = sp_raw.get("sda")
         if not sda or not sda.get("bundle") or not sda.get("pid"):
@@ -1345,13 +1361,22 @@ def build_scene_model(
                 f"spine SDA resolve failed for {sp_raw.get('node_name')}: {type(exc).__name__}: {exc}"
             )
             continue
-        skel_bytes = read_skel_bytes(store, unit_info)
         skel_name = unit_info["skeleton"]["name"]
         if not skel_name.lower().endswith(".skel"):
             skel_name = Path(skel_name).stem + ".skel"
         atlas_name = unit_info["atlas"]["name"]
         if not atlas_name.lower().endswith(".atlas"):
             atlas_name = Path(atlas_name).stem + ".atlas"
+        sp_raw["_skel_name"] = skel_name
+        if _is_cloud_overlay_spine(sp_raw, skel_name):
+            # Game-only anti-censorship overlay: never part of a wallpaper.
+            # Keep its raw node out of `spine_entries` (and therefore out of
+            # the emitted `spines` list, `is_main` selection and animation
+            # checks).  Its draw_schedule slot still occupies a rank in the
+            # slot list below, so every other layer keeps its existing z value.
+            ignored_cloud_spines.append(str(sp_raw.get("path") or sp_raw.get("node_name") or skel_name))
+            continue
+        skel_bytes = read_skel_bytes(store, unit_info)
         # Only emit an animation the skeleton really has: the runtime throws on
         # unknown names.  Accessory skeletons (`*_BJ_01/02/03`) ship a single
         # `animation` while their prefab still says `startingAnimation: idle`.
@@ -1372,7 +1397,6 @@ def build_scene_model(
                 }
             )
         skel_bytes_by_name[skel_name] = skel_bytes
-        sp_raw["_skel_name"] = skel_name
         spine_entries.append(
             {
                 "raw": sp_raw,
@@ -1382,6 +1406,11 @@ def build_scene_model(
                 "animation": animation,
                 "is_main": False,
             }
+        )
+    if ignored_cloud_spines:
+        warnings.append(
+            f"ignored {len(ignored_cloud_spines)} HarmoniousMask cloud overlay spine(s) "
+            "(MainUI_Cloud is not part of the wallpaper)"
         )
     # Main spine = the skeleton that owns the action animations (the character
     # skeleton); accessory skeletons only carry idle/animation.  A profile may
@@ -1662,6 +1691,9 @@ def build_scene_model(
                     ],
                 }
             )
+        # Deliberately use the raw spine list (ignored HarmoniousMask clouds
+        # included): their slots still occupy a z rank, exactly like skipped
+        # limit images, so every emitted spine/layer keeps its previous z value.
         bg_spines = [s for s in raw_prefab.get("spines") or [] if not s.get("from_entity")]
         ent_spines = [s for s in raw_prefab.get("spines") or [] if s.get("from_entity")]
         for sp in bg_spines:

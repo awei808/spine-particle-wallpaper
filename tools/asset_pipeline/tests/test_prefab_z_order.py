@@ -20,6 +20,7 @@ from tools.asset_pipeline.adapters.scene_model import (
     _sort_draw_schedule_slots,
     build_scene_model,
 )
+from tools.asset_pipeline.adapters.we_projector import _build_meshes
 
 _ENTITY_PREFIX = "Point_Root/SoulSpineCell/SpineRoot/"
 
@@ -255,7 +256,7 @@ class PrefabZOrderTest(unittest.TestCase):
                 image(2, "Sofa", dfs=21, ui_wz=2.0, node_name="Image_02"),
             ],
             spines=[
-                spine("Cloud", pid=1, dfs=17, ui_wz=-10.0),
+                spine("FrontSpine", pid=1, dfs=17, ui_wz=-10.0),
                 spine("Main", pid=2, dfs=19, ui_wz=0.0),
                 spine("BG_02_MR", pid=3, dfs=22, ui_wz=1.0),
                 spine("BG_01_MR", pid=4, dfs=23, ui_wz=1.0),
@@ -266,14 +267,14 @@ class PrefabZOrderTest(unittest.TestCase):
         z_main = _spine_z(scene, "Main.skel")
         z_bg02 = _spine_z(scene, "BG_02_MR.skel")
         z_bg01 = _spine_z(scene, "BG_01_MR.skel")
-        z_cloud = _spine_z(scene, "Cloud.skel")
+        z_front_spine = _spine_z(scene, "FrontSpine.skel")
         # Bottom → top (config z ascending): +2 sofa, +1 BG_MR (dfs order),
-        # character 0, -2 front image, -10 cloud.
+        # character 0, -2 front image, -10 front spine.
         self.assertLess(z_sofa, z_bg02)
         self.assertLess(z_bg02, z_bg01)
         self.assertLess(z_bg01, z_main)
         self.assertLess(z_main, z_front)
-        self.assertLess(z_front, z_cloud)
+        self.assertLess(z_front, z_front_spine)
 
     # ①b entity image z is resolved by re-walking the entity prefab standalone
     # (image records do not carry ui_wz in raw_prefab yet).
@@ -328,23 +329,80 @@ class PrefabZOrderTest(unittest.TestCase):
         self.assertLess(_tex_z(scene, "Sofa"), z_main)
         self.assertLess(z_main, _tex_z(scene, "Front"))
 
-    # ② HarmoniousMask cloud at z=-10 is drawn in front of the character.
-    def test_harmonious_mask_cloud_in_front_of_character(self):
+    # ② HarmoniousMask cloud overlay is never emitted and does not move other
+    # layers' z values.
+    def test_harmonious_mask_cloud_ignored_and_other_layers_z_unchanged(self):
+        spine = self.b.spine
+        image = self.b.image
+        main = spine("Main", pid=2, dfs=20, ui_wz=0.0)
+        cloud_kwargs = dict(pid=1, dfs=18, ui_wz=-10.0)
+        cloudy = self.b.build(
+            images=[
+                image(1, "Bg", order=1, dfs=1, ui_wz=0.0, from_entity=False),
+                image(2, "After", order=4, dfs=30, ui_wz=0.0, from_entity=False),
+            ],
+            spines=[
+                spine(
+                    "Cloud",
+                    path=f"{_ENTITY_PREFIX}SoulDress_N/HarmoniousMask/SoulDress_Cloud_Person",
+                    **cloud_kwargs,
+                ),
+                main,
+            ],
+        )
+        kept = self.b.build(
+            images=[
+                image(1, "Bg", order=1, dfs=1, ui_wz=0.0, from_entity=False),
+                image(2, "After", order=4, dfs=30, ui_wz=0.0, from_entity=False),
+            ],
+            spines=[
+                spine(
+                    "Cloud",
+                    path=f"{_ENTITY_PREFIX}SoulDress_N/Other/SoulDress_Cloud_Person",
+                    **cloud_kwargs,
+                ),
+                spine("Main", pid=2, dfs=20, ui_wz=0.0),
+            ],
+        )
+        self.assertNotIn("Cloud.skel", [s["skeletonFileName"] for s in cloudy["spines"]])
+        self.assertNotIn(
+            "HarmoniousMask",
+            " ".join(str(s.get("path") or "") for s in cloudy["spines"]),
+        )
+        self.assertTrue(
+            any("ignored 1 HarmoniousMask" in w for w in cloudy.get("warnings") or [])
+        )
+        self.assertIn("Cloud.skel", [s["skeletonFileName"] for s in kept["spines"]])
+        # Config meshes built from the scene must not contain the cloud either.
+        self.assertFalse(
+            any(
+                m.get("type") == "spine" and m.get("skeletonFileName") == "Cloud.skel"
+                for m in _build_meshes(cloudy, {"emitIsCharacter": True})
+            )
+        )
+        # Every non-cloud spine/texture keeps the exact same z as before.
+        self.assertEqual(_spine_z(cloudy, "Main.skel"), _spine_z(kept, "Main.skel"))
+        self.assertEqual(_tex_z(cloudy, "Bg"), _tex_z(kept, "Bg"))
+        self.assertEqual(_tex_z(cloudy, "After"), _tex_z(kept, "After"))
+
+    def test_mainui_cloud_skeleton_fallback_ignored_without_mask_path(self):
         spine = self.b.spine
         scene = self.b.build(
             spines=[
                 spine(
-                    "Cloud",
+                    "MainUI_Cloud",
                     pid=1,
                     dfs=18,
                     ui_wz=-10.0,
-                    path=f"{_ENTITY_PREFIX}SoulDress_N/HarmoniousMask/SoulDress_Cloud_Person",
+                    path=f"{_ENTITY_PREFIX}SoulDress_N/Other/SoulDress_Cloud_Person",
                 ),
                 spine("Main", pid=2, dfs=20, ui_wz=0.0),
             ]
         )
-        self.assertGreater(
-            _spine_z(scene, "Cloud.skel"), _spine_z(scene, "Main.skel")
+        self.assertNotIn("MainUI_Cloud.skel", [s["skeletonFileName"] for s in scene["spines"]])
+        self.assertIn("Main.skel", [s["skeletonFileName"] for s in scene["spines"]])
+        self.assertTrue(
+            any("ignored 1 HarmoniousMask" in w for w in scene.get("warnings") or [])
         )
 
     # ③ missing z info falls back to legacy DFS order.
@@ -457,15 +515,15 @@ class PrefabZOrderTest(unittest.TestCase):
         scene = self.b.build(
             spines=[
                 spine("Main", pid=1, dfs=2, ui_wz=0.0),
-                spine("Cloud", pid=2, dfs=3, ui_wz=-10.0),
+                spine("FrontSpine", pid=2, dfs=3, ui_wz=-10.0),
             ],
             particles=[
                 self.b.particle("fx", order=3, dfs=4, ui_wz=-3.0, from_entity=True),
             ],
         )
-        # -3 sits between character 0 and cloud -10.
+        # -3 sits between character 0 and the -10 front layer.
         self.assertLess(_spine_z(scene, "Main.skel"), _particle_z(scene, "fx"))
-        self.assertLess(_particle_z(scene, "fx"), _spine_z(scene, "Cloud.skel"))
+        self.assertLess(_particle_z(scene, "fx"), _spine_z(scene, "FrontSpine.skel"))
 
 
 if __name__ == "__main__":
