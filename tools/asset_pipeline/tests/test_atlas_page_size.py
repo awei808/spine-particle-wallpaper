@@ -106,7 +106,14 @@ class ExtractAtlasResizeTest(unittest.TestCase):
             ],
         }
 
-    def _extract(self, out_dir: Path, atlas_text: str, textures: dict[int, Image.Image], infos):
+    def _extract(
+        self,
+        out_dir: Path,
+        atlas_text: str,
+        textures: dict[int, Image.Image],
+        infos,
+        warnings: list[str] | None = None,
+    ):
         objects = {
             1: _FakeObj(script=b"\x05idle"),
             2: _FakeObj(script=atlas_text),
@@ -120,6 +127,7 @@ class ExtractAtlasResizeTest(unittest.TestCase):
             pma_unpremultiply=True,
             alpha_bleed_px=0,
             etc2_clean=False,
+            warnings=warnings,
         )
 
     def test_resizes_pot_png_back_to_atlas_page_and_reports_it(self):
@@ -193,6 +201,25 @@ class ExtractAtlasResizeTest(unittest.TestCase):
                 self.assertEqual(im_b.size, (4, 4))
                 self.assertEqual(im_b.convert("RGBA").getpixel((0, 0)), (0, 255, 0, 255))
 
+    def test_multipage_unmatched_texture_warns_and_is_left_untouched(self):
+        atlas = PAGE_TMPL.format(name="PageA.png", w=8, h=8) + "\n" + PAGE_TMPL.format(
+            name="PageB.png", w=4, h=4
+        )
+        src = _solid_image((2, 2), (1, 2, 3, 255))
+        warnings: list[str] = []
+        with tempfile.TemporaryDirectory() as td:
+            out = Path(td)
+            result = self._extract(
+                out, atlas, {3: src}, [("Unmatched", 3)], warnings=warnings
+            )
+            self.assertEqual(result["atlas_resizes"], [])
+            self.assertEqual(len(warnings), 1)
+            self.assertIn("Test.atlas", warnings[0])
+            self.assertIn("Unmatched.png", warnings[0])
+            self.assertIn("2-page atlas", warnings[0])
+            with Image.open(out / "Unmatched.png") as im:
+                self.assertEqual(im.size, (2, 2))
+
 
 class ValidateAtlasPageSizeTest(unittest.TestCase):
     def _project(self, root: Path, atlas_text: str, pngs: dict[str, tuple[int, int]]) -> Path:
@@ -265,6 +292,34 @@ class ValidateAtlasPageSizeTest(unittest.TestCase):
             )
             ok_flags = [p["ok"] for p in rep["checks"]["atlasPages"]["pages"]]
             self.assertEqual(ok_flags, [True, False])
+
+    def test_missing_page_png_is_structural_error(self):
+        atlas = PAGE_TMPL.format(name="Test.png", w=16, h=8)
+        with tempfile.TemporaryDirectory() as td:
+            proj = self._project(Path(td) / "p", atlas, {})
+            rep = validate_project(proj)
+            self.assertFalse(rep["ok"])
+            msg = "missing atlas page PNG: Test.png (atlas Test.atlas)"
+            self.assertIn(msg, rep["errors"])
+            page = rep["checks"]["atlasPages"]["pages"][0]
+            self.assertEqual(page["ok"], False)
+            self.assertTrue(page["missing"])
+            self.assertIsNone(page["png"])
+
+    def test_corrupt_page_png_is_structural_error(self):
+        atlas = PAGE_TMPL.format(name="Test.png", w=16, h=8)
+        with tempfile.TemporaryDirectory() as td:
+            proj = self._project(Path(td) / "p", atlas, {"Test.png": (16, 8)})
+            (proj / "assets" / "Test.png").write_bytes(b"\x89PNG\r\n\x1a\nnot a png")
+            rep = validate_project(proj)
+            self.assertFalse(rep["ok"])
+            errs = [e for e in rep["errors"] if e.startswith("atlas page PNG unreadable:")]
+            self.assertEqual(len(errs), 1)
+            self.assertIn("Test.png", errs[0])
+            self.assertIn("Test.atlas", errs[0])
+            page = rep["checks"]["atlasPages"]["pages"][0]
+            self.assertEqual(page["ok"], False)
+            self.assertIn("error", page)
 
     def test_legacy_page_without_size_line_is_skipped(self):
         atlas = "Test.png\n" + "r\n  rotate: false\n  xy: 0, 0\n  size: 2, 2\n"

@@ -164,9 +164,9 @@ def validate_project(project_dir: Path | str, *, audio_resolved: bool | None = N
             continue
         for page in pages:
             pname = str(page.get("name") or "")
+            if not pname:
+                continue
             pw, ph = int(page.get("width") or 0), int(page.get("height") or 0)
-            if not pname or pw <= 0 or ph <= 0:
-                continue  # legacy atlas without an explicit size line
             key = (atlas_fname.lower(), pname.lower())
             if key in seen_atlas_pages:
                 continue
@@ -175,26 +175,46 @@ def validate_project(project_dir: Path | str, *, audio_resolved: bool | None = N
             if not png_path.is_file():
                 alt = assets / pname
                 if not alt.is_file():
+                    msg = f"missing atlas page PNG: {pname} (atlas {atlas_fname})"
                     atlas_page_checks.append(
-                        {"atlas": atlas_fname, "page": pname, "declared": [pw, ph], "png": None, "ok": None}
+                        {
+                            "atlas": atlas_fname,
+                            "page": pname,
+                            "declared": [pw, ph],
+                            "png": None,
+                            "ok": False,
+                            "missing": True,
+                        }
                     )
+                    if msg not in atlas_page_mismatches:
+                        atlas_page_mismatches.append(msg)
+                        errors.append(msg)
                     continue
                 png_path = alt
             try:
                 with Image.open(png_path) as im:
                     iw, ih = im.size
             except Exception as exc:
+                msg = (
+                    f"atlas page PNG unreadable: {pname} (atlas {atlas_fname}): "
+                    f"{type(exc).__name__}: {exc}"
+                )
                 atlas_page_checks.append(
                     {
                         "atlas": atlas_fname,
                         "page": pname,
                         "declared": [pw, ph],
                         "png": None,
-                        "ok": None,
+                        "ok": False,
                         "error": f"{type(exc).__name__}: {exc}",
                     }
                 )
+                if msg not in atlas_page_mismatches:
+                    atlas_page_mismatches.append(msg)
+                    errors.append(msg)
                 continue
+            if pw <= 0 or ph <= 0:
+                continue  # legacy atlas without an explicit size line
             ok = (pw, ph) == (iw, ih)
             atlas_page_checks.append(
                 {"atlas": atlas_fname, "page": pname, "declared": [pw, ph], "png": [iw, ih], "ok": ok}

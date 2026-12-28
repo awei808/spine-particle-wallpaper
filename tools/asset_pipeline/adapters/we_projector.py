@@ -749,7 +749,9 @@ def export_scene_assets(
     # ---------------- assets: spines --------------------------------
     for sp in scene.get("spines") or []:
         try:
-            info = extract_spine_unit(store, sp["unit_info"], assets_dir, pma_unpremultiply=True)
+            info = extract_spine_unit(
+                store, sp["unit_info"], assets_dir, pma_unpremultiply=True, warnings=warnings
+            )
             exported["spines"].append(info)
         except Exception as exc:
             warnings.append(f"spine export failed for {sp['skeletonFileName']}: {type(exc).__name__}: {exc}")

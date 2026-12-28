@@ -258,7 +258,11 @@ class ValidatorAuditTest(unittest.TestCase):
             (assets / "main.skel").write_bytes(_skel(b"idle", b"touch1"))
             (assets / "bj.skel").write_bytes(_skel(b"animation"))
             for f in ("main.atlas", "bj.atlas"):
-                (assets / f).write_text("x\n", encoding="utf-8")
+                (assets / f).write_text("x.png\n", encoding="utf-8")
+            # the validator checks atlas page PNGs exist/are readable
+            from PIL import Image
+
+            Image.new("RGBA", (1, 1), (255, 255, 255, 255)).save(assets / "x.png")
 
             def spine(name: str, anim: str, is_char: bool) -> dict:
                 return {

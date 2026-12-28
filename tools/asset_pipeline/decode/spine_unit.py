@@ -512,6 +512,7 @@ def extract_spine_unit(
     pma_unpremultiply: bool = True,
     alpha_bleed_px: int = ATLAS_ALPHA_BLEED_RADIUS,
     etc2_clean: bool = True,
+    warnings: list[str] | None = None,
 ) -> dict[str, Any]:
     """Write .skel / .atlas / .png files into ``out_dir``.
 
@@ -560,6 +561,11 @@ def extract_spine_unit(
         tname = tex["name"] or "texture"
         fname = tname if tname.lower().endswith(".png") else tname + ".png"
         page = _atlas_page_for_texture(atlas_pages, fname)
+        if page is None and len(atlas_pages) > 1 and warnings is not None:
+            warnings.append(
+                f"atlas {atlas_name}: texture {fname} matches no page in a "
+                f"{len(atlas_pages)}-page atlas; PNG size not reconciled with atlas page size"
+            )
         if etc2_clean:
             src_arr = np.asarray(img, dtype=np.uint8)
             det = detect_pma_etc2_atlas(src_arr)
