@@ -2319,6 +2319,14 @@ export type SpineMeshConfig = MeshConfig & {
    */
   flipX?: boolean;
   /**
+   * Spine 组件（`SkeletonGraphic` / `SkeletonAnimation`）的播放速率 `timeScale`（缺省 1）。
+   *
+   * 来源：prefab 组件字段 `timeScale`（解码器导出为 `time_scale`），投影时仅在非 1 时写入。
+   * 典型用途：游戏背景骨架用慢放（如 Silenus_S2 `Bg_03` = 0.005，`Bg_04` = 0.2）驱动云层，
+   * 若缺省按 1 播放会导致云速快 200 倍。作用于 `skeletonMesh.state.timeScale`。
+   */
+  timeScale?: number;
+  /**
    * **这一层是不是「角色骨架」**（缺省 = 由启发式判定）。
    *
    * ## 它决定什么

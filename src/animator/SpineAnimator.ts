@@ -256,6 +256,16 @@ export class SpineAnimator {
      */
     this.skeletonMesh.zOffset = 0;
 
+    // Apply prefab SkeletonGraphic/SkeletonAnimation timeScale (default 1). Must be set on
+    // `state.timeScale` once: `setAnimation` only touches track entries and never resets it.
+    if (
+      typeof meshConfig.timeScale === 'number' &&
+      Number.isFinite(meshConfig.timeScale) &&
+      meshConfig.timeScale > 0
+    ) {
+      this.skeletonMesh.state.timeScale = meshConfig.timeScale;
+    }
+
     // set default animation on track 0
     this.idleAnimationName = meshConfig.animationName;
     this.skeletonMesh.state.setAnimation(0, meshConfig.animationName, true);

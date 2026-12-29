@@ -390,6 +390,8 @@ def _mount_action_particles(
             meta["mounted_point_root"] = True
             if int(meta.get("scaling_mode", 0) or 0) != 1:
                 model["localScale"] = round(float(model.get("localScale", 1.0)) * mount_scale, 6)
+                if isinstance(model.get("localScaleY"), (int, float)):
+                    model["localScaleY"] = round(float(model["localScaleY"]) * mount_scale, 6)
             if abs(mount_z_deg) > 1e-6:
                 nq = model.get("nodeQuat")
                 if isinstance(nq, (list, tuple)) and len(nq) == 4:
@@ -2282,6 +2284,7 @@ def build_scene_model(
                 "dfs": sp_raw.get("dfs"),
                 "flip_x": bool(sp_raw.get("flip_x")),
                 "flip_y": bool(sp_raw.get("flip_y")),
+                "time_scale": float(sp_raw.get("time_scale") or 1.0),
                 "ui_per_spine": ui_per_spine,
                 "ui_x": float(sp_raw.get("ui_x", 0.0)),
                 "ui_y": float(sp_raw.get("ui_y", 0.0)),

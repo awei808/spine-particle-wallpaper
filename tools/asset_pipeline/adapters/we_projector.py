@@ -47,6 +47,7 @@ PARTICLE_CONFIG_KEYS = [
     "startColorGradient",
     "unitScale",
     "localScale",
+    "localScaleY",
     "sizeScale",
     "startDelay",
     "startDelayCurve",
@@ -324,6 +325,9 @@ def _build_meshes(scene: dict[str, Any], profile: dict[str, Any] | None = None) 
             m["flipX"] = True
         if sp.get("flip_y"):
             m["flipY"] = True
+        ts = sp.get("time_scale")
+        if isinstance(ts, (int, float)) and math.isfinite(float(ts)) and float(ts) > 0 and abs(float(ts) - 1.0) > 1e-9:
+            m["timeScale"] = round(float(ts), 6)
         calib = profile.get("calibration") or {}
         # The engine's fallback heuristic ("a skeleton with more than the idle
         # animation is the character") is fooled by accessory skeletons that
