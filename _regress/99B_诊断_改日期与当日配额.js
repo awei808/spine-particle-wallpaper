@@ -8,7 +8,8 @@
  *
  *   A. 平时 → 拨到元旦 → 第一次 focus：出不出元旦问候？（无历史配额）
  *   B. 接着 A：拨到 3 月 15 日再拨回元旦 → 还出不出？（验 `quota.per:'day'` 持久化）
- *   C. 清掉 `wb.swe.eventlog.v1` 后重载 → 是不是立刻回到"第一句就是节日"
+ *   C. 清掉当前全部 `wb.swe.eventlog.v1` 前缀（旧全局 key + 各工程 scoped key）后
+ *      重载 → 是不是立刻回到"第一句就是节日"
  *
  * 判据：气泡文本 + `snapshot().greetCount` + localStorage 里的事件日志原文。
  */
@@ -110,7 +111,8 @@ const EVAL = {
   bubble: `(() => { const n = document.querySelector('#spine-voice-bubble'); return n ? n.innerText.trim() : ''; })()`,
   snap: `(() => { const d = window.__WB_DIALOGUE__; if (!d) return null; const s = d.snapshot(); return { source: s.source, greetCount: s.greetCount, standbyCount: s.standbyCount, playing: s.playing, busy: s.busy }; })()`,
   clock: `window.__clockNow ? __clockNow() : ''`,
-  log: `(() => { try { const r = localStorage.getItem('wb.swe.eventlog.v1'); if (!r) return '(空)'; const s = JSON.parse(r); return Object.keys(s.entries || {}).map(k => k + ' day=' + s.entries[k].day + ' dayCount=' + s.entries[k].dayCount).join(' | '); } catch (e) { return '(读不到: ' + e.message + ')'; } })()`,
+  log: `(() => { try { const keys = []; for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); if (k && k.indexOf('wb.swe.eventlog.v1') === 0) keys.push(k); } if (!keys.length) return '(空)'; return keys.map(function (k) { const r = localStorage.getItem(k); if (!r) return k + '=(空)'; try { const s = JSON.parse(r); const items = Object.keys(s.entries || {}).map(function (e) { return e + ' day=' + s.entries[e].day + ' dayCount=' + s.entries[e].dayCount; }).join(' | '); return k + ': ' + (items || '(无条目)'); } catch (err) { return k + ' (读不到: ' + err.message + ')'; } }).join(' || '); } catch (e) { return '(读不到: ' + e.message + ')'; } })()`,
+  clearLog: `(() => { try { const keys = []; for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); if (k && k.indexOf('wb.swe.eventlog.v1') === 0) keys.push(k); } keys.forEach(function (k) { localStorage.removeItem(k); }); return keys.length; } catch (e) { return 0; } })()`,
 };
 
 /** 每个实验一个全新 profile（隔离 localStorage） */
@@ -212,8 +214,8 @@ async function main() {
     await evalJs(`window.__setAbs(${EPOCH('2026-01-01T10:00:00')}); 1`);
     await sleep(16000);
     console.log('  第一次载入播了：', ((await evalJs(EVAL.bubble)) || '').slice(0, 18));
-    await evalJs(`try { localStorage.removeItem('wb.swe.eventlog.v1'); } catch (e) {}; 1`);
-    console.log('  已清 wb.swe.eventlog.v1，日志 =', await evalJs(EVAL.log));
+    const cleared = await evalJs(EVAL.clearLog);
+    console.log('  已清 %d 个事件日志 key（全部 wb.swe.eventlog.v1 前缀），日志 =', cleared, await evalJs(EVAL.log));
     await c.send('Page.navigate', { url: URL_ });
     await evalJs(`window.__setAbs(${EPOCH('2026-01-01T10:00:00')}); 1`);
     await sleep(16000);

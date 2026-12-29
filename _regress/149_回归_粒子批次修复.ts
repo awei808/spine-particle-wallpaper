@@ -546,10 +546,15 @@ function main(): void {
       minXb = Math.min(minXb, pt.x);
       maxXb = Math.max(maxXb, pt.x);
     }
+    // 2026-12-29 P1: Box now samples the 3D volume (boxZ=1 ⇒ local z ±0.5),
+    // which Rx(90) projects onto screen Y (wallpaper unit scale ~0.985).
     chk(
-      'Box(5) m_Rotation.x=90°：XY 面转进 XZ → 屏幕 y=0 线段、x 跨度≈100（60 抽样）',
-      maxYb < 1e-3 && maxXb - minXb > 90 && maxXb - minXb <= 100.001,
-      `maxY=${maxYb.toExponential(2)} xSpan=${(maxXb - minXb).toFixed(3)}`
+      'Box(5) m_Rotation.x=90°：XY 面转进 XZ，z 深度(±0.5) 投影为 y 范围、x 跨度≈100',
+      maxYb <= 0.5 * 1.1 &&
+        maxYb > 0.2 &&
+        maxXb - minXb > 90 &&
+        maxXb - minXb <= 100.001,
+      `maxY=${maxYb.toFixed(3)} xSpan=${(maxXb - minXb).toFixed(3)}`
     );
 
     // 组合 X+Y：Unity Euler 顺序 Z→X→Y（矩阵 Ry·Rx·Rz）。
@@ -638,14 +643,15 @@ function main(): void {
       maxAbsZxy = Math.max(maxAbsZxy, Math.abs(pt.z));
     }
     chk(
-      'Box(5) rotX=90,rotY=90：平面法向 +Z→-Y（屏幕 y≈0），x 跨度受 boxY=40、|z| 受 boxX=100',
+      'Box(5) rotX=90,rotY=90：3D 体积经 Z→X→Y 旋转，|x| 受 boxY=40、|z| 受 boxX=100、y 含 boxZ/2',
       boxXY.particles.length === 200 &&
-        maxYxy < 1e-3 &&
+        maxYxy <= 0.5 * 1.1 &&
+        maxYxy > 0.2 &&
         maxAbsXxy <= 20.001 &&
         maxAbsXxy > 16 &&
         maxAbsZxy <= 50.001 &&
         maxAbsZxy > 40,
-      `maxY=${maxYxy.toExponential(2)} max|X|=${maxAbsXxy.toFixed(
+      `maxY=${maxYxy.toFixed(3)} max|X|=${maxAbsXxy.toFixed(
         2
       )} max|Z|=${maxAbsZxy.toFixed(2)}`
     );
@@ -685,16 +691,16 @@ function main(): void {
       return Math.atan2(dy, dx);
     };
     const a1 = edgeAng(0, -10, 0.6);
-    const exp1 = Math.atan2(-10, 0);
+    const exp1 = Math.atan2(-10, 0) - 0.6;
     const a2 = edgeAng(3, 4, 0.6);
-    const exp2 = Math.atan2(4, 3);
+    const exp2 = Math.atan2(4, 3) - 0.6;
     chk(
-      'startSpeed=0 + VelocityModule y=-10：quad 旋转角 = -π/2（旧实现停在 startRotation 0.6）',
+      'startSpeed=0 + VelocityModule y=-10：quad 朝向 = 速度角 - startRotation（不丢 Z roll）',
       near(a1, exp1, 1e-3),
       `ang=${a1.toFixed(4)} exp=${exp1.toFixed(4)}`
     );
     chk(
-      'VelocityModule (3,4)：quad 旋转角 = atan2(4,3)',
+      'VelocityModule (3,4)：quad 朝向 = atan2(4,3) - startRotation',
       near(a2, exp2, 1e-3),
       `ang=${a2.toFixed(4)} exp=${exp2.toFixed(4)}`
     );

@@ -108,12 +108,16 @@ class LoopingDecodeTest(unittest.TestCase):
                 model = _build(raw, extended=extended)[0]["model"]
                 self.assertNotIn("looping", model)
 
-    def test_action_effect_keeps_one_shot_semantics(self):
+    def test_action_effect_preserves_prefab_looping_truth(self):
+        # 2026-12-29 P1: action FX prefab looping truth is emitted instead of
+        # being forced to one-shot. Runtime keeps top-level action instances
+        # to a single emission cycle while sub-emitter children may loop until
+        # their parent particle dies.
         looping = _particle_raw(looping=True)
         m1, w1 = _build(looping, is_action_effect=True)
-        self.assertIs(m1["model"].get("looping"), False)
+        self.assertIs(m1["model"].get("looping"), True)
         self.assertIs(m1["model"].get("autoplay"), False)
-        self.assertTrue(any("prefab loops" in w for w in w1))
+        self.assertFalse(any("prefab loops" in w for w in w1))
 
         one_shot = _particle_raw(looping=False)
         m2, w2 = _build(one_shot, is_action_effect=True)
@@ -297,6 +301,100 @@ class ShapeRotationDecodeTest(unittest.TestCase):
         self.assertEqual(legacy["rotY"], -15.0)
         self.assertEqual(legacy["rotZ"], 45.0)
 
+
+
+class P1ParticleNestedFieldsProjectionTest(unittest.TestCase):
+    """P1 2026-12-29: renderer/shape/force/mesh nested fields survive schema + projector."""
+
+    def test_renderer_p1_fields_decode_and_survive_projector(self):
+        raw = _particle_raw()
+        raw["psr"] = {
+            "m_RenderMode": 0,
+            "m_MinParticleSize": 0.1,
+            "m_MaxParticleSize": 0.5,
+            "m_AllowRoll": False,
+        }
+        built, _ = _build(raw, extended=True)
+        rd = built["model"]["renderer"]
+        self.assertAlmostEqual(rd["minParticleSize"], 0.1)
+        self.assertAlmostEqual(rd["maxParticleSize"], 0.5)
+        self.assertIs(rd["allowRoll"], False)
+        cleaned = _clean_particle_model(built["model"])
+        self.assertEqual(
+            {
+                k: cleaned["renderer"][k]
+                for k in ("minParticleSize", "maxParticleSize", "allowRoll")
+            },
+            {"minParticleSize": 0.1, "maxParticleSize": 0.5, "allowRoll": False},
+        )
+
+    def test_force_z_and_boxz_decode_and_survive_projector(self):
+        force = {
+            "enabled": True,
+            "x": _raw_curve(0, 0.0, 0.0),
+            "y": _raw_curve(0, 0.0, 0.0),
+            "z": _raw_curve(0, 2.5, 0.0),
+        }
+        shape = {
+            "enabled": True,
+            "type": 5,
+            "m_Scale": {"x": 4.0, "y": 2.0, "z": 3.0},
+        }
+        raw = _particle_raw(ForceModule=force, ShapeModule=shape)
+        built, _ = _build(raw, extended=True)
+        model = built["model"]
+        self.assertAlmostEqual(model["force"]["z"]["a"], 2.5)
+        self.assertAlmostEqual(model["shape"]["boxZ"], 3.0)
+        cleaned = _clean_particle_model(model)
+        self.assertAlmostEqual(cleaned["force"]["z"]["a"], 2.5)
+        self.assertAlmostEqual(cleaned["shape"]["boxZ"], 3.0)
+
+    def test_mesh_3d_fields_survive_projector(self):
+        model = {
+            "type": "particle",
+            "name": "wing",
+            "renderer": {
+                "renderMode": 4,
+                "mesh": {
+                    "positions": [0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0],
+                    "positionsZ": [0.0, 0.5, 0.2, -0.4],
+                    "normals": [0.0, 0.0, 1.0] * 4,
+                    "tangents": [1.0, 0.0, 0.0, 1.0] * 4,
+                    "uv0": [0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0],
+                    "indices": [0, 1, 2, 0, 2, 3],
+                },
+            },
+        }
+        cleaned = _clean_particle_model(model)
+        mesh = cleaned["renderer"]["mesh"]
+        self.assertEqual(mesh["positionsZ"], [0.0, 0.5, 0.2, -0.4])
+        self.assertEqual(len(mesh["normals"]), 12)
+        self.assertEqual(len(mesh["tangents"]), 16)
+
+    def test_arc_speed_spread_and_fractional_cycles_decode(self):
+        shape = {
+            "enabled": True,
+            "type": 10,
+            "arc": {"value": 120.0, "mode": 2, "spread": 0.25, "speed": {"scalar": 0.5}},
+        }
+        uv = {"enabled": True, "tilesX": 1, "tilesY": 3, "cycles": 0.5}
+        raw = _particle_raw(ShapeModule=shape, UVModule=uv)
+        built, _ = _build(raw, extended=True)
+        model = built["model"]
+        self.assertEqual(model["shape"]["arcMode"], 2)
+        self.assertAlmostEqual(model["shape"]["arcSpeed"], 0.5)
+        self.assertAlmostEqual(model["shape"]["arcSpread"], 0.25)
+        self.assertAlmostEqual(model["uv"]["cycles"], 0.5)
+        cleaned = _clean_particle_model(model)
+        self.assertAlmostEqual(cleaned["uv"]["cycles"], 0.5)
+
+    def test_render_mode4_missing_mesh_warns(self):
+        raw = _particle_raw()
+        raw["psr"] = {"m_RenderMode": 4}
+        raw["mesh"] = None
+        built, warnings = _build(raw, extended=True)
+        self.assertEqual(built["model"]["renderer"]["renderMode"], 4)
+        self.assertTrue(any("renderMode=4" in w and "mesh" in w for w in warnings))
 
 if __name__ == "__main__":
     unittest.main()

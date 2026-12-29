@@ -40,6 +40,15 @@ const { ParticleAnimator } = require(path.join(
   'src',
   'ParticleAnimator'
 ));
+const { bindParticleScene } = require(path.join(
+  ROOT,
+  'packages',
+  'spine-particle-runtime',
+  'src',
+  'sceneBridge'
+));
+const GLOBAL_T = 1.25;
+bindParticleScene({ getGlobalTime: () => GLOBAL_T });
 
 let pass = 0;
 let fail = 0;
@@ -197,7 +206,7 @@ function main() {
     );
     a.update(0.5);
     const snap = a.getSnapshot();
-    const t = snap.systemTime;
+    const t = GLOBAL_T;
     const mat = a.mesh.material;
     const attr = a.geometry.getAttribute('aMask02Uv');
     chk(
@@ -228,7 +237,9 @@ function main() {
       const ev = (v + 0.25 * t) * 3 + -0.5;
       if (!near(arr[i * 2], eu, 1e-5) || !near(arr[i * 2 + 1], ev, 1e-5)) {
         uvOk = false;
-        detail = `v${i} got (${arr[i * 2]},${arr[i * 2 + 1]}) expected (${eu},${ev}) t=${t}`;
+        detail = `v${i} got (${arr[i * 2]},${
+          arr[i * 2 + 1]
+        }) expected (${eu},${ev}) t=${t}`;
         break;
       }
     }

@@ -186,6 +186,12 @@ export type IdleSequenceOptions = {
   mixIn?: number;
   /** 每播到一项都会回调（含首项）。`entry` 为 `null` = 该项只播动作 */
   onItem?: (entry: DialogueEntry | null, animation: string) => void;
+  /**
+   * 某一项**播完 / 被切换 / reset / dispose** 时回调（单条固定循环项只在
+   * reset/dispose 时触发）。宿主用它停止按 prefab `looping` 循环的动作特效：
+   * 动作期间 loop，该项结束即 `stopEmitting()`（已有粒子继续淡出）。
+   */
+  onItemEnd?: (entry: DialogueEntry | null, animation: string) => void;
 };
 
 /** AnimationStateListener 的占位实现（本项目不关心这些事件） */
@@ -344,6 +350,13 @@ export const createIdleSequence = (
   let disposed = false;
 
   const onItem = options.onItem;
+  const onItemEnd = options.onItemEnd;
+  /** 通知当前项结束（幂等由调用方保证每项只调一次） */
+  const fireItemEnd = () => {
+    if (onItemEnd) {
+      onItemEnd(items[index]?.entry ?? null, items[index]?.animation ?? '');
+    }
+  };
 
   const playIndex = (i: number, mixSeconds = 0, silent = false): string => {
     index = ((i % n) + n) % n;
@@ -391,6 +404,7 @@ export const createIdleSequence = (
             return;
           }
           activeEntry = null;
+          fireItemEnd();
 
           /**
            * ★★ 让位：轨道后面还排着动作（触摸）时**绝不能推进**（2026-09-27）。
@@ -454,6 +468,7 @@ export const createIdleSequence = (
       }
       scheduled = false;
       resumePending = false;
+      fireItemEnd();
       return playIndex(index + 1, itemMix);
     },
     reset: () => {
@@ -469,6 +484,7 @@ export const createIdleSequence = (
       const prev = activeEntry;
       activeEntry = null;
       if (prev) {
+        fireItemEnd();
         // Spine 运行时允许 listener 为 null；vendor d.ts 标成非空 ⇒ 显式切可空
         (
           prev as { listener: threejsSpine.AnimationStateListener | null }
@@ -523,6 +539,7 @@ export const createIdleSequence = (
       scheduled = false;
       resumePending = false;
       if (activeEntry) {
+        fireItemEnd();
         // Spine 运行时允许 listener 为 null（`AnimationState.ts` 有 `entry.listener != null` 判空），
         // 但 vendor d.ts 把字段标成非空 ⇒ 显式切回可空类型。
         (

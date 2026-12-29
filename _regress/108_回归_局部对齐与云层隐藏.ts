@@ -52,6 +52,15 @@ const { ParticleAnimator } = require(path.join(
   'animator',
   'ParticleAnimator'
 ));
+const { bindParticleScene } = require(path.join(
+  ROOT,
+  'packages',
+  'spine-particle-runtime',
+  'src',
+  'sceneBridge'
+));
+const GLOBAL_T = 7.5;
+bindParticleScene({ getGlobalTime: () => GLOBAL_T });
 
 /* ── 断言框架 ───────────────────────────────────────────────────────────── */
 let pass = 0;
@@ -259,7 +268,7 @@ function main() {
 
   /* ── ② _UV_t 漂移：uv.enabled=false 也生效；repeat 设 RepeatWrapping ── */
   console.log('');
-  console.log('[2] _UV_t 漂移（shader 公式：texUV = _UV_t·t + in_TEXCOORD0）');
+  console.log('[2] _UV_t 漂移（材质用全局 _Time.y，非 systemTime）');
   const UV = makeBase();
   UV.uv = {
     enabled: false,
@@ -273,11 +282,11 @@ function main() {
     wrap: 'repeat',
   };
   const dt = 1 / 3;
-  const steps = 15; // t = 5 s
+  const steps = 15; // systemTime = 5 s, while global _Time.y is pinned to GLOBAL_T
   const RUV = run(UV, steps, dt);
-  const t = steps * dt;
+  const t = GLOBAL_T;
   chk(
-    'uv.enabled=false + driftX=-0.008 ⇒ 顶点0 的 u = -0.008·t（≠0）',
+    'uv.enabled=false + driftX=-0.008 ⇒ 顶点0 的 u = -0.008·_Time.y（≠ systemTime）',
     !!RUV.uv0 && near(RUV.uv0[0], -0.008 * t, 1e-5),
     `u=${RUV.uv0 && RUV.uv0[0]} 期望=${-0.008 * t}`
   );
@@ -301,7 +310,9 @@ function main() {
 
   /* ── ③ S9 配置：保留 yun（mesh renderer + clipToDesignFrame） ── */
   console.log('');
-  console.log('[3] S9 配置：保留 yun 云层（mesh renderer + clipToDesignFrame）');
+  console.log(
+    '[3] S9 配置：保留 yun 云层（mesh renderer + clipToDesignFrame）'
+  );
   const cfgs: Array<[string, string]> = [];
   if (fs.existsSync(REAL_CFG)) cfgs.push(['demo (tracked)', REAL_CFG]);
   if (fs.existsSync(PUB_CFG)) cfgs.push(['public', PUB_CFG]);
@@ -343,18 +354,22 @@ function main() {
     );
     chk(
       `${label}: 除 yun 外其余粒子组 driftX/driftY 均 0`,
-      ps.filter((m: any) => m.name !== 'yun').every(
-        (m: any) =>
-          !m.uv ||
-          ((!m.uv.driftX || m.uv.driftX === 0) &&
-            (!m.uv.driftY || m.uv.driftY === 0))
-      )
+      ps
+        .filter((m: any) => m.name !== 'yun')
+        .every(
+          (m: any) =>
+            !m.uv ||
+            ((!m.uv.driftX || m.uv.driftX === 0) &&
+              (!m.uv.driftY || m.uv.driftY === 0))
+        )
     );
   }
 
   /* ── ④ 画幅裁剪：按 designFrame.rectAtZ 计算 mesh 本地矩形并片元 discard ── */
   console.log('');
-  console.log('[4] clipToDesignFrame：设计画幅矩形 → mesh 本地坐标 → 片元 discard');
+  console.log(
+    '[4] clipToDesignFrame：设计画幅矩形 → mesh 本地坐标 → 片元 discard'
+  );
   const SceneMod = require(path.join(ROOT, 'src', 'initScene'));
   const origRect = SceneMod.designFrame.rectAtZ;
   try {

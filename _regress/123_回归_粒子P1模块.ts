@@ -372,13 +372,31 @@ console.log('='.repeat(78));
   );
   const half = 50;
   const pts: number[][] = [];
+  // Unity 2022.3 P1Probe: Billboard View = full 3D R = Ry(ry)·Rx(rx)·Rz(-rz)
+  // (the old test mirrored the wrong 2×2-only projection order).
+  const cxA = Math.cos(rx);
+  const sxA = Math.sin(rx);
+  const cyA = Math.cos(ry);
+  const syA = Math.sin(ry);
+  const czA = Math.cos(-rz);
+  const szA = Math.sin(-rz);
+  // R = Ry(ry) Rx(rx) Rz(-rz), row-major
+  const R = [
+    cyA * czA + syA * sxA * szA,
+    -cyA * szA + syA * sxA * czA,
+    syA * cxA,
+    cxA * szA,
+    cxA * czA,
+    -sxA,
+    -syA * czA + cyA * sxA * szA,
+    syA * szA + cyA * sxA * czA,
+    cyA * cxA,
+  ];
   for (const sx of [-1, 1]) {
     for (const sy of [-1, 1]) {
-      const lx = sx * half * Math.cos(ry) + sy * half * ey[0];
-      const ly = sy * half * ey[1];
-      const cz = Math.cos(-rz);
-      const sz = Math.sin(-rz);
-      pts.push([lx * cz - ly * sz, lx * sz + ly * cz]);
+      const lxv = sx * half;
+      const lyv = sy * half;
+      pts.push([R[0] * lxv + R[1] * lyv, R[3] * lxv + R[4] * lyv]);
     }
   }
   const expMinX = Math.min(...pts.map((p) => p[0]));
@@ -462,8 +480,8 @@ console.log('='.repeat(78));
       .join(',')}`
   );
   chk(
-    'mode 1 末态冻结（位置不继续积分）',
-    pxs.every((x: number) => near(x, 9.6, 0.5)) &&
+    'mode 1 只钳 age：速度/模块继续积分（3s 后 x≈30，Unity PauseUntilReplaced）',
+    pxs.every((x: number) => near(x, 30, 0.5)) &&
       near(ap.particles[0].x, ap.particles[1].x, 1e-6),
     `x=${pxs.map((x: number) => x.toFixed(3)).join(',')}`
   );

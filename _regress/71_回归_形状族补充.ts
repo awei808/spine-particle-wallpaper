@@ -83,7 +83,14 @@ function chk(label: string, cond: boolean, detail?: string) {
 
 /* ── 采样 ───────────────────────────────────────────────────────────────── */
 
-type Sample = { x: number; y: number; vx: number; vy: number };
+type Sample = {
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+};
 
 /**
  * 用一条真实记录作基底，覆盖 `shape` 后连续 `spawn()` `n` 次。
@@ -107,7 +114,14 @@ function sample(base: any, shapeOverride: any, n: number, batch?: [number, numbe
     a.particles.length = 0;
     a.spawn();
     const p = a.particles[0];
-    out.push({ x: p.x, y: p.y, vx: p.vx, vy: p.vy });
+    out.push({
+      x: p.x,
+      y: p.y,
+      z: p.z,
+      vx: p.vx,
+      vy: p.vy,
+      vz: p.vz,
+    });
   }
   return out;
 }
@@ -127,7 +141,14 @@ const angDiff = (a: number, b: number) => {
 function sameSeq(A: Sample[], B: Sample[]) {
   if (A.length !== B.length) return false;
   for (let i = 0; i < A.length; i++) {
-    if (A[i].x !== B[i].x || A[i].y !== B[i].y || A[i].vx !== B[i].vx || A[i].vy !== B[i].vy) {
+    if (
+      A[i].x !== B[i].x ||
+      A[i].y !== B[i].y ||
+      A[i].z !== B[i].z ||
+      A[i].vx !== B[i].vx ||
+      A[i].vy !== B[i].vy ||
+      A[i].vz !== B[i].vz
+    ) {
       return false;
     }
   }
@@ -200,9 +221,11 @@ function main() {
   }
   chk('5 个 obsolete 变体与基类型**逐位相同**', foldOK);
 
-  /* ── ② 圆盘族：Sphere / Hemisphere ≡ Circle（位置） ──────────────────── */
+  /* ── ② 圆盘族 Circle 与 3D 球族 Sphere / Hemisphere ─────────────────────── */
   console.log('');
-  console.log('[2] 圆盘族：Sphere(0) / Hemisphere(2) 的位置与 Circle(10) **逐位相同**');
+  console.log(
+    '[2] Circle(10) 平面圆盘；Sphere(0)/Hemisphere(2) 真 3D 体积（不再 ≡ Circle）'
+  );
   const OV_DISC = Object.assign(
     { arc: 360, arcMode: 0, radiusThickness: 0.8, radius: 11 },
     ISO
@@ -210,20 +233,43 @@ function main() {
   const SC = sample(base, Object.assign({ type: 10 }, OV_DISC), N0);
   const SS = sample(base, Object.assign({ type: 0 }, OV_DISC), N0);
   const SH = sample(base, Object.assign({ type: 2 }, OV_DISC), N0);
-  chk('Sphere 位置 == Circle 位置', sameSeq(SC, SS));
-  chk('Hemisphere 位置 == Circle 位置（正交投影下同分布）', sameSeq(SC, SH));
+  chk('Sphere 3D 采样不同于 Circle 平面圆盘（z 分布非 0）', !samePos(SC, SS) && SS.some((p) => Math.abs(p.z) > 1));
+  chk('Hemisphere 3D 采样不同于 Circle 平面圆盘（z 分布非 0）', !samePos(SC, SH) && SH.some((p) => Math.abs(p.z) > 1));
 
   const rho = SC.map((p) => Math.hypot(p.x, p.y) / R(11));
   console.log(
-    `   圆盘族半径/R：min=${min(rho).toFixed(4)} max=${max(rho).toFixed(4)}  期望 ∈ [0.2, 1]`
+    `   Circle 半径/R：min=${min(rho).toFixed(4)} max=${max(rho).toFixed(4)}  期望 ∈ [0.2, 1]`
   );
-  chk('ρ 上界 = R', Math.abs(max(rho) - 1) < 1e-3);
-  chk('ρ 下界 ≥ R(1−th)', min(rho) >= 0.2 - 1e-9 && min(rho) < 0.35);
+  chk('Circle ρ 上界 = R', Math.abs(max(rho) - 1) < 1e-3);
+  chk('Circle ρ 下界 ≥ R(1−th)', min(rho) >= 0.2 - 1e-9 && min(rho) < 0.35);
+  const rho3S = SS.map((p) => Math.hypot(p.x, p.y, p.z) / R(11));
+  const innerS = SS.filter((p) => Math.hypot(p.x, p.y, p.z) / R(11) < 0.5).length / N0;
+  chk(
+    'Sphere 3D 半径 ∈ [R(1−th), R] 且体积均匀（r<0.5 占比 ≈ 12.5%）',
+    max(rho3S) <= 1 + 1e-3 &&
+      min(rho3S) >= 0.2 - 1e-3 &&
+      innerS > 0.09 &&
+      innerS < 0.16,
+    `r∈[${min(rho3S).toFixed(3)},${max(rho3S).toFixed(3)}] inner=${(innerS * 100).toFixed(1)}%`
+  );
+  chk(
+    'Sphere z 覆盖正负两侧（3D 球体而非平面圆盘）',
+    min(SS.map((p) => p.z)) < -R(11) * 0.7 && max(SS.map((p) => p.z)) > R(11) * 0.7
+  );
+  const innerH = SH.filter((p) => Math.hypot(p.x, p.y, p.z) / R(11) < 0.5).length / N0;
+  chk(
+    'Hemisphere 仅本地 z≥0 半空间（nodeRot 仅绕 Z ⇒ z≥0）且体积均匀',
+    min(SH.map((p) => p.z)) >= -1e-9 &&
+      max(SH.map((p) => p.z)) > R(11) * 0.7 &&
+      innerH > 0.09 &&
+      innerH < 0.16,
+    `z∈[${min(SH.map((p) => p.z)).toFixed(3)},${max(SH.map((p) => p.z)).toFixed(3)}] inner=${(innerH * 100).toFixed(1)}%`
+  );
   const phis = SC.map((p) => wrap2pi(Math.atan2(p.y, p.x)));
   const buck = new Array(12).fill(0);
   phis.forEach((ph) => buck[Math.floor(wrap2pi(ph - nodeRot * DEG) / (30 * DEG)) % 12]++);
   chk(
-    '方位角铺满 12 个扇区（arc = 360）',
+    'Circle 方位角铺满 12 个扇区（arc = 360）',
     buck.every((c) => c > N0 * 0.02),
     `每扇区 ${min(buck)}~${max(buck)} 颗`
   );
@@ -251,19 +297,26 @@ function main() {
       a.particles.length = 0;
       a.spawn();
       const p = a.particles[0];
-      out.push({ x: p.x, y: p.y, vx: p.vx, vy: p.vy });
+      out.push({
+      x: p.x,
+      y: p.y,
+      z: p.z,
+      vx: p.vx,
+      vy: p.vy,
+      vz: p.vz,
+    });
     }
     return out;
   })();
   const devDir = S3.map((p) => Math.abs(angDiff(Math.atan2(p.vy, p.vx), Math.atan2(p.y, p.x))));
-  const mags = S3.map((p) => Math.hypot(p.vx, p.vy));
+  const mags = S3.map((p) => Math.hypot(p.vx, p.vy, p.vz));
   console.log(
     `   方向偏差 max=${(max(devDir) / DEG).toExponential(3)}°   速度 ∈ [${min(mags).toFixed(4)}, ${max(mags).toFixed(4)}]` +
       `  期望 = 40·s·u = ${(40 * s * u).toFixed(4)}`
   );
   chk('每颗粒子：速度方向 = 其方位角（Radial，含 rot）', max(devDir) < 1e-9);
   chk(
-    '速度量级 = startSpeed·s·u（形状不缩放速度）',
+    '三维速度量级 = startSpeed·s·u（Sphere 方向含 z 成分，仍保幅值）',
     Math.abs(min(mags) - 40 * s * u) < 1e-6 && Math.abs(max(mags) - 40 * s * u) < 1e-6
   );
   // Sphere / Hemisphere 的方向同径向
@@ -277,7 +330,14 @@ function main() {
       a.particles.length = 0;
       a.spawn();
       const p = a.particles[0];
-      out.push({ x: p.x, y: p.y, vx: p.vx, vy: p.vy });
+      out.push({
+      x: p.x,
+      y: p.y,
+      z: p.z,
+      vx: p.vx,
+      vy: p.vy,
+      vz: p.vz,
+    });
     }
     return out;
   })();

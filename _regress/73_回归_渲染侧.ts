@@ -403,8 +403,19 @@ function main() {
   const REF0 = JSON.parse(JSON.stringify(AV));
   REF0.startRotation = K(0);
   const RR0 = run(REF0, N);
-  chk('alignment = Velocity ⇒ 朝向改由**速度**定义（覆盖 startRotation = π/2）',
-    sameGeom(RAV, RR0), `rot=${RAV.p.rot} (期望 0)`);
+  // 2026-12-29 P1: Velocity alignment uses velocity as the base orientation
+  // and keeps the Z roll (startRotation = π/2 => screen roll -π/2) instead of
+  // discarding startRotation.
+  const edAng = (r: any): number =>
+    Math.atan2(r.vs[1][1] - r.vs[0][1], r.vs[1][0] - r.vs[0][0]);
+  let dAng = edAng(RAV) - edAng(RR0);
+  while (dAng > Math.PI) dAng -= 2 * Math.PI;
+  while (dAng <= -Math.PI) dAng += 2 * Math.PI;
+  chk(
+    'alignment = Velocity ⇒ 基准朝向取速度，且保留 startRotation Z roll（−π/2）',
+    near(dAng, -Math.PI / 2, 1e-3) && near(RAV.box.w, R0.box.w, 1e-6),
+    `Δang=${dAng.toFixed(4)} w=${RAV.box.w}`
+  );
 
   const AR = JSON.parse(JSON.stringify(BASE));
   AR.startRotation = K(ROT90);

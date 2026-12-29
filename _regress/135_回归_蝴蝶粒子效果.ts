@@ -36,6 +36,15 @@ const { ParticleAnimator } = require(path.join(
   'animator',
   'ParticleAnimator'
 ));
+const { bindParticleScene } = require(path.join(
+  ROOT,
+  'packages',
+  'spine-particle-runtime',
+  'src',
+  'sceneBridge'
+));
+const GLOBAL_T = 2.5;
+bindParticleScene({ getGlobalTime: () => GLOBAL_T });
 
 let pass = 0;
 let fail = 0;
@@ -131,12 +140,16 @@ function relVert(a: any, idx: number): { x: number; y: number } {
 
 function main() {
   console.log('='.repeat(78));
-  console.log('135 · 蝴蝶粒子：速度倍率悬停 / Mesh+Trail 独立材质 / 子发射器跟随');
+  console.log(
+    '135 · 蝴蝶粒子：速度倍率悬停 / Mesh+Trail 独立材质 / 子发射器跟随'
+  );
   console.log('='.repeat(78));
 
   /* ── ① speedModifier 曲线：飞近→悬停→复飞 ── */
   {
-    console.log('\n[1] velocity.speedModifier 曲线：悬停段近零、恢复段继续飞行');
+    console.log(
+      '\n[1] velocity.speedModifier 曲线：悬停段近零、恢复段继续飞行'
+    );
     const smCurve = {
       mode: 1,
       a: 1,
@@ -317,7 +330,9 @@ function main() {
         wing.y > 1.6 &&
         Math.abs(wing.x) < 0.05 &&
         Math.abs(wing.y - 0.45 * 4) < 0.05,
-      `body=(${body.x.toFixed(3)},${body.y.toFixed(3)}) wing=(${wing.x.toFixed(3)},${wing.y.toFixed(3)})`
+      `body=(${body.x.toFixed(3)},${body.y.toFixed(3)}) wing=(${wing.x.toFixed(
+        3
+      )},${wing.y.toFixed(3)})`
     );
     // Trail UV：施加自身 ST/drift/mask ST，且不与 mesh 顶点混淆
     const t0 = groups[1].start;
@@ -334,13 +349,15 @@ function main() {
       minMU = Math.min(minMU, muv[i * 2]);
       maxMU = Math.max(maxMU, muv[i * 2]);
     }
-    const driftU = -0.4 * a.systemTime;
+    const driftU = -0.4 * GLOBAL_T;
     const loU = (0 + driftU) * 0.3 + 0.1;
     const hiU = (1 + driftU) * 0.3 + 0.1;
     chk(
       'Trail 顶点 UV 用 Trail 材质 _Texture_ST + drift（不含主 mesh 的 0..1 原始 UV）',
       minTU >= loU - 0.02 && maxTU <= hiU + 0.02 && maxTU - minTU > 0.05,
-      `u=${minTU.toFixed(3)}..${maxTU.toFixed(3)} exp=${loU.toFixed(3)}..${hiU.toFixed(3)}`
+      `u=${minTU.toFixed(3)}..${maxTU.toFixed(3)} exp=${loU.toFixed(
+        3
+      )}..${hiU.toFixed(3)}`
     );
     chk(
       'Trail mask UV 用 _mask_ST（scale 2, offset 0.1）',
@@ -396,7 +413,9 @@ function main() {
     chk(
       '子发射器 mesh 跟随父粒子当前位置（1.5s 后 ≈15）',
       !!child && Math.abs(childMeshX - pa.particles[0].x) < 1e-6,
-      `childMeshX=${childMeshX.toFixed(3)} parentX=${pa.particles[0].x.toFixed(3)}`
+      `childMeshX=${childMeshX.toFixed(3)} parentX=${pa.particles[0].x.toFixed(
+        3
+      )}`
     );
     chk(
       'World 子粒子沿 0..15 轨迹散布（旧实现全部堆在 0，spread≈0）',

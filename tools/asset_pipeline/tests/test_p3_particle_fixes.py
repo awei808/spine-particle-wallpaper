@@ -134,8 +134,8 @@ class ShapeP3DecodeTest(unittest.TestCase):
         shape = _build(raw)[0]["model"]["shape"]
         self.assertNotIn("alignToDirection", shape)
         self.assertNotIn("randomPositionAmount", shape)
-        # no boxZ added for legacy Box when rpa is absent
-        self.assertNotIn("boxZ", shape)
+        # Box(5) always emits boxZ (m_Scale.z volume, even when default/unit)
+        self.assertEqual(shape["boxZ"], 0.5)
 
     def test_disabled_shape_does_not_emit_new_fields(self):
         raw = _particle_raw(

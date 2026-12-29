@@ -374,9 +374,9 @@ function main() {
       max(C.map((p) => Math.abs(p.vz))) > 5
   );
 
-  /* ── ④ 平面节点：旧 2D 圆盘族逐位不变 ───────────────────────────────── */
+  /* ── ④ 平面节点：Sphere/Hemisphere 仍为真 3D 体积，Circle 仍为平面 ──── */
   console.log('');
-  console.log('[4] 平面节点（180°Y）Sphere / Hemisphere / Circle 仍逐位相同');
+  console.log('[4] 平面节点（180°Y）：Sphere/Hemisphere 真 3D 体积 ≠ Circle 平面');
   const ovPlanar = {
     nodeQuat: [0, 1, 0, 0],
     startSpeed: K(10),
@@ -395,13 +395,23 @@ function main() {
     }),
     800
   );
-  chk('Sphere 与 Circle 逐位相同（平面节点）', sameSeq(PS, PC));
-  chk('Hemisphere 与 Circle 逐位相同（平面节点）', sameSeq(PH, PC));
+  chk('Sphere 与 Circle 不再逐位相同（Sphere 真 3D）', !sameSeq(PS, PC));
+  chk('Hemisphere 与 Circle 不再逐位相同（Hemisphere 真 3D）', !sameSeq(PH, PC));
   chk(
-    '平面节点仍为本地 XY 圆盘（世界 z ≡ 0，屏幕 y 正负都有）',
-    max(PH.map((p) => Math.abs(p.z))) < 1e-12 &&
-      min(PH.map((p) => p.y)) < -5 &&
-      max(PH.map((p) => p.y)) > 5
+    'Circle 仍为本地 XY 平面圆盘（世界 |z| ≡ 0）',
+    max(PC.map((p) => Math.abs(p.z))) < 1e-12
+  );
+  // radiusThickness=0.6 ⇒ shell [0.4R, R], volume CDF: P(r<0.5R) ≈ 6.5%
+  const psInner =
+    PS.filter((p) => Math.hypot(p.x, p.y, p.z) < 4.5).length / PS.length;
+  chk(
+    '平面节点 Sphere 体积均匀（th=0.6 壳层三维 |p|<R/2 占比 ≈ 6.5%，旧 2D 路径≈16%）',
+    psInner > 0.04 && psInner < 0.09,
+    `${(psInner * 100).toFixed(1)}%`
+  );
+  chk(
+    '平面节点 Hemisphere 仅本地 z≥0（180°Y 下世界 z≤0）且覆盖半空间',
+    max(PH.map((p) => p.z)) <= 1e-9 && min(PH.map((p) => p.z)) < -5
   );
 
   /* ── ⑤ Lilyiro_S3 particle1 型斜四元数：Sphere 铺满圆盘 ─────────────── */
@@ -490,7 +500,7 @@ function main() {
 
   /* ── ⑦ 厚度 0 / arcMode=3 / 近平面阈值 ─────────────────────────────── */
   console.log('');
-  console.log('[7] 半径厚度 0 / arcMode=3 / 近平面阈值（旧 2D 路径保留）');
+  console.log('[7] 半径厚度 0 / arcMode=3 / 近平面节点同样走 3D 体积');
   const H0 = sampleMany(
     {
       nodeQuat: Q_STAR,
@@ -552,15 +562,15 @@ function main() {
     3000
   );
   const nearInner =
-    Near.filter((p) => Math.hypot(p.x, p.y) < 0.5).length / Near.length;
+    Near.filter((p) => Math.hypot(p.x, p.y, p.z) < 0.5).length / Near.length;
   console.log(
-    `   近平面 nbz 屏幕分量=${nearScreen.toExponential(2)}  r<0.5 占比=${(
+    `   近平面 nbz 屏幕分量=${nearScreen.toExponential(2)}  3D r<0.5 占比=${(
       nearInner * 100
     ).toFixed(1)}%`
   );
   chk(
-    '近平面（|nbz 屏幕分量| < 1e-6）仍走旧 2D 面积均匀圆盘（r<0.5 ≈ 25%，非 3D 的 ~12.5%）',
-    nearScreen < 1e-6 && nearInner > 0.2,
+    '近平面节点 Sphere 仍为真 3D 体积均匀（3D r<0.5 ≈ 12.5%，不再回退 2D 圆盘）',
+    nearScreen < 1e-6 && nearInner > 0.09 && nearInner < 0.16,
     `inner=${(nearInner * 100).toFixed(1)}%`
   );
 

@@ -9,7 +9,7 @@
  *      时恒 0（对应渲染器顶点流 `[0,1,3,4,5,34]` 下 `in_TEXCOORD1.x = Custom1.x`）。
  *   3. uniform 逐项等于材质解码值：`_Raodong_tex_ST` / `_Rongdong_UV` /
  *      `_G_Raodong_qiangdu` / `_Rotater` / `_Dffuse_ST.xy` / `tint` / 独立噪声贴图。
- *   4. `uTime` 每帧跟随 `systemTime`，顶点旋转/扰动 UV 源与片元 raodong 分支存在。
+ *   4. `uTime` 每帧取全局 `_Time.y`（不再跟随 `systemTime`），顶点旋转/扰动 UV 源与片元 raodong 分支存在。
  *
  * 用法：
  *   npx ts-node --transpile-only _regress/120_回归_raodong_add扰动着色.ts
@@ -40,6 +40,15 @@ const { ParticleAnimator } = require(path.join(
   'animator',
   'ParticleAnimator'
 ));
+const { bindParticleScene } = require(path.join(
+  ROOT,
+  'packages',
+  'spine-particle-runtime',
+  'src',
+  'sceneBridge'
+));
+const GLOBAL_T = 2.25;
+bindParticleScene({ getGlobalTime: () => GLOBAL_T });
 
 let pass = 0;
 let fail = 0;
@@ -147,7 +156,9 @@ function main() {
 
   /* ── ① 旧工程零回归 ── */
   console.log('');
-  console.log('[1] 旧工程（无 raodong / 非 add）：不生成 aRd，不走 raodong 着色');
+  console.log(
+    '[1] 旧工程（无 raodong / 非 add）：不生成 aRd，不走 raodong 着色'
+  );
   const BASE = makeBase();
   BASE.blend = 'normal';
   const legacy = new ParticleAnimator(BASE, new THREE.Texture());
@@ -190,7 +201,7 @@ function main() {
       normalRd.mesh.material.uniforms.uRdPower.value === 1 &&
       /rdColor\s*\+\s*uRdQuse/.test(normalFs) &&
       /rdAlpha/.test(normalFs) &&
-      !/uAdditive\s*>\s*0\.5/.test(normalFs)
+      /uRdMode\s*>\s*1\.5/.test(normalFs)
   );
 
   /* ── ② 顶点流 aRd：baseUv + customData.x ── */
@@ -199,7 +210,14 @@ function main() {
   const mainTex = new THREE.Texture();
   const rdTex = new THREE.Texture();
   const C = makeGlow03();
-  const a: any = new ParticleAnimator(C, mainTex, new THREE.Texture(), undefined, 0, rdTex);
+  const a: any = new ParticleAnimator(
+    C,
+    mainTex,
+    new THREE.Texture(),
+    undefined,
+    0,
+    rdTex
+  );
   a.update(0.05);
   const rdAttr = a.geometry.getAttribute('aRd');
   chk('raodong add：geometry 创建 aRd 属性', !!rdAttr && rdAttr.itemSize === 4);
@@ -245,7 +263,9 @@ function main() {
 
   /* ── ③ uniform 与材质解码值逐项一致 ── */
   console.log('');
-  console.log('[3] uniform 映射：_Raodong_tex_ST / _Rongdong_UV / strength / rotater / tint');
+  console.log(
+    '[3] uniform 映射：_Raodong_tex_ST / _Rongdong_UV / strength / rotater / tint'
+  );
   const u = a.mesh.material.uniforms;
   chk(
     '_Raodong_tex_ST ⇒ uRdUvScale / uRdUvOffset',
@@ -287,16 +307,17 @@ function main() {
     sameTexAnim.mesh.material.uniforms.uRdMap.value === mainTex
   );
 
-  /* ── ④ uTime 跟随 systemTime + 着色器公式源 ── */
+  /* ── ④ uTime = 全局 _Time.y + 着色器公式源 ── */
   console.log('');
-  console.log('[4] uTime = systemTime；raodong 片元/顶点公式就位');
+  console.log('[4] uTime 使用全局 _Time.y；raodong 片元/顶点公式就位');
   const T = makeGlow03();
   const at: any = new ParticleAnimator(T, new THREE.Texture());
   for (let i = 0; i < 5; i++) at.update(0.2);
   const snapT = at.getSnapshot();
   chk(
-    'uTime 每帧跟随 systemTime',
-    near(at.mesh.material.uniforms.uTime.value, snapT.systemTime, 1e-9),
+    'uTime 每帧取全局 _Time.y（不随 systemTime）',
+    near(at.mesh.material.uniforms.uTime.value, GLOBAL_T, 1e-9) &&
+      Math.abs(snapT.systemTime - GLOBAL_T) > 0.1,
     `uTime=${at.mesh.material.uniforms.uTime.value} systemTime=${snapT.systemTime}`
   );
   const vs = at.mesh.material.vertexShader as string;
@@ -324,8 +345,10 @@ function main() {
       /gl_FragColor\s*=\s*vec4\([^;]*,\s*1\.0\)/.test(fs)
   );
   chk(
-    'raodong 模式下 compile 出的片元不含旧 UVliudong 分支',
-    !/uAdditive\s*>\s*0\.5/.test(fs)
+    'raodong 走 uniform 分支（uRdMode），旧 UVliudong 仅在 else 分支保留',
+    /uRdMode\s*>\s*1\.5/.test(fs) &&
+      /uRdMode\s*>\s*0\.5/.test(fs) &&
+      /uAdditive\s*>\s*0\.5/.test(fs)
   );
 
   console.log('');

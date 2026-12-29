@@ -209,6 +209,33 @@ def _compare_events(report: dict[str, Any], gen_events: list[dict[str, Any]], go
     }
 
 
+def _particle_texture_files(m: dict[str, Any]) -> list[str]:
+    """Every texture filename referenced by a particle config mesh."""
+    out: list[str] = []
+    for key in ("textureFileName", "maskFileName", "mask02FileName"):
+        v = m.get(key)
+        if isinstance(v, str) and v:
+            out.append(v)
+    for container_key in ("raodong", "dissolve"):
+        c = m.get(container_key)
+        if isinstance(c, dict):
+            v = c.get("textureFileName")
+            if isinstance(v, str) and v:
+                out.append(v)
+    trail = m.get("trail")
+    if isinstance(trail, dict):
+        for key in ("textureFileName", "maskFileName", "mask02FileName"):
+            v = trail.get(key)
+            if isinstance(v, str) and v:
+                out.append(v)
+        rd = trail.get("raodong")
+        if isinstance(rd, dict):
+            v = rd.get("textureFileName")
+            if isinstance(v, str) and v:
+                out.append(v)
+    return out
+
+
 def _compare_assets(report: dict[str, Any], gen_assets: Path, gold_assets: Path) -> None:
     gen_cfg = _load_json(gen_assets / "config.json")
     gold_cfg = _load_json(gold_assets / "config.json")
@@ -223,14 +250,7 @@ def _compare_assets(report: dict[str, Any], gen_assets: Path, gold_assets: Path)
             needed.add(m.get("skeletonFileName"))
             needed.add(m.get("atlasFileName"))
         elif m.get("type") == "particle":
-            if m.get("textureFileName"):
-                needed.add(m["textureFileName"])
-            if m.get("maskFileName"):
-                needed.add(m["maskFileName"])
-            if m.get("mask02FileName"):
-                needed.add(m["mask02FileName"])
-            if isinstance(m.get("raodong"), dict) and m["raodong"].get("textureFileName"):
-                needed.add(m["raodong"]["textureFileName"])
+            needed.update(_particle_texture_files(m))
     for m in gold_meshes:
         if m.get("type") == "texture":
             needed.add(m.get("textureFileName"))
@@ -238,14 +258,7 @@ def _compare_assets(report: dict[str, Any], gen_assets: Path, gold_assets: Path)
             needed.add(m.get("skeletonFileName"))
             needed.add(m.get("atlasFileName"))
         elif m.get("type") == "particle":
-            if m.get("textureFileName"):
-                needed.add(m["textureFileName"])
-            if m.get("maskFileName"):
-                needed.add(m["maskFileName"])
-            if m.get("mask02FileName"):
-                needed.add(m["mask02FileName"])
-            if isinstance(m.get("raodong"), dict) and m["raodong"].get("textureFileName"):
-                needed.add(m["raodong"]["textureFileName"])
+            needed.update(_particle_texture_files(m))
     for gcfg in (gen_cfg, gold_cfg):
         bgm = (gcfg.get("bgm") or {}).get("file")
         if bgm:

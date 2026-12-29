@@ -220,8 +220,9 @@ export type Configs = {
    * 按**当前屏幕比例**取景（只允许平移/缩放，比例锁定，不做自由拉伸）；`frameRect`
    * 缺省时取以设计画布宽度为基准的屏幕比例矩形（超出最大画幅才等比缩小），
    * 锚定设计画布中心。
-   * 该字段通常由设置覆盖层 `fitAdaptive` 写入（localStorage `wb.swe.settings.v1`），
-   * `config.json` 也可写一份默认值。
+   * 该字段通常由设置覆盖层 `fitAdaptive` 写入（localStorage
+   * `wb.swe.settings.v1@<scope>`，按工程隔离；基础 key `wb.swe.settings.v1`
+   * 仅作旧版兼容迁移来源），`config.json` 也可写一份默认值。
    */
   fitAdaptive?: boolean;
   /**
@@ -2520,9 +2521,13 @@ export type VideoMeshConfig = MeshConfig & {
  *   （引擎的 `TouchController.onAction` 只在触摸路径回调，覆盖不到 boot 问候与待机。）
  * - **同名动画重复触发**：**重新从头播**（= 重新发射），不做"还在播就不管"。
  *   与游戏侧每次动作都 `PlayEffect` 一致。
- * - **旧动作播完要不要停**：**不停**。这些特效系统的 `lengthInSec` 就是它的自然寿命
- *   （蝶语吟花 `_chat` 主系统 5 s、`_touch2` 花瓣 6.5 s），自己会走完并清空。
- *   刻意**不做"按动作时长裁剪"** —— 那会引入"特效比动作长就该被砍"的臆断。
+ * - **旧动作播完要不要停**：动作播放期间按每个粒子组自己的 prefab `looping` 真值执行
+ *   （`looping=true` 会跨多个发射周期循环，修复此前被强 one-shot 的缺陷）。动作
+ *   结束 / 取消 / 重置时，宿主（`touch.ts` 的 `onActionEnd`、`idleSequence.ts` 的
+ *   `onItemEnd` → `index.ts` 的 `stopActionEffects`）调用
+ *   `ParticleAnimator.stopEmitting()` **停止继续发射**；已发射的粒子仍按各自寿命/
+ *   `startDelay` 自然走完淡出，**不做硬裁剪**（不瞬间清空，避免比动作长的 `_touch2`
+ *   花瓣等特效被截断）。
  *
  * ## ★ 缺省 = 不启用
  *

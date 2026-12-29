@@ -29,9 +29,19 @@
 
 import { DialogueEntry, EventKey } from './config.type';
 import { eventKeyOf, normalizeEventKey } from './eventModel';
+import {
+  getStorageScope,
+  readScopedItem,
+  removeScopedItem,
+  writeScopedItem,
+} from './storageScope';
 
 /**
- * localStorage 键。
+ * 事件开关的**基础 key（同时是旧版全局 key）**。
+ *
+ * 2026-12-29 起实际读写的是按壁纸工程加作用域后缀的 key
+ * （`wb.events.state.v1@<scope>`，见 `storageScope.ts`）；旧全局 key 首次会被
+ * 迁移到当前工程作用域，避免不同皮肤的开关互相串。
  *
  * ★ 与 2026-10-18 那版（`wb.swe.events.v1`，含 `added[]`）**不兼容也不迁移**：
  *   那版从未随壁纸发布过，而"本机新建事件"这条路已经整体取消（内容归文件）。
@@ -48,6 +58,16 @@ export const EMPTY_EVENT_STATE: EventState = { schema: 1, enabled: {} };
 
 /** localStorage 不可用时的退路（与 `settingsStore` 同一手法：只活一个会话） */
 let memoryFallback: EventState = { schema: 1, enabled: {} };
+/** 内存退路所属的存储作用域（切换工程时清空，见 `settingsStore` 同名注释） */
+let fallbackScope: string | null | undefined;
+
+const syncFallbackScope = (): void => {
+  const scope = getStorageScope();
+  if (fallbackScope !== scope) {
+    fallbackScope = scope;
+    memoryFallback = { schema: 1, enabled: {} };
+  }
+};
 
 /** 把任意输入洗成合法形状：脏键只丢那一条，不整份作废 */
 export const normalizeEventState = (raw: unknown): EventState => {
@@ -72,8 +92,9 @@ export const normalizeEventState = (raw: unknown): EventState => {
 
 /** 读开关；任何异常都退化为空（= 全部按文件缺省） */
 export const readEventState = (): EventState => {
+  syncFallbackScope();
   try {
-    const raw = window.localStorage.getItem(EVENT_STATE_KEY);
+    const raw = readScopedItem(EVENT_STATE_KEY, window.localStorage);
     if (!raw) {
       return normalizeEventState(memoryFallback);
     }
@@ -89,10 +110,11 @@ export const readEventState = (): EventState => {
 
 /** 写开关（**整份替换**；调用方负责先把草稿整理好） */
 export const writeEventState = (o: EventState): void => {
+  syncFallbackScope();
   const next = normalizeEventState(o);
   memoryFallback = next;
   try {
-    window.localStorage.setItem(EVENT_STATE_KEY, JSON.stringify(next));
+    writeScopedItem(EVENT_STATE_KEY, JSON.stringify(next), window.localStorage);
   } catch (err) {
     console.warn(
       '[events] 事件开关写入失败（localStorage 满/被禁用）: %s',
@@ -101,11 +123,12 @@ export const writeEventState = (o: EventState): void => {
   }
 };
 
-/** 清空开关 = 全部回落到文件缺省（面板「恢复默认」） */
+/** 清空开关 = 全部回落到文件缺省（面板「恢复默认」；只清本工程作用域） */
 export const clearEventState = (): void => {
+  syncFallbackScope();
   memoryFallback = { schema: 1, enabled: {} };
   try {
-    window.localStorage.removeItem(EVENT_STATE_KEY);
+    removeScopedItem(EVENT_STATE_KEY, window.localStorage);
   } catch (err) {
     /* 与 `settingsStore` 同口径：删不掉也不影响本次会话 */
   }

@@ -33,7 +33,9 @@
  *
  * 1. WE 的 `applyUserProperties` 只在 **WE 环境**里才有；同一份包在普通浏览器里
  *    预览时也要能用（否则调试/验证脚本无从下手）。
- * 2. localStorage 在 WE 里同样是持久的（按壁纸隔离），等于两个入口共用一份真值。
+ * 2. localStorage 在 WE 里是持久的，但各 web 壁纸在 WE 里同源、共享同一份存储
+ *    ⇒ 实际 key 经 `storageScope` 按壁纸工程路径加 `@<scope>` 后缀隔离；WE 属性
+ *    与右上角面板两个入口共用**本工程**这一份真值（旧无后缀 key 仅作兼容迁移来源）。
  *
  * ⚠️ WE 某些隐私设置下 localStorage 可能抛异常 ⇒ 全部读写包 try/catch，
  * 抛了就**降级为进程内内存态**（功能不残废，只是关掉后丢）。
@@ -76,8 +78,21 @@ import {
   resolvePhases,
   resolveTriggerIntent,
 } from './dialogue';
+import {
+  getStorageScope,
+  readScopedItem,
+  removeScopedItem,
+  writeScopedItem,
+} from './storageScope';
 
-/** localStorage 键。带版本号，将来改结构时便于一次性弃用旧值 */
+/**
+ * 设置覆盖层的**基础 key（同时是旧版全局 key）**。
+ *
+ * 2026-12-29 起实际落盘的 key 由 `storageScope` 按壁纸工程加作用域后缀
+ * （`wb.swe.settings.v1@<scope>`）；这里保留不带后缀的名字，既作为旧 key
+ * 读取/迁移的来源，也让没有 `location` 的离线回归环境退回老 key。
+ * 详见 `src/storageScope.ts` 文件头。
+ */
 export const SETTINGS_STORAGE_KEY = 'wb.swe.settings.v1';
 
 /**
@@ -494,14 +509,31 @@ export type SettingsView = {
 /** localStorage 不可用时的退路 */
 let memoryFallback: SettingsOverrides = {};
 let storageWarned = false;
+/**
+ * `memoryFallback` 当前所属的存储作用域。
+ *
+ * 真实页面里作用域恒定（一个工程一个页面），但离线回归会在同一进程内切换
+ * `window.location` 模拟两个工程；若不按作用域清空内存退路，A 写过的值会在
+ * B 的 localStorage 为空时从内存漏出来，隔离测试就会出现假阳性。
+ */
+let fallbackScope: string | null | undefined;
+
+const syncFallbackScope = (): void => {
+  const scope = getStorageScope();
+  if (fallbackScope !== scope) {
+    fallbackScope = scope;
+    memoryFallback = {};
+  }
+};
 
 const isPlainOverrides = (v: unknown): v is SettingsOverrides =>
   !!v && typeof v === 'object' && !Array.isArray(v);
 
 /** 读当前覆盖层。任何异常都退化为空对象（= 全用 config 默认值） */
 export const readOverrides = (): SettingsOverrides => {
+  syncFallbackScope();
   try {
-    const raw = window.localStorage.getItem(SETTINGS_STORAGE_KEY);
+    const raw = readScopedItem(SETTINGS_STORAGE_KEY, window.localStorage);
     if (!raw) {
       return { ...memoryFallback };
     }
@@ -524,13 +556,18 @@ export const readOverrides = (): SettingsOverrides => {
  * 所有写入都会盖上当前 `SETTINGS_SCHEMA_VERSION`。
  */
 const replaceOverrides = (next: SettingsOverrides): SettingsOverrides => {
+  syncFallbackScope();
   const stamped: SettingsOverrides = {
     ...next,
     schema: SETTINGS_SCHEMA_VERSION,
   };
   memoryFallback = { ...stamped };
   try {
-    window.localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(stamped));
+    writeScopedItem(
+      SETTINGS_STORAGE_KEY,
+      JSON.stringify(stamped),
+      window.localStorage
+    );
   } catch (e) {
     // 已在 readOverrides 里 warn 过，这里不再刷屏
   }
@@ -545,9 +582,14 @@ export const writeOverrides = (patch: SettingsOverrides): SettingsOverrides => {
     // 新写入一律是当前结构；旧字段的清理由启动时 `migrateSettingsOverrides` 负责
     schema: SETTINGS_SCHEMA_VERSION,
   };
+  syncFallbackScope();
   memoryFallback = { ...next };
   try {
-    window.localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(next));
+    writeScopedItem(
+      SETTINGS_STORAGE_KEY,
+      JSON.stringify(next),
+      window.localStorage
+    );
   } catch (e) {
     // 已在 readOverrides 里 warn 过，这里不再刷屏
   }
@@ -830,9 +872,10 @@ export const migrateSettingsOverrides = (
 };
 
 export const clearOverrides = (): void => {
+  syncFallbackScope();
   memoryFallback = {};
   try {
-    window.localStorage.removeItem(SETTINGS_STORAGE_KEY);
+    removeScopedItem(SETTINGS_STORAGE_KEY, window.localStorage);
   } catch (e) {
     // ignore
   }

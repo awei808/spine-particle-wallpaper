@@ -316,14 +316,18 @@ console.log('='.repeat(78));
     const i = seg * 6 * 2;
     return [g.uv[i], g.uv[i + 4]];
   };
+  // Tile/Static 距离按 Unity 世界单位：引擎世界长度 1 → 1/(unitScale×37.5)=1/37.5
+  // （ST.x=2 ⇒ 每段 u 增量 2/37.5 = 0.053333…），修复旧实现误用引擎世界单位导致
+  // 贴图重复 37.5 倍过密（Aurora_S5 丝带条纹/摩尔纹）。
+  const dU = 2 / 37.5;
   chk(
-    'Tile（1）：u 按弧长累计，4 段 L=1 → 0.25→2.25 / 2.25→4.25 / … / 6.25→8.25',
-    near(segU(gTile, 0)[0], 0.25) &&
-      near(segU(gTile, 0)[1], 2.25) &&
-      near(segU(gTile, 1)[0], 2.25) &&
-      near(segU(gTile, 1)[1], 4.25) &&
-      near(segU(gTile, 3)[0], 6.25) &&
-      near(segU(gTile, 3)[1], 8.25),
+    'Tile（1）：u 按 Unity 世界距离累计，4 段 L=1 → 0.25→0.3033 / 0.3033→0.3567 / … / 0.41→0.4633',
+    near(segU(gTile, 0)[0], 0.25, 1e-5) &&
+      near(segU(gTile, 0)[1], 0.25 + dU, 1e-5) &&
+      near(segU(gTile, 1)[0], 0.25 + dU, 1e-5) &&
+      near(segU(gTile, 1)[1], 0.25 + 2 * dU, 1e-5) &&
+      near(segU(gTile, 3)[0], 0.25 + 3 * dU, 1e-5) &&
+      near(segU(gTile, 3)[1], 0.25 + 4 * dU, 1e-5),
     `${segU(gTile, 0)} ${segU(gTile, 1)} ${segU(gTile, 3)}`
   );
   chk(

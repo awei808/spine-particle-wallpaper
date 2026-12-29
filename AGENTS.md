@@ -50,7 +50,7 @@ src/
   eventPool.ts      * Shared `kind` pool eligibility (`enabled !== false` + kind + `on`
                     non-empty). Used by index.ts so pool counts / `hasChat` / weight:0
                     warning match archive.ts and eventScheduler.collectCandidates.
-  eventOverrides.ts * Per-user event SWITCHES (localStorage `wb.events.state.v1`:
+  eventOverrides.ts * Per-user event SWITCHES (localStorage `wb.events.state.v1@<scope>`:
                     `{enabled: {key: boolean}}`). `applyEventState` is the only merge point and
                     must run BEFORE normalize. It NEVER creates/edits/deletes an event
   conditions.ts     * Condition AST: compile / inspect / describe (pure, injectable clock)
@@ -99,7 +99,13 @@ src/
                     panel). There is deliberately no per-button `showSettings` any more —
                     it was removed on 2026-10-17 as a redundant second switch over the same
                     column; stale keys are silently ignored.
-  settingsStore.ts  Settings read/write + overrides
+  storageScope.ts   * Per-project localStorage scope (2026-12-29): every persistent key
+                    (`wb.swe.settings.v1`, `wb.events.state.v1`, `wb.swe.eventlog.v1`) is
+                    suffixed with `@<slug>-<hash>` derived from `location.pathname` so WE
+                    web wallpapers no longer share one store; legacy global keys are
+                    migrated once via per-key claim/tombstone keys
+                    (`wb.swe.storage.legacyClaim.v1.<baseKey>`); no `location` ⇒ legacy keys
+  settingsStore.ts  Settings read/write + overrides (scoped via storageScope)
   uiScale.ts        Panel scaling
   archive.ts        Archive panel
   disclaimer.ts     Disclaimer dialog
@@ -218,6 +224,15 @@ profile / template values win; old cached `scene.json` reprojects with the same 
 `mixIn` / `mixOut` stay absent until `unpack --force` refreshes `spineMix`). Fields/rules:
 `docs/design/PLAN_基础设定与游戏对齐_2026-12-27.md`.
 
+**Per-project storage (2026-12-29):** WE web wallpapers share one origin, so `localStorage`
+is NOT per-wallpaper. `src/storageScope.ts` derives a stable scope from `location.pathname`
+(directory basename + FNV-1a hash, e.g. `Akaset_S4-3f2a9c1d8b4e6a70`) and suffixes every
+persistent key (`wb.swe.settings.v1@<scope>`, `wb.events.state.v1@<scope>`,
+`wb.swe.eventlog.v1@<scope>`). Legacy unsuffixed keys are migrated once per base key using a
+per-key claim/tombstone (`wb.swe.storage.legacyClaim.v1.<baseKey>`) so two projects cannot
+both copy the same shared value; "restore defaults" only clears the current project's scoped
+keys (event log history is separate). No `window.location` (Node regressions) ⇒ legacy keys.
+
 **Since 2026-10-19 `assets/events.jsonc` is the only truth** (see
 `docs/design/PLAN_事件配置文件_2026-10-19.md`). Events — built-in and custom alike — live in that one
 JSONC file, so authors get comments, diffs and offline validation; `config.json` keeps only
@@ -310,8 +325,9 @@ replaces it, it never queues, and automatic sources are unchanged. It is only su
 Pipeline-generated projects default to `spine.trackModel: "replace"` + `touchFeedbackMode: "game"`
 (engine config defaults remain `overlay` + `legacy`, bit-identical); `_regress/148` pins it.
 
-Custom events created from the panel live **outside** config.json: they are an overlay in
-`localStorage` (`wb.swe.events.v1`, `{added, disabled}`) merged by `eventOverrides.ts` before
+Custom events created from the panel live **outside** config.json (the legacy overlay key is
+`wb.swe.events.v1`, `{added, disabled}`; current builds scope all persistent keys per project via
+`storageScope.ts` — see the storage note below) merged by `eventOverrides.ts` before
 normalization. `disabled` is applied last on purpose (a custom event you switched off must stay
 off). The panel page is **zero-keyboard** — animation/particle/condition are point-and-click and
 `text`/`voice` are inherited from an existing entry; adding free-text input is v2 (PLAN §7).

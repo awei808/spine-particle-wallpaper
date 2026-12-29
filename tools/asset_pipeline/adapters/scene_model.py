@@ -41,6 +41,116 @@ _SKIP_IMAGE_NAMES = {
     "image_bottom",
 }
 
+# ---------------------------------------------------------------------------
+# sortingFudge / action-effect ordering helpers
+#
+# Unity sorts equal-SortedComponentOrder transparent renderers by distance to
+# the camera, biased by ParticleSystemRenderer.sortingFudge:
+#   * prefab local z smaller  = closer to the camera = drawn in front;
+#   * sortingFudge smaller    = biased closer to the camera = drawn in front
+#     (Unity docs: "Lower values increase the relative chance that particle
+#     systems are drawn over other transparent GameObjects").
+#
+# This pipeline's config/world z uses the opposite sign convention: the camera
+# sits at z = 0 looking down -Z and every layer is negative; transparent
+# renderers are drawn far→near by z, so **larger config z = closer = in front**.
+# The engine applies `mesh.position.z = layerZ + zShift` with
+#   zShift = -(sortingFudge * fudgeToZ)
+# (ParticleAnimator.ts), therefore a POSITIVE `fudgeToZ` turns smaller fudge
+# into a larger zShift → larger world z → in front.  We also fold the same
+# rule into the action-effect z assignment (equal-order layers compare local_z
+# first, then fudge within the same local-z plane; smaller = front = larger
+# config z) so the pipeline output is already correct even when the runtime
+# ignores `fudgeToZ`.
+#
+# SCOPE / EXPECTATION (2026-12-29):
+#   * Action-effect particles already carry statically sorted z; they do NOT
+#     emit `renderer.fudgeToZ` (single source of truth, no double bias).
+#   * Background particles keep the legacy `(order, dfs)` z layout (§1.9 known
+#     limitation: background-only order groups are not re-sorted by prefab z).
+#     Their `renderer.fudgeToZ` is therefore a bounded same-z tie-break /
+#     within-layer micro-adjustment only — it intentionally does NOT cross
+#     layer gaps (|zShift| <= 0.05 * zStep), so the 874/1290 non-zero-fudge
+#     systems must NOT be described as fully re-ordered end-to-end.
+#   * `sortingFudge == 0` emits no `fudgeToZ` field at all (no meaningless
+#     multiplier on renderers that have no bias).
+# ---------------------------------------------------------------------------
+
+FUDGE_TO_Z = 0.1  # nominal world-z bias per 1 unit of sortingFudge
+FUDGE_TO_Z_MAX_SHIFT_RATIO = 0.05  # cap |fudge * fudgeToZ| at 5% of zStep
+
+
+def _fudge_to_z(sorting_fudge: float, z_step: float) -> float:
+    """Return ``renderer.fudgeToZ`` for ``sorting_fudge`` (0 for fudge == 0).
+
+    Unity's exact dimensionless-fudge-to-distance formula is unpublished, so
+    the pipeline picks a documented conversion that:
+      * omits the field for zero fudge (returns 0) — no meaningless bias;
+      * is strictly monotonic for non-zero fudge: more negative fudge => larger
+        positive zShift (``zShift = -(fudge * fudgeToZ)``) => further toward
+        the camera;
+      * never flings extreme authoring values (9999 / -5000) across many
+        layers: |zShift| is bounded by ``0.05 * zStep`` via a smooth rational
+        compression, keeping typical fudge values (-1..-4) close to the
+        nominal 0.1 world-z-per-fudge.  For background particles this is a
+        same-z tie-break / within-layer micro-adjustment, not a cross-layer
+        reorder.
+    """
+    try:
+        step_f = float(z_step)
+    except (TypeError, ValueError):
+        step_f = 10.0
+    if not math.isfinite(step_f) or step_f <= 1e-9:
+        step_f = 10.0
+    try:
+        f = abs(float(sorting_fudge))
+    except (TypeError, ValueError):
+        f = 0.0
+    if not math.isfinite(f):
+        f = 0.0
+    if f <= 1e-12:
+        return 0.0
+    base = FUDGE_TO_Z
+    cap = step_f * FUDGE_TO_Z_MAX_SHIFT_RATIO
+    return base / (1.0 + f * base / max(cap, 1e-9))
+
+
+def _action_effect_depth(item: dict[str, Any]) -> tuple[float, float]:
+    """Unity equal-order sort key for an action-effect particle.
+
+    ``meta.ui_wz`` is the prefab-local Z recorded by ``prefab_walk`` (smaller =
+    front) and is the primary same-layer key.  ``renderer.sortingFudge`` biases
+    rendering within the same local-z plane (smaller = front; Alisa_S3's
+    paper-book layers all share local z = 0 and differ only by fudge).  The
+    tuple is compared lexicographically: smaller key = closer/front.  Missing
+    local z (old cached scene) falls back to 0.
+    """
+    meta = item.get("meta") or {}
+    model = item.get("model") or {}
+    local_z = _finite_float(meta.get("ui_wz"), 0.0)
+    if local_z is None:
+        local_z = 0.0
+    renderer = model.get("renderer")
+    fudge = 0.0
+    if isinstance(renderer, dict):
+        value = _finite_float(renderer.get("sortingFudge"), 0.0)
+        if value is not None:
+            fudge = value
+    return (local_z, fudge)
+
+
+def _action_effect_sort_key(
+    item: dict[str, Any],
+) -> tuple[float, float, float, str]:
+    """Bottom→top ordering: larger local z, then larger fudge, then DFS."""
+    meta = item.get("meta") or {}
+    model = item.get("model") or {}
+    dfs = _finite_float(meta.get("dfs"), 0.0)
+    if dfs is None:
+        dfs = 0.0
+    local_z, fudge = _action_effect_depth(item)
+    return (-local_z, -fudge, dfs, str(model.get("name") or ""))
+
 
 def _s_at(z: float, fov: float, height: float) -> float:
     return 2.0 * abs(z) * math.tan(math.radians(fov / 2.0)) / height
@@ -554,6 +664,85 @@ def _wire_sub_emitters(
                 continue
             adj.setdefault(parent_name, []).append(target_name)
             target_model["subOnly"] = True
+
+
+def _sync_action_sub_emitter_z(
+    particle_models: list[dict[str, Any]],
+    reproject: Any = None,
+) -> None:
+    """Make action-effect sub-emitter targets share their parent's config z.
+
+    In Unity a SubEmitter target is a child object (localPosition = 0), so its
+    world z equals the parent's; the engine's runtime enforces the same
+    invariant when spawning a child (`child.mesh.position.z = parent.z`) and
+    `subEmitterConfig` warns `z.mismatch` if the projected configs disagree.
+    Because the action-effect z pass now sorts particles by local z/fudge,
+    a child with its own fudge would otherwise get a different z than its
+    parent; follow the parent chain instead.  Only action-effect particles are
+    touched so calibrated background/golden layouts stay byte-identical.
+
+    Changing z also changes the perspective projection scale (`unitScale`) and
+    projected x/y, so callers pass a ``reproject(item, z)`` callback to
+    recompute them; without it only z/meta are updated (backward compatible).
+    """
+    if not particle_models:
+        return
+    by_name: dict[str, dict[str, Any]] = {}
+    for item in particle_models:
+        model = item.get("model") or {}
+        name = str(model.get("name") or "")
+        if name:
+            by_name[name] = item
+    parent_of: dict[str, dict[str, Any]] = {}
+    for item in particle_models:
+        meta = item.get("meta") or {}
+        if not meta.get("action_effect"):
+            continue
+        model = item.get("model") or {}
+        pname = str(model.get("name") or "")
+        bindings = model.get("subEmitters")
+        if not pname or not isinstance(bindings, list):
+            continue
+        for binding in bindings:
+            if not isinstance(binding, dict):
+                continue
+            target = str(binding.get("target") or "")
+            if target and target != pname and target in by_name:
+                parent_of[target] = item
+    for item in particle_models:
+        meta = item.get("meta") or {}
+        model = item.get("model") or {}
+        name = str(model.get("name") or "")
+        if not meta.get("action_effect") or name not in parent_of:
+            continue
+        root = item
+        seen: set[str] = {name}
+        while True:
+            root_model = root.get("model") or {}
+            root_name = str(root_model.get("name") or "")
+            parent = parent_of.get(root_name)
+            if parent is None or parent is root:
+                break
+            parent_name = str((parent.get("model") or {}).get("name") or "")
+            if not parent_name or parent_name in seen:
+                break
+            seen.add(parent_name)
+            root = parent
+        root_pos = (root.get("model") or {}).get("position")
+        root_z = _finite_float(
+            root_pos.get("z") if isinstance(root_pos, dict) else None, None
+        )
+        if root_z is None:
+            continue
+        if callable(reproject):
+            reproject(item, root_z)
+            continue
+        position = model.get("position")
+        if not isinstance(position, dict):
+            position = {}
+            model["position"] = position
+        position["z"] = root_z
+        meta["z"] = root_z
 
 
 def _slot_matches(mapping: dict[str, Any], keys: list[str]) -> Any:
@@ -1138,6 +1327,77 @@ def _build_spine_mix_metadata(
     return meta
 
 
+def _apply_particle_texture_aliases(
+    model: dict[str, Any],
+    meta: dict[str, Any],
+    tex_aliases: dict[str, Any] | None,
+) -> None:
+    """Apply ``calibration.textureAliases`` to particle meta + config paths.
+
+    Covers the main material slots and the nested trail / dissolve / raodong
+    slots added in the 2026-12-29 particle batch.  The alias is written both
+    into ``meta[<meta_key>]["name"]`` (used by the asset exporter) and into
+    the matching config field (``alias + ".png"``), so config.json and the
+    exported PNG stay in sync.
+    """
+    if not isinstance(tex_aliases, dict) or not tex_aliases:
+        return
+    specs = (
+        ("main_texture", ("textureFileName",)),
+        ("mask_texture", ("maskFileName",)),
+        ("mask02_texture", ("mask02FileName",)),
+        ("raodong_texture", ("raodong", "textureFileName")),
+        ("dissolve_texture", ("dissolve", "textureFileName")),
+        ("trail_texture", ("trail", "textureFileName")),
+        ("trail_mask_texture", ("trail", "maskFileName")),
+        ("trail_mask02_texture", ("trail", "mask02FileName")),
+        ("trail_raodong_texture", ("trail", "raodong", "textureFileName")),
+    )
+    for meta_key, field_path in specs:
+        tex = meta.get(meta_key)
+        if not isinstance(tex, dict):
+            continue
+        tname = str(tex.get("name") or "")
+        if tname not in tex_aliases:
+            continue
+        alias = str(tex_aliases[tname])
+        tex["name"] = alias
+        cur: Any = model
+        ok = True
+        for part in field_path[:-1]:
+            nxt = cur.get(part) if isinstance(cur, dict) else None
+            if not isinstance(nxt, dict):
+                ok = False
+                break
+            cur = nxt
+        if ok and isinstance(cur, dict):
+            cur[field_path[-1]] = alias + ".png"
+
+
+def _collect_existing_particle_textures(
+    particle_models: list[dict[str, Any]],
+) -> dict[str, dict[str, Any]]:
+    """Collect particle texture descriptors (lowercase name keyed) for pointerTrail reuse."""
+    existing_textures: dict[str, dict[str, Any]] = {}
+    for pt in particle_models:
+        meta = pt.get("meta") or {}
+        for key in (
+            "main_texture",
+            "mask_texture",
+            "mask02_texture",
+            "raodong_texture",
+            "dissolve_texture",
+            "trail_texture",
+            "trail_mask_texture",
+            "trail_mask02_texture",
+            "trail_raodong_texture",
+        ):
+            tex = meta.get(key)
+            if isinstance(tex, dict) and tex.get("name"):
+                existing_textures[str(tex["name"]).lower()] = dict(tex)
+    return existing_textures
+
+
 def build_scene_model(
     store: BundleStore,
     raw_prefab: dict[str, Any],
@@ -1166,6 +1426,9 @@ def build_scene_model(
     else:
         origin_x, origin_y = camera_x, 0.0
     z_layout = calib.get("zLayout") or {}
+    particle_z_step = float(
+        z_layout.get("step", calib.get("zStep", default_calib["zStep"]))
+    )
     warnings: list[str] = list(raw_prefab.get("warnings") or [])
     game_baseline = (
         game_framing_baseline if isinstance(game_framing_baseline, dict) else None
@@ -1722,6 +1985,10 @@ def build_scene_model(
     spine_z_by_node: dict[str, float] = {}
     particle_z_by_slot: dict[str, float] = {}
     particle_z_by_path: dict[str, float] = {}
+    # Per-slot (order, config z, prefab-local z) for action-FX same-layer
+    # insertion: EffectOrder == character order must share the layer and be
+    # ordered against existing layers by real prefab local z.
+    draw_schedule_slot_infos: list[dict[str, Any]] = []
 
     if mode == "draw_schedule":
         slots: list[dict[str, Any]] = []
@@ -1809,6 +2076,8 @@ def build_scene_model(
             # sequence so the manual map stays authoritative even when raw z
             # would order the nodes differently.
             slots.sort(key=lambda x: (x["order"], x["dfs"]))
+            for slot in slots:
+                slot["prefab_z"] = None
         else:
             order_z_by_path = _prefab_order_z_by_path(raw_prefab)
             missing_entity_paths: list[str] = []
@@ -1833,6 +2102,10 @@ def build_scene_model(
                 if missing_entity_paths
                 else {}
             )
+            for slot in slots:
+                slot["prefab_z"] = _slot_prefab_z(
+                    slot, order_z_by_path, entity_z_by_path
+                )
             slots = _sort_draw_schedule_slots(
                 slots, order_z_by_path, entity_z_by_path
             )
@@ -1884,6 +2157,55 @@ def build_scene_model(
         draw_schedule_slots = sorted(
             ((int(s["order"]), float(s["z"])) for s in final_seq), key=lambda t: t[1]
         )
+        # Which order groups were actually re-sorted by prefab z in
+        # `_sort_draw_schedule_slots`?  Only entity-participating order groups
+        # (or synthetic raw documents without `from_entity` flags) are z-sorted;
+        # background-only order groups keep their legacy DFS order, so their
+        # config z does NOT imply monotonic prefab depth.
+        if spine_order:
+            z_sorted_orders: set[int] = set()
+        else:
+            walked_slots = any(
+                "from_entity" in (s.get("item") or {}) for s in final_seq
+            )
+            entity_orders = {
+                int(s["order"])
+                for s in final_seq
+                if (s.get("item") or {}).get("from_entity")
+            }
+            all_orders = {int(s["order"]) for s in final_seq}
+            affected_orders = entity_orders if walked_slots else all_orders
+            z_sorted_orders = {
+                order
+                for order in affected_orders
+                if any(
+                    s.get("prefab_z") is not None
+                    for s in final_seq
+                    if int(s["order"]) == order
+                )
+            }
+        draw_schedule_slot_infos = [
+            {
+                "order": int(s["order"]),
+                "z": float(s["z"]),
+                "prefab_z": s.get("prefab_z"),
+                "z_sorted": int(s["order"]) in z_sorted_orders,
+                "fudge": (
+                    (
+                        _finite_float(
+                            ((s.get("item") or {}).get("psr") or {}).get(
+                                "m_SortingFudge"
+                            ),
+                            0.0,
+                        )
+                        or 0.0
+                    )
+                    if s.get("kind") == "particle"
+                    else 0.0
+                ),
+            }
+            for s in final_seq
+        ]
     else:
         texture_z_base = float(calib.get("zBase", default_calib["zBase"]))
         texture_z_step = float(calib.get("zStep", default_calib["zStep"]))
@@ -2017,6 +2339,26 @@ def build_scene_model(
                 model["groupRotation"] = gr
                 break
         _apply_particle_overrides(model, str(model.get("name") or ""))
+        # Action-effect particles already have their z ordered statically by
+        # (local_z, sortingFudge, dfs) (or pinned by a profile).  Emitting a
+        # runtime fudgeToZ for them would apply sortingFudge a second time and
+        # push them out of their authored slot — keep a single source of truth
+        # by restricting fudgeToZ to background particles.  Background fudgeToZ
+        # is bounded to a same-z tie-break / within-layer micro-adjustment (the
+        # legacy background `(order, dfs)` layout is intentionally untouched),
+        # and fudge == 0 emits no field at all.
+        if not meta.get("action_effect"):
+            renderer = model.get("renderer")
+            if isinstance(renderer, dict) and "sortingFudge" in renderer:
+                fudge = _finite_float(renderer.get("sortingFudge"), 0.0)
+                if fudge is None:
+                    fudge = 0.0
+                if abs(fudge) > 1e-12:
+                    renderer["fudgeToZ"] = round(
+                        _fudge_to_z(fudge, particle_z_step), 10
+                    )
+                else:
+                    renderer.pop("fudgeToZ", None)
         meta = dict(meta)
         meta["z"] = z
         meta["ui_x"] = float(raw_pt.get("ui_x", 0.0))
@@ -2027,6 +2369,27 @@ def build_scene_model(
         meta["design_px_per_world_unit"] = ui_canvas_inverse_scale
         meta["scale_source"] = unit_scale_source
         return {"model": model, "meta": meta}
+
+    def _reproject_particle(item: dict[str, Any], z: float) -> None:
+        """Recompute projected x/y/unitScale after a particle's z changed."""
+        model = item["model"]
+        meta = item["meta"]
+        s = _s_at(z, fov, height)
+        wx, wy, _ = project(
+            float(meta.get("ui_x", 0.0)), float(meta.get("ui_y", 0.0)), z
+        )
+        model["unitScale"] = round(s, 6)
+        model["position"] = {"x": round(wx, 2), "y": round(wy, 2), "z": z}
+        meta["z"] = z
+        # Profile particleOverrides are authoritative: re-apply them after
+        # reprojecting so an explicit override position/unitScale on a
+        # sub-emitter target is not clobbered by following its parent's z.
+        _apply_particle_overrides(model, str(model.get("name") or ""))
+        pos = model.get("position")
+        if isinstance(pos, dict):
+            z_override = _finite_float(pos.get("z"), None)
+            if z_override is not None:
+                meta["z"] = z_override
 
     particle_models: list[dict[str, Any]] = []
     particle_group_layout = (
@@ -2071,19 +2434,9 @@ def build_scene_model(
         meta = built["meta"]
         if omit_null_scene_mask and model.get("maskFileName") is None:
             model.pop("maskFileName", None)
-        tex_aliases = calib.get("textureAliases") or {}
-        for key, fkey in (
-            ("main_texture", "textureFileName"),
-            ("mask_texture", "maskFileName"),
-            ("mask02_texture", "mask02FileName"),
-        ):
-            tex = meta.get(key)
-            if isinstance(tex, dict):
-                tname = str(tex.get("name") or "")
-                if tname in tex_aliases:
-                    alias = str(tex_aliases[tname])
-                    tex["name"] = alias
-                    model[fkey] = alias + ".png"
+        _apply_particle_texture_aliases(
+            model, meta, calib.get("textureAliases") or {}
+        )
         name = str(model.get("name") or "")
         p_path_key = str(pt_raw.get("path") or "")
         z = particle_z_by_path.get(p_path_key) if p_path_key else None
@@ -2164,6 +2517,9 @@ def build_scene_model(
         skip_prefabs=action_fx_mount_skip,
     )
     for item in action_particles:
+        _apply_particle_texture_aliases(
+            item["model"], item["meta"], calib.get("textureAliases") or {}
+        )
         if item["model"].get("maskFileName") is None:
             item["model"].pop("maskFileName", None)
     if action_particles:
@@ -2186,6 +2542,7 @@ def build_scene_model(
             return {
                 "ui_x": float(item["meta"].get("ui_x", 0.0)),
                 "ui_y": float(item["meta"].get("ui_y", 0.0)),
+                "ui_wz": item["meta"].get("ui_wz"),
                 "path": str(item["meta"].get("path") or ""),
                 "node_name": item["model"].get("name"),
                 "local_zdeg": item["meta"].get("local_zdeg", 0.0),
@@ -2210,34 +2567,144 @@ def build_scene_model(
                 z = float(base_z) + off + step * idx
                 particle_models.append(_finalize_particle(item["model"], item["meta"], z, _raw_pt_of(item)))
         elif not ap_cfg and mode == "draw_schedule" and draw_schedule_slots:
-            # No profile pin ⇒ follow the game's sort order. Each effect carries
-            # `EffectOrder` (the SortedComponentOrder it is spawned with): it is
-            # drawn above every layer with `order <= EffectOrder` and below every
-            # layer with a higher order — so an FX of order 2 sits BEHIND the
-            # character (order 3) instead of on top of the whole scene, and an
-            # FX of order 4 stays under order-5 foreground layers. 0 ⇒ front.
+            # No profile pin ⇒ follow the game's sort order:
+            #   * EffectOrder > existing layer orders → strictly in front of them;
+            #   * EffectOrder < existing layer orders → strictly behind them;
+            #   * EffectOrder == an existing layer's order → SAME sorting layer:
+            #     Unity breaks the tie by prefab local z (smaller = front),
+            #     then sortingFudge within the same local-z plane (smaller =
+            #     front).  This applies to every order, not only the character
+            #     layer: Ennis_S3's +5-local-z vignette/glow at EffectOrder 3
+            #     stay behind the character, and order-4 FX sort against existing
+            #     order-4 layers the same way.
+            # Inside each group, order bottom→top by (local_z, sortingFudge)
+            # (larger = further back) with DFS as the tie-break — this fixes
+            # Alisa_S3's paper-book layers where sedi (fudge -2.9) used to
+            # cover bendi/renwu/kuang (fudge -4).
+            # EffectOrder <= 0 keeps the legacy "above everything" fallback.
             fx_step = float(z_layout.get("step", calib.get("zStep", default_calib["zStep"])))
             by_order: dict[int, list[dict[str, Any]]] = {}
             for item in ordered:
                 by_order.setdefault(int(item["meta"].get("effect_order", 0) or 0), []).append(item)
+            slot_infos = draw_schedule_slot_infos or [
+                {"order": o, "z": z, "prefab_z": None}
+                for o, z in draw_schedule_slots
+            ]
+            all_slot_z = [z for _, z in draw_schedule_slots]
+            z_by_item: dict[int, float] = {}
+
+            def _allocate(
+                gap_items: list[dict[str, Any]], z_lo: float, z_hi: float
+            ) -> None:
+                if z_hi <= z_lo:
+                    z_hi = z_lo + fx_step
+                if z_hi <= z_lo:
+                    z_hi = z_lo + 1e-6
+                sorted_items = sorted(gap_items, key=_action_effect_sort_key)
+                dz = (z_hi - z_lo) / (len(sorted_items) + 1)
+                for i, it in enumerate(sorted_items):
+                    z_by_item[id(it)] = z_lo + dz * (i + 1)
+
             for eo in sorted(by_order):
                 items = by_order[eo]
                 if eo <= 0:
                     top = draw_schedule_slots[-1][1]
-                    for i, item in enumerate(items):
-                        particle_models.append(
-                            _finalize_particle(item["model"], item["meta"], top + 0.5 * (i + 1), _raw_pt_of(item))
-                        )
+                    sorted_items = sorted(items, key=_action_effect_sort_key)
+                    for i, it in enumerate(sorted_items):
+                        z_by_item[id(it)] = top + 0.5 * (i + 1)
                     continue
-                below = [z for o, z in draw_schedule_slots if o <= eo]
-                above = [z for o, z in draw_schedule_slots if o > eo]
-                z_lo = max(below) if below else draw_schedule_slots[0][1] - fx_step
-                z_hi = min(above) if above else z_lo + fx_step
-                dz = (z_hi - z_lo) / (len(items) + 1)
-                for i, item in enumerate(items):
-                    particle_models.append(
-                        _finalize_particle(item["model"], item["meta"], z_lo + dz * (i + 1), _raw_pt_of(item))
+                anchors = sorted(
+                    (s for s in slot_infos if int(s["order"]) == eo),
+                    key=lambda s: float(s["z"]),
+                )
+                anchor_depths: list[tuple[float, float]] = []
+                for anchor in anchors:
+                    d = _finite_float(anchor.get("prefab_z"), 0.0)
+                    af = _finite_float(anchor.get("fudge"), 0.0)
+                    anchor_depths.append(
+                        (d if d is not None else 0.0, af if af is not None else 0.0)
                     )
+                if anchors:
+                    # Anchors are only valid when the order group was actually
+                    # sorted by prefab z/fudge AND the resulting depths are
+                    # monotonic along config z.  Background-only order groups
+                    # keep legacy DFS order (non-monotonic depths; e.g.
+                    # Mist_S3 EffectOrder=5 yumao/guangxian/caihong/lizi), so
+                    # they must fall back to the legacy order<=eo gap logic
+                    # instead of being treated as real anchors.
+                    depths_monotonic = all(
+                        anchor_depths[i] >= anchor_depths[i + 1]
+                        for i in range(len(anchor_depths) - 1)
+                    )
+                    if not (
+                        depths_monotonic
+                        and all(bool(a.get("z_sorted")) for a in anchors)
+                    ):
+                        anchors = []
+                        anchor_depths = []
+                if anchors:
+                    lower = [
+                        float(s["z"])
+                        for s in slot_infos
+                        if int(s["order"]) < eo
+                    ]
+                    upper = [
+                        float(s["z"])
+                        for s in slot_infos
+                        if int(s["order"]) > eo
+                    ]
+                    base_lower = (
+                        max(lower)
+                        if lower
+                        else float(anchors[0]["z"]) - fx_step
+                    )
+                    base_upper = (
+                        min(upper)
+                        if upper
+                        else float(anchors[-1]["z"]) + fx_step
+                    )
+                    gaps: dict[int, list[dict[str, Any]]] = {}
+                    for item in items:
+                        depth = _action_effect_depth(item)
+                        gap = 0
+                        while (
+                            gap < len(anchor_depths)
+                            and anchor_depths[gap] >= depth
+                        ):
+                            gap += 1
+                        gaps.setdefault(gap, []).append(item)
+                    for gap, gap_items in gaps.items():
+                        if gap == 0:
+                            z_lo = base_lower
+                            z_hi = float(anchors[0]["z"])
+                        elif gap >= len(anchors):
+                            z_lo = float(anchors[-1]["z"])
+                            z_hi = base_upper
+                        else:
+                            z_lo = float(anchors[gap - 1]["z"])
+                            z_hi = float(anchors[gap]["z"])
+                        _allocate(gap_items, z_lo, z_hi)
+                    continue
+                below = [
+                    float(s["z"]) for s in slot_infos if int(s["order"]) <= eo
+                ]
+                above = [
+                    float(s["z"]) for s in slot_infos if int(s["order"]) > eo
+                ]
+                z_lo = (
+                    max(below)
+                    if below
+                    else (min(all_slot_z) - fx_step if all_slot_z else -fx_step)
+                )
+                z_hi = min(above) if above else z_lo + fx_step
+                _allocate(items, z_lo, z_hi)
+            for item in ordered:
+                z = z_by_item.get(id(item))
+                if z is None:
+                    z = last_seq_z + 0.5 * (ordered.index(item) + 1)
+                particle_models.append(
+                    _finalize_particle(item["model"], item["meta"], z, _raw_pt_of(item))
+                )
         else:
             # Profile-pinned `append` (S6 golden) or a legacy zLayout: above every
             # scheduled layer. `last_seq_z` is defined for both layout modes.
@@ -2256,19 +2723,7 @@ def build_scene_model(
                     )
 
     # ---------------- pointerTrail source textures ---------------------
-    existing_textures: dict[str, dict[str, Any]] = {}
-    for pt in particle_models:
-        meta = pt.get("meta") or {}
-        for key in (
-            "main_texture",
-            "mask_texture",
-            "mask02_texture",
-            "trail_texture",
-            "trail_mask_texture",
-        ):
-            tex = meta.get(key)
-            if isinstance(tex, dict) and tex.get("name"):
-                existing_textures[str(tex["name"]).lower()] = dict(tex)
+    existing_textures = _collect_existing_particle_textures(particle_models)
     extra_textures = resolve_pointer_trail_textures(
         store, profile, existing_textures, spine_candidates, warnings
     )
@@ -2292,6 +2747,9 @@ def build_scene_model(
         # profiles can target the deduplicated entry (Asuna_S6 `particle2_2`).
         _apply_particle_overrides(model, name)
     _wire_sub_emitters(particle_models, warnings)
+    _sync_action_sub_emitter_z(
+        particle_models, reproject=_reproject_particle
+    )
 
     scene = {
         "schema": 1,

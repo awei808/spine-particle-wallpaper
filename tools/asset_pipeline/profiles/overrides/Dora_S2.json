@@ -1,0 +1,7 @@
+{
+  "_note": "Uncalibrated default draw_schedule has 90 slots; zStep=10 put the main spine at z=-140 vs base.z=-1000 (k=7.14), so free-framing max-frame pushed the character out of view via ortho anchor compensation. zStep=2 keeps the exact draw order (k~1.21) while preserving adaptive framing.",
+  "skin": "Dora_S2",
+  "calibration": {
+    "zStep": 2.0
+  }
+}

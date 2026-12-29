@@ -123,18 +123,36 @@ def validate_project(project_dir: Path | str, *, audio_resolved: bool | None = N
         elif t == "particle":
             if isinstance(m.get("name"), str) and m["name"]:
                 particle_names.add(m["name"])
+            particle_tex: list[str] = []
             for key in ("textureFileName", "maskFileName", "mask02FileName"):
                 fname = m.get(key)
-                if fname:
-                    textures.add(fname)
-                    if not (assets / fname).is_file():
-                        missing_mesh_files.append(fname)
+                if isinstance(fname, str) and fname:
+                    particle_tex.append(fname)
             raodong = m.get("raodong") if isinstance(m.get("raodong"), dict) else {}
-            rd_tex = raodong.get("textureFileName") if raodong else None
-            if rd_tex:
-                textures.add(rd_tex)
-                if not (assets / rd_tex).is_file():
-                    missing_mesh_files.append(rd_tex)
+            if isinstance(raodong, dict):
+                rd_tex = raodong.get("textureFileName")
+                if isinstance(rd_tex, str) and rd_tex:
+                    particle_tex.append(rd_tex)
+            dissolve = m.get("dissolve") if isinstance(m.get("dissolve"), dict) else {}
+            if isinstance(dissolve, dict):
+                ds_tex = dissolve.get("textureFileName")
+                if isinstance(ds_tex, str) and ds_tex:
+                    particle_tex.append(ds_tex)
+            trail = m.get("trail") if isinstance(m.get("trail"), dict) else {}
+            if isinstance(trail, dict):
+                for key in ("textureFileName", "maskFileName", "mask02FileName"):
+                    tf = trail.get(key)
+                    if isinstance(tf, str) and tf:
+                        particle_tex.append(tf)
+                trail_rd = trail.get("raodong") if isinstance(trail.get("raodong"), dict) else {}
+                if isinstance(trail_rd, dict):
+                    tr_tex = trail_rd.get("textureFileName")
+                    if isinstance(tr_tex, str) and tr_tex:
+                        particle_tex.append(tr_tex)
+            for fname in particle_tex:
+                textures.add(fname)
+                if not (assets / fname).is_file():
+                    missing_mesh_files.append(fname)
     if missing_mesh_files:
         errors.append(f"missing mesh asset files: {sorted(set(missing_mesh_files))}")
     report["checks"]["mesh_files"] = {"missing": sorted(set(missing_mesh_files)), "skels": sorted(skels)}

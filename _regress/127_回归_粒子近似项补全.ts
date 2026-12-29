@@ -354,26 +354,28 @@ console.log('='.repeat(78));
   const a1 = makeAnim(mkBox(1, 500));
   a1.update(0.05);
   const p1 = snapParticles(a1);
+  // Box(5) is a true 3D volume since the P1 fix: m_Scale.z (boxZ=1) spans ±0.5.
   const lim0 = [
     boxCase.base_xy_half_extents[0],
     boxCase.base_xy_half_extents[1],
-    0.001,
+    0.5 + 1e-6,
   ];
   chk(
-    'rpa=0：Box 基准半范围 = fixture base_xy_half_extents ±5/±1、z=0',
+    'rpa=0：Box 基准半范围 = fixture base_xy_half_extents ±5/±1、z=±boxZ/2=±0.5',
     maxAbs(p0, 0) <= lim0[0] + 1e-6 &&
       maxAbs(p0, 1) <= lim0[1] + 1e-6 &&
-      maxAbs(p0, 2) <= lim0[2] + 1e-6,
+      maxAbs(p0, 2) <= lim0[2] + 1e-6 &&
+      maxAbs(p0, 2) > 0.3,
     `maxAbs=${[0, 1, 2].map((i) => maxAbs(p0, i).toFixed(2)).join(',')}`
   );
   const lim = [
     boxCase.base_xy_half_extents[0] + boxCase.offset_half_extents[0],
     boxCase.base_xy_half_extents[1] + boxCase.offset_half_extents[1],
-    boxCase.offset_half_extents[2],
+    0.5 + boxCase.offset_half_extents[2],
   ];
   const m1 = [0, 1, 2].map((i) => maxAbs(p1, i));
   chk(
-    'rpa=1：x/y/z 全部落在 base ± amount*m_Scale 内（±15/±3/±1）',
+    'rpa=1：x/y/z 全部落在 base ± amount*m_Scale 内（±15/±3/±1.5，含 Box z 体积）',
     m1[0] <= lim[0] + 1e-4 && m1[1] <= lim[1] + 1e-4 && m1[2] <= lim[2] + 1e-4,
     `maxAbs=${m1.map((v) => v.toFixed(2)).join(',')}`
   );

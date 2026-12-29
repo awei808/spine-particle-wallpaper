@@ -112,7 +112,30 @@ def build_action_effects(
     if not isinstance(ctrl, dict):
         return result
     fields = ctrl.get("fields") or {}
-    action_ids = sorted(set(_iter_ints({k: v for k, v in fields.items() if k not in ("SoulAction",)})))
+    # The controller declares two pools:
+    #   * normal actions: every action id in any field other than SoulAction /
+    #     MarryAction (greetings, standby, touch, and the newer per-dress
+    #     `*Action` fields);
+    #   * marry actions: the `MarryAction` list (GotoClickState only appends
+    #     these while IsOathActivation is true).
+    # An id may appear in BOTH pools (e.g. Andrea_S4 223006 is in `chatAction`
+    # and in `MarryAction`).  Model each row by pool membership instead of
+    # treating marry membership as "skip the normal branch": a row in the
+    # normal pool still contributes its normal branch, and any row with a
+    # non-empty MarryActionState contributes the marry branch.  Mixing the
+    # pools blindly is what leaked Alisa_S3 252013 (MarryAction only) into the
+    # pre-oath `touch2` binding although normal touch2 rows have no EffectId.
+    normal_action_ids = set(
+        _iter_ints(
+            {
+                k: v
+                for k, v in fields.items()
+                if k not in ("SoulAction", "MarryAction")
+            }
+        )
+    )
+    marry_action_ids = set(_iter_ints(fields.get("MarryAction")))
+    action_ids = sorted(normal_action_ids | marry_action_ids)
     if not action_ids:
         return result
     try:
@@ -131,21 +154,64 @@ def build_action_effects(
     # references an effect decides — an effect shared by several actions is
     # authored once, and in the data they always agree.
     effect_orders: dict[int, int] = {}
+
+    def _register(
+        aid: int,
+        row: dict[str, Any],
+        eid_key: str,
+        state: Any,
+        ord_key: str,
+    ) -> None:
+        # Mirrors SoulSpineCell.PlayAction: a branch only exists when both the
+        # effect id and its animation-state string are present.
+        eid = _as_int(row.get(eid_key))
+        if not (eid and isinstance(state, str) and state):
+            return
+        effect_anims.setdefault(eid, set()).add(state)
+        actions = effect_actions.setdefault(eid, [])
+        if aid not in actions:
+            actions.append(aid)
+        if eid not in effect_orders:
+            effect_orders[eid] = _as_int(row.get(ord_key)) or 0
+
     for aid in action_ids:
         row = action_table.get(aid)
         if not isinstance(row, dict):
             continue
-        for eid_key, state_key, ord_key in (
-            ("EffectId", "SoulActionState", "EffectOrder"),
-            ("MarryEffectId", "MarryActionState", "MarryEffectOrder"),
-        ):
-            eid = _as_int(row.get(eid_key))
-            state = row.get(state_key)
-            if eid and isinstance(state, str) and state:
-                effect_anims.setdefault(eid, set()).add(state)
-                effect_actions.setdefault(eid, []).append(aid)
-                if eid not in effect_orders:
-                    effect_orders[eid] = _as_int(row.get(ord_key)) or 0
+        marry_state = row.get("MarryActionState") or row.get("marry_animation")
+        has_marry_state = isinstance(marry_state, str) and bool(marry_state)
+        if aid in normal_action_ids:
+            # Normal pool: pre-oath plays the normal branch; post-oath with a
+            # MarryActionState plays the marry branch.  Both bindings belong
+            # to the same action row.
+            _register(
+                aid, row, "EffectId", row.get("SoulActionState"), "EffectOrder"
+            )
+            if has_marry_state:
+                _register(
+                    aid,
+                    row,
+                    "MarryEffectId",
+                    marry_state,
+                    "MarryEffectOrder",
+                )
+            continue
+        if aid in marry_action_ids:
+            # Marry-only pool: reachable only while oath-active.  PlayAction
+            # takes the marry branch when MarryActionState is set; otherwise
+            # it falls back to the normal branch (never both).
+            if has_marry_state:
+                _register(
+                    aid,
+                    row,
+                    "MarryEffectId",
+                    marry_state,
+                    "MarryEffectOrder",
+                )
+            else:
+                _register(
+                    aid, row, "EffectId", row.get("SoulActionState"), "EffectOrder"
+                )
     if not effect_anims:
         return result
 
@@ -242,6 +308,14 @@ def build_action_effects(
             meta["effect_order"] = int(effect_orders.get(eid, 0))
             meta["effect_animations"] = sorted(effect_anims.get(eid) or [])
             meta["raw_node_name"] = pt_raw.get("node_name")
+            # Prefab-local z (prefab_walk's `ui_wz`): needed by scene_model to
+            # sort same-EffectOrder action FX against the character by real
+            # Unity local z (smaller z = closer to camera).  Preserve it in
+            # meta; set only when the decoder actually recorded a value so old
+            # cached scenes keep their legacy fallback.
+            ui_wz = pt_raw.get("ui_wz")
+            if isinstance(ui_wz, (int, float)) and not isinstance(ui_wz, bool):
+                meta["ui_wz"] = float(ui_wz)
             result["particles"].append({"model": model, "meta": meta, "effect_id": eid})
             names.append(pname2)
         effect_groups[eid] = names

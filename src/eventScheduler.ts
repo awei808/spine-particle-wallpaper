@@ -31,6 +31,7 @@ import {
 } from './config.type';
 import { channelsOf, eventKeyOf, kindOf } from './eventModel';
 import { compileCondition } from './conditions';
+import { readScopedItem, writeScopedItem } from './storageScope';
 
 export const PRIORITY_DEFAULT = 0;
 export const WEIGHT_DEFAULT = 1;
@@ -129,6 +130,13 @@ export type EventLogState = {
   groups: { [group: string]: number };
 };
 
+/**
+ * 事件日志的**基础 key（同时是旧版全局 key）**。
+ *
+ * 2026-12-29 起经 `storageScope` 落到当前壁纸工程的作用域
+ * （`wb.swe.eventlog.v1@<scope>`）；不同工程的重载 / 冷却 / 配额互不影响，
+ * 旧全局 key 首次会被迁移到第一个打开的工程作用域。
+ */
 export const EVENT_LOG_STORAGE_KEY = 'wb.swe.eventlog.v1';
 
 /** 最小存储接口（Node 单测传 `null`；浏览器传 `window.localStorage`） */
@@ -195,7 +203,9 @@ export const createEventLog = (storage?: LogStorage | null): EventLog => {
 
   /** 读盘：任何异常都退回内存态（WE 里 localStorage 可能被策略禁用） */
   try {
-    const raw = storage ? storage.getItem(EVENT_LOG_STORAGE_KEY) : null;
+    const raw = storage
+      ? readScopedItem(EVENT_LOG_STORAGE_KEY, storage)
+      : null;
     if (raw) {
       const parsed = JSON.parse(raw) as EventLogState;
       if (parsed && parsed.version === 1 && parsed.entries && parsed.groups) {
@@ -246,7 +256,7 @@ export const createEventLog = (storage?: LogStorage | null): EventLog => {
        * 旧存档里已经写进去的那些脏值，也会在**第一次 save 时被这条覆盖清掉**。
        */
       copy.groups = {};
-      storage.setItem(EVENT_LOG_STORAGE_KEY, JSON.stringify(copy));
+      writeScopedItem(EVENT_LOG_STORAGE_KEY, JSON.stringify(copy), storage);
     } catch (err) {
       /** 写失败不影响本次会话（只是重载后配额会重置） */
     }

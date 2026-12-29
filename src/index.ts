@@ -131,6 +131,7 @@ import {
   clearOverrides,
   RESET_OVERRIDES,
 } from './settingsStore';
+import { getBrowserStorage } from './storageScope';
 
 /**
  * ═══════════════════════════════════════════════════════════════════════════
@@ -1023,6 +1024,34 @@ const main = async () => {
    * （`startDelay`）会在新动作/idle 里继续出现。
    */
   const activeActionEffectNames = new Set<string>();
+  /**
+   * 动作结束 / 取消 / 重置时收尾当前动作特效组。
+   *
+   * 语义对齐游戏「动作特效 prefab 随动作实例销毁」：
+   * - `looping=false` 的一次性动作特效（如 Clotho_S3 greet 里 `startDelay=4s`
+   *   的延迟星芒 `fx_greet_shan`）⇒ 整体 `clear()`：清掉已出生粒子、也未到点的
+   *   延迟发射一并取消，不能在动作结束后的 idle/待机背景上凭空出现；
+   * - `looping=true` 的循环动作特效 ⇒ 仍只 `stopEmitting()`，已出生粒子按寿命
+   *   自然淡出（不瞬移消失）。
+   * 下次动作的 `playActionEffects` 会按需 `restart()`/`ensureStarted()`，或对非目标旧组 `clear()`。
+   */
+  const stopActionEffects = (): void => {
+    activeActionEffectNames.forEach((name) => {
+      const anim: any = particleByName[name];
+      if (!anim) {
+        return;
+      }
+      if (typeof anim.isOneShotAction === 'function' && anim.isOneShotAction()) {
+        if (typeof anim.clear === 'function') {
+          anim.clear();
+        }
+        return;
+      }
+      if (typeof anim.stopEmitting === 'function') {
+        anim.stopEmitting();
+      }
+    });
+  };
   /** 已经因为"名字写错"报过 warn 的组名 —— 避免同一处每播一次刷一条日志 */
   const warnedEffectNames: { [name: string]: boolean } = {};
 
@@ -1538,11 +1567,13 @@ const main = async () => {
    * ★ 配额/冷却在**收集阶段**剔除 ⇒ 不会"选到高优先级却被冷却拦下、本次空转"。
    * ★ 计时用 `Date.now()`，**不用 rAF**：WE 暂停时 rAF 停、`Date.now()` 继续走。
    */
-  const eventLog = createEventLog(
-    typeof window !== 'undefined' && window.localStorage
-      ? window.localStorage
-      : null
-  );
+  /**
+   * ★ 2026-12-29：`createEventLog` 内部经 `storageScope` 使用**当前壁纸工程
+   *   作用域**的 key（`wb.swe.eventlog.v1@<scope>`），不再与其它工程共享一份
+   *   冷却/配额/互斥组记录；这里的 `getBrowserStorage()` 只负责安全拿
+   *   `window.localStorage`（不可用/抛异常 ⇒ `null` ⇒ 纯内存）。
+   */
+  const eventLog = createEventLog(getBrowserStorage());
   /** 可注入的随机源（回归脚本可以换成固定序列；引擎里就是 `Math.random`） */
   const eventRandom: () => number = Math.random;
   /** 漏斗的运行上下文（由信号方注入，事件不可改） */
@@ -1862,6 +1893,7 @@ const main = async () => {
      */
     touchController?.reset();
     idleSequence?.reset();
+    stopActionEffects();
     audioMaster.reset();
     voiceBubble?.reset();
     markActivity();
@@ -2194,6 +2226,14 @@ const main = async () => {
         ) {
           texNames.push(meshConfig.raodong.textureFileName);
         }
+        if (meshConfig.type === 'particle' && meshConfig.dissolve) {
+          if (
+            typeof meshConfig.dissolve.textureFileName === 'string' &&
+            meshConfig.dissolve.textureFileName
+          ) {
+            texNames.push(meshConfig.dissolve.textureFileName);
+          }
+        }
         if (meshConfig.type === 'particle' && meshConfig.trail) {
           if (
             typeof meshConfig.trail.textureFileName === 'string' &&
@@ -2207,8 +2247,21 @@ const main = async () => {
           ) {
             texNames.push(meshConfig.trail.maskFileName);
           }
+          if (
+            typeof meshConfig.trail.mask02FileName === 'string' &&
+            meshConfig.trail.mask02FileName
+          ) {
+            texNames.push(meshConfig.trail.mask02FileName);
+          }
+          if (
+            meshConfig.trail.raodong &&
+            typeof meshConfig.trail.raodong.textureFileName === 'string' &&
+            meshConfig.trail.raodong.textureFileName
+          ) {
+            texNames.push(meshConfig.trail.raodong.textureFileName);
+          }
         }
-        for (const texName of texNames) {
+        for (const texName of Array.from(new Set(texNames))) {
           if (!!threeAssetList[texName]) {
             // texture has been loaded, skip
             continue;
@@ -2313,6 +2366,30 @@ const main = async () => {
           // `_mask02` 第二遮罩槽（UVliudong / UVliudong_Blended02）；空槽保持旧行为
           cfg.mask02FileName
             ? (threeAssetList[cfg.mask02FileName] as THREE.Texture | null)
+            : null,
+          // 溶解 shader `_Rongjie_tietu`（FX_qqc/FX_rongjie_ruanbian[_add]）
+          cfg.dissolve &&
+          typeof cfg.dissolve.textureFileName === 'string' &&
+          cfg.dissolve.textureFileName
+            ? (threeAssetList[
+                cfg.dissolve.textureFileName
+              ] as THREE.Texture | null)
+            : null,
+          // Trail 独立材质的第二遮罩 / raodong 噪声层
+          cfg.trail &&
+          typeof cfg.trail.mask02FileName === 'string' &&
+          cfg.trail.mask02FileName
+            ? (threeAssetList[
+                cfg.trail.mask02FileName
+              ] as THREE.Texture | null)
+            : null,
+          cfg.trail &&
+          cfg.trail.raodong &&
+          typeof cfg.trail.raodong.textureFileName === 'string' &&
+          cfg.trail.raodong.textureFileName
+            ? (threeAssetList[
+                cfg.trail.raodong.textureFileName
+              ] as THREE.Texture | null)
             : null
         );
       /** 被 actionEffects / 事件级 particles 引用的粒子组名（用于 subOnly 模板的动作特判） */
@@ -2616,6 +2693,8 @@ const main = async () => {
                    */
                   mixIn: spineCfg?.mixIn,
                   onItem: (entry, animation) => showDialogue(entry, animation),
+                  /** 序列项播完/切换/重置 ⇒ 停止该动作的 looping 特效 */
+                  onItemEnd: () => stopActionEffects(),
                 }
               );
 
@@ -2712,6 +2791,8 @@ const main = async () => {
                         }, 0);
                       }
                     },
+                    /** 动作结束/取消/重置 ⇒ 停止 looping 动作特效继续发射 */
+                    onActionEnd: stopActionEffects,
                     touchAnimations: touchNames,
                     zones: touchZones,
                     /**
@@ -2953,6 +3034,7 @@ const main = async () => {
           touchController?.reset();
           idleSequence?.dispose();
           idleSequence = null;
+          stopActionEffects();
           voiceBubble?.reset();
           const ok = spineAnimators
             .map((animator) => animator.forceIdle())
@@ -3316,12 +3398,14 @@ const main = async () => {
            *   详见 `settingsStore.RESET_OVERRIDES` 的注释。
            *
            * ★★ 2026-10-21：**连本机的事件开关一起清**。事件开关是另一份存储
-           *   （`wb.events.state.v1`，见 `eventOverrides.ts`），不清的话"恢复默认"之后
-           *   事件仍是用户上次关掉的那几条 —— 用户说的"默认"显然包括它们。
+           *   （实际为 `wb.events.state.v1@<scope>`，见 `eventOverrides.ts`；旧无后缀
+           *   key 仅兼容迁移来源），不清的话"恢复默认"之后事件仍是用户上次关掉的那几条
+           *   —— 用户说的"默认"显然包括它们。
            *
-           * ⚠️ **不**碰 `wb.swe.eventlog.v1`（冷却 / 配额 / 互斥组的播放记录）：
-           *   那是"已经发生过什么"的历史，不是设置。清掉它会让 `quota.ever` 的事件
-           *   突然又能再播一次 —— 那不是恢复默认，是抹掉记录。
+           * ⚠️ **不**碰本工程的事件日志 `wb.swe.eventlog.v1@<scope>`（冷却 / 配额 /
+           *   互斥组的播放记录）：那是"已经发生过什么"的历史，不是设置。清掉它会让
+           *   `quota.ever` 的事件突然又能再播一次 —— 那不是恢复默认，是抹掉记录。
+           *   这里的 clear 操作都只作用于当前工程作用域，不碰旧全局 key / 其它工程。
            */
           clearOverrides();
           writeOverrides({ ...RESET_OVERRIDES });
@@ -3554,6 +3638,7 @@ const main = async () => {
         touchController = null;
         idleSequence?.dispose();
         idleSequence = null;
+        stopActionEffects();
         zoneOverlay?.dispose();
         zoneOverlay = null;
         pointerTrail?.dispose();

@@ -346,9 +346,10 @@ console.log(
 );
 {
   // Freesia_S5 fx_touch01_yumao：q1 把本地 +Z 指向屏幕右下；startRotationX=90°
-  // 使本地 Y 轴转到本地 Z 轴。Unity 实测屏幕 X 轴 = q*localX = (0.8727,0.4882)，
-  // 屏幕 +Y 轴 = -q*localZ = (-0.4882,0.8727)（面积 = 尺寸 2×1 = 2）。旧实现把
-  // Y 投成 0 ⇒ 零面积整层不可见。
+  // 使本地 Y 轴转到本地 +Z。Unity FeatherProbe 实测屏幕 X 轴 = q*localX =
+  // (0.8727,0.4882)，屏幕 +Y 轴 = q*localZ = (0.4882,-0.8727)（面积 =
+  // 尺寸 2×1 = 2）。旧实现把 Y 投成 0 ⇒ 零面积整层不可见；旧符号取反是 2×2
+  // 投影近似留下的 bug（2026-12-29 P1 修正为完整 3D 矩阵）。
   const q1 = [0.680848539, 0.176051185, 0.180701971, 0.687603116];
   const a: any = run(
     makeBase({
@@ -382,11 +383,11 @@ console.log(
     )}`
   );
   chk(
-    '屏幕 X 轴 = q1·localX，Y 轴 = -q1·localZ（Unity BakeMesh 实测方向）',
+    '屏幕 X 轴 = q1·localX，Y 轴 = q1·localZ（Unity FeatherProbe BakeMesh 实测方向）',
     near(X[0], 1.745411, 1e-3) &&
       near(X[1], 0.976462, 1e-3) &&
-      near(Y[0], -0.488168, 1e-3) &&
-      near(Y[1], 0.872681, 1e-3),
+      near(Y[0], 0.488168, 1e-3) &&
+      near(Y[1], -0.872681, 1e-3),
     `X=(${X[0].toFixed(4)},${X[1].toFixed(4)}) Y=(${Y[0].toFixed(
       4
     )},${Y[1].toFixed(4)})`

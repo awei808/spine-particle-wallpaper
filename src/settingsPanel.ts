@@ -2854,9 +2854,10 @@ export const createSettingsPanel = (
    * 「恢复本页默认」—— 清空本页草稿里的开关，全部回落到 `events.jsonc` 的缺省。
    *
    * ⚠️ **不落盘、不重载**：与别的控件同一口径（草稿 → 底部「保存并应用」→ 重载）。
-   *   正因为如此，调用方（`index.ts`）在保存时看到"空 map"会直接删掉 localStorage
-   *   里的 `wb.events.state.v1` —— 这样"恢复默认"留下的是一份**干净的缺省状态**，
-   *   而不是一个"全是 true 的空壳 map"。
+   *   正因为如此，调用方（`index.ts`）在保存时看到"空 map"会直接删掉本工程
+   *   作用域下的事件开关 key（`wb.events.state.v1@<scope>`；旧无后缀
+   *   `wb.events.state.v1` 仅作兼容迁移来源）—— 这样"恢复默认"留下的是一份
+   *   **干净的缺省状态**，而不是一个"全是 true 的空壳 map"。
    */
   btnEvReset.addEventListener('click', () => {
     evState = { schema: 1, enabled: {} };

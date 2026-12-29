@@ -27,6 +27,7 @@ from ..profiles import (
 from ..shell import verify_shell, write_engine_manifest
 from . import festival as festival_mod
 from .events_builder import collect_animation_names, write_events_jsonc
+from .scene_model import _fudge_to_z
 
 PARTICLE_CONFIG_KEYS = [
     "type",
@@ -36,6 +37,10 @@ PARTICLE_CONFIG_KEYS = [
     "textureFileName",
     "maskFileName",
     "mask02FileName",
+    "dissolve",
+    "dissolveWrap",
+    "randomSeed",
+    "autoRandomSeed",
     "blend",
     "alphe",
     "startColor",
@@ -336,8 +341,55 @@ def _build_meshes(scene: dict[str, Any], profile: dict[str, Any] | None = None) 
         ):
             m["syncWithCharacter"] = True
         meshes.append(m)
+    calib = profile.get("calibration") if isinstance(profile.get("calibration"), dict) else {}
+    z_layout = calib.get("zLayout") if isinstance(calib.get("zLayout"), dict) else {}
+    z_step_raw = z_layout.get("step", calib.get("zStep", 10.0))
+    try:
+        z_step = float(z_step_raw)
+    except (TypeError, ValueError):
+        z_step = 10.0
+    action_fx_names: set[str] = set()
+    for ae in scene.get("actionEffects") or []:
+        if not isinstance(ae, dict):
+            continue
+        for name in ae.get("particles") or []:
+            if isinstance(name, str) and name:
+                action_fx_names.add(name)
     for pt in scene.get("particles") or []:
-        meshes.append(_clean_particle_model(pt["model"]))
+        model = _clean_particle_model(pt["model"])
+        meta = pt.get("meta") if isinstance(pt.get("meta"), dict) else {}
+        is_action_fx = bool(meta.get("action_effect")) or (
+            str(model.get("name") or "") in action_fx_names
+        )
+        # Defensive fallback for callers that assemble config.json from a scene
+        # model not produced by build_scene_model (old cached scene.json lacks
+        # renderer.fudgeToZ): compute the documented conversion for BACKGROUND
+        # particles only.  Action-effect particles already get their z from
+        # the static (local_z, sortingFudge, dfs) ordering; adding a runtime
+        # fudgeToZ on top would double-apply sortingFudge.  For background
+        # particles this is only a same-z tie-break / within-layer
+        # micro-adjustment (legacy `(order, dfs)` layout is not re-sorted), and
+        # zero fudge emits no fudgeToZ field at all.
+        if not is_action_fx:
+            renderer = model.get("renderer")
+            if isinstance(renderer, dict) and "sortingFudge" in renderer:
+                fudge_raw = renderer.get("sortingFudge")
+                try:
+                    fudge = float(fudge_raw)
+                except (TypeError, ValueError):
+                    fudge = 0.0
+                if not math.isfinite(fudge):
+                    fudge = 0.0
+                if abs(fudge) > 1e-12:
+                    if "fudgeToZ" not in renderer:
+                        renderer = dict(renderer)
+                        renderer["fudgeToZ"] = round(_fudge_to_z(fudge, z_step), 10)
+                        model["renderer"] = renderer
+                else:
+                    renderer = dict(renderer)
+                    renderer.pop("fudgeToZ", None)
+                    model["renderer"] = renderer
+        meshes.append(model)
     return meshes
 
 
@@ -766,8 +818,11 @@ def export_scene_assets(
             "mask_texture",
             "mask02_texture",
             "raodong_texture",
+            "dissolve_texture",
             "trail_texture",
             "trail_mask_texture",
+            "trail_mask02_texture",
+            "trail_raodong_texture",
         ):
             tex = meta.get(key)
             if not tex:

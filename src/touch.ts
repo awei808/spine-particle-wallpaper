@@ -715,6 +715,16 @@ export type TouchControllerOptions = {
    * `replace` + `queue` 还有待播项时也不调用（先播待播项，最后一条播完才交还）。
    */
   onActionFinished?: (mixSeconds: number) => void;
+  /**
+   * 当前动作**结束 / 取消 / 重置 / 销毁**时的回调（所有轨道模型都会触发；只对
+   * "真正开播过"的动作触发一次）。
+   *
+   * 与 `onActionFinished` 的区别：`onActionFinished` 只服务非叠加轨道的"交还
+   * 轨道"语义；本回调同时覆盖 overlay 的 complete、被新动作打断/取消、
+   * `reset()` / `dispose()`。宿主用它停止按 prefab `looping` 循环的动作特效
+   * （动作期间 loop，动作结束调用 `stopEmitting()` 停止继续发射，已有粒子淡出）。
+   */
+  onActionEnd?: () => void;
   /** 骨架里除常驻动画外的全部动画名。仅用于"有没有可播动作"的判据与无字幕时的兜底 */
   touchAnimations: string[];
   /**
@@ -958,6 +968,7 @@ export const createTouchController = (
   const zones = options.zones;
   const onZoneHit = options.onZoneHit;
   const onAction = options.onAction;
+  const onActionEnd = options.onActionEnd;
   const random = options.random ?? Math.random;
   /**
    * 生效的轨道模型（2026-12-27 追加 `replace`）：
@@ -987,6 +998,22 @@ export const createTouchController = (
         : 0
       : null;
   const onActionFinished = options.onActionFinished;
+  /**
+   * 当前已开播动作的结束回调闭包（用于 reset/dispose 时统一触发一次；
+   * 动作自身 complete/dispose/end 也走同一闭包保证幂等）。
+   */
+  let activeActionEnd: (() => void) | null = null;
+  const fireActiveActionEnd = () => {
+    /**
+     * ★ 不在这里先把 `activeActionEnd` 置空：`fireEnded` 自身用
+     * `activeActionEnd === fireEnded` 判定"我还是当前动作"，置空会让
+     * reset()/dispose() 漏掉 `onActionEnd`（旧动作的特效不会停发）。
+     */
+    const cb = activeActionEnd;
+    if (cb) {
+      cb();
+    }
+  };
   /**
    * 触摸反馈模式（缺省 `'legacy'` = 改动前的规则表，逐条等价）。
    *
@@ -1336,6 +1363,8 @@ export const createTouchController = (
       pendingTimer = 0;
     }
     pendingQueue.length = 0;
+    /** 取消/重置当前动作 ⇒ 通知宿主停止该动作的 looping 特效 */
+    fireActiveActionEnd();
     /**
      * 摘掉所有挂过 listener 的 entry（当前在播的 + 排队等待接力的），
      * 并清空集合 —— 与 dispose 的清理口径一致，但不清控制器本身。
@@ -1571,11 +1600,34 @@ export const createTouchController = (
      */
     let actionStarted = false;
     let actionCancelled = false;
+    let actionEnded = false;
+    const fireEnded = () => {
+      if (actionEnded) {
+        return;
+      }
+      actionEnded = true;
+      /**
+       * ★ 只对**当前仍是活动动作**的条目触发 `onActionEnd`。换动作（replace 的
+       * `setAnimation` 把旧条目挂成 `mixingFrom`、overlay 的 `clearTrack` 延后
+       * drain）时，旧条目的 `end` 会在新动作开播**之后**才到；若无条件回调，
+       * 宿主 `stopActionEffects()` 会把新动作正在循环的粒子特效一并停掉。
+       * 旧条目被取代时 `fireStarted()` 已把 `activeActionEnd` 换成新闭包，
+       * 这里比对即天然挡住过期回调。
+       */
+      const isActive = activeActionEnd === fireEnded;
+      if (isActive) {
+        activeActionEnd = null;
+      }
+      if (isActive && actionStarted && onActionEnd) {
+        onActionEnd();
+      }
+    };
     const fireStarted = () => {
       if (actionStarted || actionCancelled || controllerDisposed) {
         return;
       }
       actionStarted = true;
+      activeActionEnd = fireEnded;
       if (source === 'touch') {
         firedCount++;
       } else if (source === 'greet') {
@@ -1618,6 +1670,7 @@ export const createTouchController = (
           activeSource = null;
           activePriority = 0;
         }
+        fireEnded();
       },
       dispose: () => {
         /**
@@ -1631,6 +1684,7 @@ export const createTouchController = (
           activeSource = null;
           activePriority = 0;
         }
+        fireEnded();
       },
       complete: () => {
         attachedEntries.delete(trackEntry);
@@ -1655,6 +1709,8 @@ export const createTouchController = (
         activeEntry = null;
         activeSource = null;
         activePriority = 0;
+        /** 动作自然播完 ⇒ 通知宿主停止该动作的 looping 特效（所有模型） */
+        fireEnded();
         /**
          * ★ `'queue'` 模式（`overlay` / `replace` 专用）：还有排队的 ⇒ **别交还/别混出**，
          * 直接接下一条。
@@ -2050,6 +2106,7 @@ export const createTouchController = (
         pendingTimer = 0;
       }
       pendingQueue.length = 0;
+      fireActiveActionEnd();
       const prevActive = activeEntry;
       /**
        * ★ 摘掉**全部** trackEntry.listener（审查 P2）：`clearActive()` 在排队模式下不清

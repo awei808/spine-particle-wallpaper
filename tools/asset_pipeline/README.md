@@ -332,7 +332,20 @@ python tools/asset_pipeline/tests/report_golden.py --project build/wallpapers/Fr
 
 - `RawImage` 节点进入场景（按 `m_UVRect` 裁切导出）；负缩放的 spine 写出 `flipX/flipY`。
 - 动作特效：按 `CfgSoulSpineActionTable.EffectOrder` 插到角色前后正确的层；挂到实体 `Point_Root`
-  （含未激活的），缺失时回退到角色骨架；同后缀 prefab 重名时自动改名。
+  （含未激活的），缺失时回退到角色骨架；同后缀 prefab 重名时自动改名。`EffectOrder == 角色 order`
+  为**同层**：按 prefab local z（`ui_wz`，越小越靠前）再按 `sortingFudge`（越小越靠前）排序，
+  `>` 才严格在前、`<` 严格在后；子发射器跟随父级 z。动作特效组内同样按 `(local_z, sortingFudge, dfs)`
+  排静态 z（修复 Alisa_S3 绘本页 `sedi` 底板盖住 `bendi`/`renwu`/`kuang`），且不再对动作粒子输出
+  `renderer.fudgeToZ`（避免二次施加）。`CfgSoulSpineActionTable` 普通态与 `MarryAction` 誓约池分开
+  建模：`MarryAction` 行的 `EffectId` 不再泄漏成普通态 `touch2` 绑定（Alisa_S3 9008153），
+  同时出现在两池的 action id（如 Andrea_S4 223006）两条分支分别注册。背景粒子 `sortingFudge`
+  仅输出有界 `renderer.fudgeToZ`（`fudge==0` 不写字段；只做同 z 平手/层内微调，不跨层重排）。
+- 粒子 config 新字段接线：`randomSeed`/`autoRandomSeed`（仅 `autoRandomSeed=false` 写出）、
+  `dissolve`/`dissolveWrap`（`FX_qqc/FX_rongjie_ruanbian[_add]`）、`trail.mask02FileName`/
+  `trail.raodong`；`we_projector.PARTICLE_CONFIG_KEYS`、`textureAliases`、`existing_textures`、
+  资源导出（`dissolve_texture`/`trail_mask02_texture`/`trail_raodong_texture`）与 golden/skeleton
+  校验器同步覆盖。旧 `work/extracted/*/scene.json` 缓存没有 `ui_wz`/新 action 排序，需 `unpack --force`
+  后重新 `project` 才生效。
 - `isCharacter` 默认显式写出（主骨架 `true`、其余 `false`）—— 引擎的回退判据会被「带两个动画的挂件骨架」
   骗过，触摸/问候/待机会整体失效。
 - 贴图层的 `rotation`（prefab 节点的世界 Z 旋转）引擎开始支持；17 层旋转过的背景此前被画成正的。

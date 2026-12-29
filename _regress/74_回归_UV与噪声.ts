@@ -5,7 +5,7 @@
  *
  *  ① **UV · timeMode 三档**（官方 `ParticleSystemAnimationTimeMode`）：
  *     · `0 Lifetime`（缺省）逐字 *"Sample frames using an Animation Curve over the
- *       lifetime of the particle."* ⇒ `⌊startFrame + frameOverTime(t)·cycles·帧数⌋`（现状）；
+ *       lifetime of the particle."* ⇒ `⌊startFrame×帧数 + frameOverTime(t)·cycles·帧数⌋`（`startFrame` 为 0..1 相位）；
  *     · `1 Speed` 逐字 *"Sample frames based on the speed of the particle."*；
  *       ★ 真正口径来自 `ScriptReference/ParticleSystem.TextureSheetAnimationModule-speedRange`
  *         的 Remarks：*"If a particle is travelling **slower than the minimum speed, it uses
@@ -399,8 +399,8 @@ function main() {
   );
 
   /**
-   * Speed：静态选帧 —— `round(startFrame + rate·(帧数−1))`
-   * startSpeed = 200、speedRange = [0, 400] ⇒ rate = 0.5 ⇒ round(0.5 × 7) = 4
+   * Speed：静态选帧 —— `round(startFrame×帧数 + rate·(帧数−1))`
+   * startFrame 缺省 0；startSpeed = 200、speedRange = [0, 400] ⇒ rate = 0.5 ⇒ round(0.5 × 7) = 4
    */
   const SPD = JSON.parse(JSON.stringify(UVB));
   SPD.uv.timeMode = 1;
@@ -448,19 +448,19 @@ function main() {
    * ③ UV · startFrame
    * ══════════════════════════════════════════════════════════════════════ */
   console.log('');
-  console.log('[3] UV · startFrame（**帧号**，加在帧号上再回绕）');
+  console.log('[3] UV · startFrame（**0..1 归一化相位** × 帧数，再回绕）');
   const SF = JSON.parse(JSON.stringify(UVB));
-  SF.uv.startFrame = K(3);
+  SF.uv.startFrame = K(0.5);
   chk(
-    'startFrame = 3 ⇒ ⌊3 + 1.2⌋ = 4',
-    run(SF, N).p.uvFrame === 4,
+    'startFrame = 0.5（相位）⇒ 0.5×8=4 帧 + 1.2 ⇒ ⌊5.2⌋ = 5',
+    run(SF, N).p.uvFrame === 5,
     `uvFrame=${run(SF, N).p.uvFrame}`
   );
 
   const SFW = JSON.parse(JSON.stringify(SF));
-  SFW.uv.startFrame = K(20);
+  SFW.uv.startFrame = K(2.5);
   chk(
-    'startFrame 超出一圈 ⇒ 正确回绕（⌊21.2⌋ % 8 = 5）',
+    'startFrame 相位超过一圈 ⇒ 帧偏移 20 后回绕（⌊21.2⌋ % 8 = 5）',
     run(SFW, N).p.uvFrame === 5,
     `uvFrame=${run(SFW, N).p.uvFrame}`
   );
